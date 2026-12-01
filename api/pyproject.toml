@@ -53,7 +53,9 @@ venv = ".venv"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers"
+# Chaos runs start and kill real worker processes; they run on request (`-m chaos`) and in CI's
+# own step, not in every `pytest` run.
+addopts = "-ra --strict-markers -m 'not chaos'"
 markers = [
     "integration: needs local Postgres",
     "chaos: crash-injection tests",

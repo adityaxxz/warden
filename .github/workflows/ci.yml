@@ -74,3 +74,6 @@ jobs:
         run: >-
           uv run pytest -q tests/unit/test_policy_loader.py tests/unit/test_policy_evaluator.py
           --cov=warden.policy --cov-report=term-missing --cov-fail-under=90
+
+      - name: Chaos run (5 jobs, one worker crash each, plus negative control)
+        run: uv run pytest -m chaos -q

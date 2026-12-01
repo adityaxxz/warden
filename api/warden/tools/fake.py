@@ -95,6 +95,32 @@ class FakeRepo:
                 self._results[idempotency_key] = result
             return result
 
+    # --- persistence (the chaos harness keeps repo state outside the worker process) -----------
+
+    def to_state(self) -> dict[str, Any]:
+        return {
+            "files": self.files,
+            "test_expectations": self.test_expectations,
+            "default_branch": self.default_branch,
+            "branches": self.branches,
+            "prs": {str(n): vars(pr) for n, pr in self.prs.items()},
+            "attempts": [vars(c) for c in self.attempts],
+            "effects": [vars(c) for c in self.effects],
+            "results": {k: r.model_dump() for k, r in self._results.items()},
+        }
+
+    @classmethod
+    def from_state(cls, state: dict[str, Any]) -> "FakeRepo":
+        repo = cls({}, test_expectations=state["test_expectations"])
+        repo.default_branch = state["default_branch"]
+        repo.files = dict(state["files"])
+        repo.branches = {b: dict(f) for b, f in state["branches"].items()}
+        repo.prs = {int(n): FakePR(**pr) for n, pr in state["prs"].items()}
+        repo.attempts = [FakeCall(**c) for c in state["attempts"]]
+        repo.effects = [FakeCall(**c) for c in state["effects"]]
+        repo._results = {k: ToolResult.model_validate(r) for k, r in state["results"].items()}
+        return repo
+
     def policy_text(self) -> str | None:
         return self.branches[self.default_branch].get(".warden/policy.yaml")
 

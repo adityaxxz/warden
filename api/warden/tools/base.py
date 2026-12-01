@@ -1,5 +1,6 @@
 """Tool plumbing shared by the fake tools (now) and the real sandbox/GitHub tools (Phase 3)."""
 
+from collections.abc import Callable
 from typing import Protocol
 
 from pydantic import BaseModel
@@ -32,8 +33,10 @@ class ToolBackend(Protocol):
         ...
 
 
-# Backend per job. Fake repos are registered by tests; Phase 3 builds real backends from job input.
+# Backend per job: registered explicitly (tests), or built on demand by a factory. A factory is
+# what a process recovering someone else's jobs needs (chaos worker now, real backends in Phase 3).
 _backends: dict[str, ToolBackend] = {}
+_factory: Callable[[str], ToolBackend] | None = None
 
 
 def set_backend(job_id: str, backend: ToolBackend) -> None:
@@ -44,8 +47,15 @@ def clear_backend(job_id: str) -> None:
     _backends.pop(job_id, None)
 
 
+def set_backend_factory(factory: Callable[[str], ToolBackend] | None) -> None:
+    global _factory
+    _factory = factory
+
+
 def get_backend(job_id: str) -> ToolBackend:
-    try:
-        return _backends[job_id]
-    except KeyError:
-        raise RuntimeError(f"no tool backend registered for job {job_id}") from None
+    backend = _backends.get(job_id)
+    if backend is not None:
+        return backend
+    if _factory is not None:
+        return _factory(job_id)
+    raise RuntimeError(f"no tool backend registered for job {job_id}")
