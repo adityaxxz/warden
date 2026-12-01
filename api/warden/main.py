@@ -27,6 +27,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
         "name": "warden",
         "system_database_url": settings.dbos_database_url,
         "log_level": settings.log_level,
+        "application_version": settings.workflow_version,
     }
     DBOS(config=config)
     DBOS.launch()  # also recovers workflows left unfinished by a crash

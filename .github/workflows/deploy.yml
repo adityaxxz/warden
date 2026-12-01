@@ -1,0 +1,50 @@
+name: Deploy API
+
+# Deploys api/ to Heroku only after CI succeeds on main.
+# Heroku builds api/ via the monorepo buildpack (APP_BASE=api) followed by heroku/python,
+# which installs from api/uv.lock. The release phase runs Alembic migrations.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-heroku
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+
+      - name: Push to Heroku
+        env:
+          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
+          HEROKU_APP_NAME: ${{ secrets.HEROKU_APP_NAME }}
+        run: |
+          git push --force \
+            "https://heroku:${HEROKU_API_KEY}@git.heroku.com/${HEROKU_APP_NAME}.git" \
+            "${{ github.event.workflow_run.head_sha }}:refs/heads/main"
+
+      - name: Check /health
+        env:
+          HEROKU_APP_NAME: ${{ secrets.HEROKU_APP_NAME }}
+        run: |
+          url="$(curl -s -n https://api.heroku.com/apps/${HEROKU_APP_NAME} \
+            -H 'Accept: application/vnd.heroku+json; version=3' \
+            -H "Authorization: Bearer ${{ secrets.HEROKU_API_KEY }}" | jq -r .web_url)"
+          for i in $(seq 1 30); do
+            if curl -fsS "${url}health"; then echo; exit 0; fi
+            sleep 5
+          done
+          echo "health check failed" >&2
+          exit 1

@@ -74,3 +74,33 @@ changes workflow code would stop old in-flight workflows (and pending approvals)
 needs a decision before the production crash test.
 
 **Next.** Checkpoint 1.3: Procfile, CI and deploy workflows, `audit_log` table, production crash test.
+
+---
+
+## Checkpoint 1.3: Deploy pipeline and observability base (2026-12-01)
+
+**Built.** `api/Procfile` (uvicorn web process, `alembic upgrade head` as the release phase). A CI
+workflow (ruff, format check, pyright strict, pytest against a Postgres 16 service, so the
+kill/restart test runs in CI too). A deploy workflow that runs only after CI passes on `main`, pushes
+to Heroku and checks `/health`. An append-only `audit_log` table (migration `0002`) with a writer
+that stores a sha256 of the canonical JSON arguments. A first draft of `docs/runbook.md`.
+
+**Decisions.** D-08: the audit log lives in Postgres and the dashboard renders it. D-16: the DBOS
+application version is pinned through `WORKFLOW_VERSION`, so deploys don't strand in-flight runs.
+Minor: deploy the monorepo with `heroku-buildpack-monorepo` (`APP_BASE=api`) plus the official
+Python buildpack, which installs straight from `uv.lock`; no Dockerfile, no subtree split.
+
+**What broke / what I caught.**
+- Neon's default connection string uses the PgBouncer pooler, which breaks the `LISTEN/NOTIFY` that
+  DBOS uses. Switched to the direct endpoint.
+- With `DATABASE_URL` in the repo-root `.env` pointing at Neon, tests would have migrated and written
+  to production. `tests/conftest.py` now forces `TEST_DATABASE_URL` (default local Postgres).
+- I ran `alembic upgrade head` by hand once and it migrated Neon instead of local (harmless: it only
+  created the tables the first release would create). Lesson: plain CLI commands follow `.env`, so
+  keep `.env` local and production URLs only in Heroku config.
+- Eco dynos sleep after 30 minutes idle. A durable sleep that expires while asleep resumes on the
+  next request. Acceptable for v1; documented in the runbook.
+
+**Production checks.** _Pending: first deploy, `/health`, and the `heroku ps:restart` crash test._
+
+**Next.** Checkpoint 1.4: the free-tier LLM layer (providers, budget ledger, router, cassettes).

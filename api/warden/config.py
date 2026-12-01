@@ -10,11 +10,17 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # Repo-root .env first, then api/.env (later files win). Real env vars beat both.
+    model_config = SettingsConfigDict(env_file=("../.env", ".env"), extra="ignore")
 
     warden_env: Literal["dev", "test", "prod"] = "dev"
     log_level: str = "INFO"
     database_url: str = "postgresql://warden:warden@localhost:5432/warden"
+
+    # DBOS only recovers workflows whose application version matches the running code (D-16).
+    # Pinned so deploys do not strand in-flight jobs. Bump ONLY for breaking workflow changes
+    # (steps reordered, added or removed in an existing workflow); see docs/runbook.md.
+    workflow_version: str = "1"
 
     # Hello workflow: durable sleep between steps 2 and 3. Tests shorten it.
     hello_sleep_seconds: float = 120.0

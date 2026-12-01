@@ -30,6 +30,9 @@ uv run uvicorn warden.main:app --reload
 Try it: `curl -X POST localhost:8000/jobs -H 'content-type: application/json' -d '{"kind":"hello"}'`,
 then `curl localhost:8000/jobs/<job_id>` to see status and step history.
 
+## Deploy
+`main` deploys to Heroku automatically after CI passes. See [docs/runbook.md](docs/runbook.md).
+
 ## Repo layout
 - `api/`: Python backend (FastAPI + DBOS)
 - `dashboard/`: Next.js dashboard
