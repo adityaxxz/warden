@@ -168,3 +168,59 @@ Warden now has a production base on a $5 Eco dyno and Neon Free: durable jobs th
 on every push, an append-only audit log, and a free-tier LLM layer that cannot overspend. Quota
 exhaustion becomes a durable wait, evals cannot eat the demo's reservation, and every real response
 is recorded. Total LLM spend so far: $0 (2 smoke requests on free tiers).
+
+---
+
+## Checkpoint 1.5: Migrate backend from Heroku to Azure VM (2026-12-01)
+
+**Why.** Heroku Eco dynos sleep after 30 minutes idle, so webhooks and the dashboard would hit cold
+starts (D-17). An always-on VM then made Neon unaffordable to keep awake (D-18: Azure Database for
+PostgreSQL B1MS), and a public deploy path needed SSH reachable from GitHub (D-19: key-only SSH,
+hardened).
+
+**Provisioned** (with `az`, at the developer's request, after creating the missing budget): budget
+`warden-credit` ($100/year, alerts at 10/25/50%), `warden-vm` (B2ats v2, Ubuntu 24.04, 887 MB RAM,
+P6 disk) at `warden-api.indiasouthcentral.cloudapp.azure.com`, NSG 22/80/443, Postgres
+`warden-pg-2b89` (B1MS, PG 16, TLS, VM IP only), four GitHub secrets. The student subscription only
+allows five regions; India South Central was the closest with both free sizes.
+
+**Built.** `api/Dockerfile` (uv, non-root, tokenizer baked in, healthcheck), `deploy/docker-compose.yml`
+(api + Caddy + one-off migrate, memory limits, log rotation), `deploy/Caddyfile` (automatic HTTPS),
+`deploy/setup-vm.sh` (idempotent bootstrap: Docker, 2 GB swap, ufw, sshd hardening, fail2ban,
+unattended upgrades with a 03:00 IST reboot window), `deploy/deploy.sh` (forced-command target:
+validates input, pulls the image with the job's short-lived token, migrates, restarts, waits for
+health, rolls back on failure), and a new `deploy.yml` (build to GHCR, SSH deploy, confirm the commit
+on `/health`). `/health` now reports the running commit. Procfile and the Heroku deploy removed.
+
+**Proof.**
+- `setup-vm.sh`: 18 changes on the first run, 0 on the second (later 1, when only `deploy.sh` changed).
+- Hardening: password login refused, root login off, fail2ban active. The deploy key cannot run a
+  command, open a shell, or forward a port ("administratively prohibited").
+- VM to Postgres: TLS 1.3. From the developer's PC: blocked (timeout).
+- First deploy: green; `https://.../health` serves `bad0a48` with a valid Let's Encrypt certificate.
+  Memory: api about 100 MB, Caddy about 26 MB.
+- Reboot test: hello job slept through `sudo reboot` (VM back in 28 s, containers restarted by Docker),
+  finished exactly 120 s after its sleep began, and each step logged once.
+
+**What broke.**
+- **`httpx` was a dev dependency but the LLM providers import it at runtime.** Every test passed
+  locally because dev dependencies are always installed; the production image crashed on import.
+  Building the image locally before the first deploy caught it. It never reached Heroku, whose last
+  release predated the 1.4 code. Lesson: build and run the production artifact, not just the tests.
+- **Caddy served 503 for about 30 s after each deploy.** Its active health check fired before the API
+  was listening, marked the only upstream down, and waited for the next check. Replaced with
+  `lb_try_duration` (hold requests while the API restarts). Also moved the Caddyfile to a directory
+  mount: `deploy.sh` replaces the file, and a single-file bind mount keeps showing the old inode.
+- PowerShell gave the new SSH keys a literal `""` passphrase; regenerated from bash and verified.
+- `az` runs through cmd.exe on Windows, which broke URLs containing `&` and some queries; and this
+  CLI version renamed two Postgres flags. Every failure stopped before creating anything.
+- Windows curl (schannel) rejected the fresh certificate with `SEC_E_INTERNAL_ERROR` (a revocation
+  lookup issue); OpenSSL clients verified it fine.
+- No budget existed even though one was believed to be set up; checking with the API before creating
+  billable resources caught it.
+
+**Minor choices.** Image built for amd64 only (the VM is x86_64). The GHCR token is the deploy job's
+own short-lived `GITHUB_TOKEN`, passed on stdin, so the VM stores no registry credentials.
+
+**Still to do in 1.5.** Ship the Caddy fix (next push) and confirm a deploy with no 503 window; scale
+the Heroku dyno to 0; confirm in Cost Management that only the public IP costs money.

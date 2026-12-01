@@ -59,7 +59,10 @@ for f in docker-compose.yml Caddyfile; do
   curl -fsSL "https://raw.githubusercontent.com/${REPO}/${SHA}/deploy/${f}" -o "${tmp}/${f}" \
     || die "could not fetch deploy/${f} at ${SHA}"
 done
-install -m 0644 "${tmp}/docker-compose.yml" "${tmp}/Caddyfile" "${APP_DIR}/"
+install -m 0644 "${tmp}/docker-compose.yml" "${APP_DIR}/docker-compose.yml"
+install -d -m 0755 "${APP_DIR}/caddy"
+install -m 0644 "${tmp}/Caddyfile" "${APP_DIR}/caddy/Caddyfile"
+rm -f "${APP_DIR}/Caddyfile" # old single-file location
 rm -rf "${tmp}"
 
 # Record the tag to run (compose reads IMAGE_TAG from .env).
@@ -92,6 +95,10 @@ for _ in $(seq 1 45); do
   sleep 2
 done
 [[ "${state}" == "healthy" ]] || { docker compose logs --tail 50 api | tee -a "${LOG}"; rollback; }
+
+# Pick up Caddyfile changes without dropping connections (no-op if unchanged).
+docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 ||
+  log "caddy reload failed (continuing; caddy keeps its previous config)"
 
 docker image prune -af --filter "until=168h" >/dev/null 2>&1 || true
 log "deployed ${SHA} (previous: ${previous:-none})"

@@ -3,9 +3,11 @@
 {$WARDEN_DOMAIN} {
 	encode zstd gzip
 
+	# Single upstream: no active health checks (they marked the API down at startup and served
+	# 503 for up to 30 s). Instead, hold requests up to 30 s while the API restarts or boots.
 	reverse_proxy api:8000 {
-		health_uri /health
-		health_interval 30s
+		lb_try_duration 30s
+		lb_try_interval 250ms
 	}
 
 	header {
