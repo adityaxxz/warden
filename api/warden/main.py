@@ -12,6 +12,7 @@ from dbos import DBOS, DBOSConfig, SetWorkflowID
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
+from warden.agent import loop as _agent_loop  # noqa: F401  # pyright: ignore[reportUnusedImport]  (registers agent workflows)
 from warden.config import get_settings
 from warden.db.jobs import get_job
 from warden.llm import queue as llm_queue  # registers LLM workflows and queues

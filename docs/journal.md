@@ -222,5 +222,62 @@ on `/health`). `/health` now reports the running commit. Procfile and the Heroku
 **Minor choices.** Image built for amd64 only (the VM is x86_64). The GHCR token is the deploy job's
 own short-lived `GITHUB_TOKEN`, passed on stdin, so the VM stores no registry credentials.
 
-**Still to do in 1.5.** Ship the Caddy fix (next push) and confirm a deploy with no 503 window; scale
-the Heroku dyno to 0; confirm in Cost Management that only the public IP costs money.
+**Caddy fix, measured.** `/health` polled every second through the next deploy (`a511d91`):
+55 of 56 samples returned 200 and one returned 502, a single 3 s gap while the old API container stopped
+and the new one started, down from about 30 s of 503s. That deploy also recreated Caddy (its mount
+changed), so later API-only deploys should do no worse. True zero downtime would need two API replicas;
+not worth the memory on an 887 MB VM.
+
+**Cut-over.** Heroku `warden-api` scaled to 0 dynos; `HEROKU_API_KEY` and `HEROKU_APP_NAME` GitHub
+secrets deleted. Azure Postgres is at migration head with Warden tables and the DBOS schema; nothing
+was copied from Neon (only test jobs lived there).
+
+**Open.** Budget `warden-credit` confirmed ($100/year, alerts 10/25/50%, $0 spent). The per-service
+Cost Management query returns NotFound because Azure has not indexed the new subscription yet; recheck
+on 2026-12-02 that only the public IP shows a charge.
+
+---
+
+## Checkpoint 2.1: Agent loop with fake tools (2026-12-02)
+
+**Decision.** D-05: the loop is plain Python inside a DBOS workflow, not LangGraph or an agent SDK.
+DBOS stays the only state store, and every LLM call keeps going through `call_llm` (ledger, quota
+waits, fallback, cassettes).
+
+**Built.**
+- `warden/tools/specs.py`: the seven planned tools plus a `finish` control tool. Argument models
+  reject unknown fields; schemas are hand-written so their tokens are deliberate (under 3,000
+  characters for all eight, enforced by a test that also keeps them in sync with the models).
+- `warden/tools/fake.py`: an in-memory repo (files, pushed branches, PRs, comments) and a
+  `run_tests` that passes when files contain expected text. Push, PR and comment need an
+  idempotency key; every attempt is recorded, the effect is applied once per key.
+- `warden/agent/loop.py`: `agent_workflow`. Per turn: check the token cap, call the LLM, run each
+  tool call as a DBOS step, feed results back. Ends as `succeeded`, `failed: <reason>` (step cap,
+  LLM error, agent gave up), or `budget_exhausted`; `blocked` arrives with the gate in 2.2. Limits
+  are resolved once in the first step so a config change cannot alter a running job.
+- Audit: one row per attempted tool call, including unknown tools and bad arguments. New nullable
+  unique `audit_log.call_key` (migration 0004) uses the same key as the tool's idempotency key, so a
+  re-run step never writes a second row.
+
+**Why two layers of protection.** A finished DBOS step is replayed from its checkpoint, never re-run.
+The gap is a crash after the tool ran but before the checkpoint was written: then the step does run
+again. The idempotency key covers exactly that gap (the backend returns the first result), and the
+same key keeps the audit log exactly-once. The chaos test in 2.4 will try to hit that gap on purpose.
+
+**Proof.** 83 tests pass (23 new), ruff and pyright strict clean. The scripted test reads a file,
+fixes `_.pluck`, runs tests, pushes `warden/lodash-pluck`, opens PR #1 and finishes; the audit log
+shows six rows in order; starting the same job ID again returns the recorded result with no new LLM
+calls, effects or audit rows. Other tests cover recovery from bad tool calls, the nudge after a text
+reply, the step cap, the token cap stopping before the call that would overspend, and LLM failure.
+
+**What broke.** The old hello kill/restart test started timing out, but only when the new agent tests
+ran first. The shared in-process DBOS fixture was session-scoped, so the pytest process kept a live
+DBOS ("warden", same version, same default executor ID) while the test's uvicorn subprocess was
+killed and restarted against the same database, and the restarted job never finished. Before, the
+only in-process DBOS test sorted after the hello test, which hid the problem. Module scope fixed it.
+Production runs a single process, but the chaos harness (2.4) will start and kill processes, so the
+exact mechanism gets pinned down there.
+
+**Minor choices.** `finish` is the only way to succeed, so a text-only reply gets one nudge instead of
+ending the job. Tool output is cut at 4,000 characters (config) before it goes back to the model.
+Search returns at most 20 matches. Azure usage re-checked: still no rows (student subscription).

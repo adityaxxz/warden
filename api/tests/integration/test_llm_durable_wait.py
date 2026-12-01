@@ -4,15 +4,13 @@ The "day" is shrunk to a few seconds so the quota reset can be observed: the fir
 whole daily reservation, the second must durably sleep until the window rolls over, then succeed.
 """
 
-import os
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 
 import pytest
-from dbos import DBOS, DBOSConfig, SetWorkflowID
+from dbos import DBOS, SetWorkflowID
 
-from warden.config import get_settings
 from warden.llm import queue as llm_queue
 from warden.llm.budget import ProviderLimits, QuotaCalendar
 from warden.llm.fake import FakeLLM
@@ -24,25 +22,6 @@ from warden.llm.types import LLMRequest, Message
 pytestmark = pytest.mark.integration
 
 DAY_SECONDS = 6
-
-
-@pytest.fixture(scope="module")
-def dbos_runtime() -> Iterator[None]:
-    config: DBOSConfig = {
-        "name": "warden",  # queues belong to an app name; must match the app's
-        "system_database_url": os.environ["DATABASE_URL"],
-        "application_version": get_settings().workflow_version,
-        "notification_listener_polling_interval_sec": 0.1,
-    }
-    try:
-        DBOS(config=config)
-        DBOS.launch()
-        llm_queue.register_llm_queues(get_settings())
-    except Exception as exc:  # Postgres not reachable
-        DBOS.destroy()
-        pytest.skip(f"DBOS could not launch: {exc!r}")
-    yield
-    DBOS.destroy()
 
 
 @pytest.fixture
