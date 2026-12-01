@@ -1,0 +1,41 @@
+# Engineering journal
+
+One entry per checkpoint. Drafted by Claude Code, edited by the developer.
+
+---
+
+## Entry 0: Why Warden exists (2026-12-01)
+
+**The problem.** Long-running agents compress their history to fit the context window, and rules
+given early in a run get lost. On the ConstraintRot benchmark, violations went from 0% with the rule
+in context to about 30% after compaction, and up to 59% for some models. On top of that, most agent
+frameworks lose in-flight work and pending human approvals when the process restarts, and a retried
+agent can push or open a PR twice.
+
+**The bet.** Treat the LLM as a proposer, not an actor. A durable runtime (DBOS on Postgres) records
+every finished step, a deterministic policy gate decides every action, pinned rules are never
+summarized away, and idempotency keys make side effects happen at most once. Prove it on a real job:
+fixing breaking changes in Renovate major-version PRs, and measure it with an eval that costs $0.
+
+**Why me, why now.** _TODO (developer): your personal motivation, in your own words, e.g. EnginPilot
+internship work on idempotent, replayable agent execution, or Adra-AI hitting context limits._
+
+---
+
+## Checkpoint 1.1: Scaffold the monorepo (2026-12-01)
+
+**Built.** The monorepo layout from the plan: `api/` as a uv project pinned to Python 3.12 with
+ruff (strict rule set including annotations and bandit checks), pyright in strict mode and pytest;
+empty packages for every future module; placeholder folders for the dashboard, evals and demo repos;
+a docker-compose Postgres 16 for local work; `.gitignore`, `.env.example`, MIT license, README, and
+the decision log.
+
+**Decisions.** D-01: keep "Warden" as the brand; PyPI `warden` is taken, so `warden-runtime` is held
+in reserve. D-03: npm/TypeScript only, because that is where SWE-bump-bench, official codemods and
+fast tests exist.
+
+**Notes.** System Python is 3.11, so uv installs and pins 3.12 for the project instead of changing the
+machine. Pyright starts in strict mode from day one; it is far cheaper to keep a codebase strict than
+to make it strict later. One trivial import test exists so `pytest` exits 0 instead of 5 ("no tests").
+
+**Next.** Checkpoint 1.2: FastAPI plus a DBOS hello-world workflow that survives a process kill.
