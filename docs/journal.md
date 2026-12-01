@@ -39,3 +39,38 @@ machine. Pyright starts in strict mode from day one; it is far cheaper to keep a
 to make it strict later. One trivial import test exists so `pytest` exits 0 instead of 5 ("no tests").
 
 **Next.** Checkpoint 1.2: FastAPI plus a DBOS hello-world workflow that survives a process kill.
+
+---
+
+## Checkpoint 1.2: Durable hello-world workflow (2026-12-01)
+
+**Built.** FastAPI app with `GET /health`, `POST /jobs` (returns `job_id` immediately with 202 and
+starts a workflow) and `GET /jobs/{id}` (status plus step history). DBOS 3.7 launches inside the
+FastAPI lifespan and stores its checkpoints in a `dbos` schema. The `hello` workflow runs three
+steps with a durable sleep (120 s by default) between steps 2 and 3. A `jobs` table is created by
+the first Alembic migration. Logs are JSON with `job_id` on every line.
+
+**Decision.** D-02: DBOS over Temporal, Restate and LangGraph's checkpointer, because it is a
+library on our existing Postgres and fits one Eco dyno.
+
+**Design choices.** `job_id` is the DBOS workflow ID, set with `SetWorkflowID` before starting the
+workflow. The job row is written by the workflow's first step (an idempotent insert), not by the
+HTTP handler, so a crash between "insert row" and "start workflow" can never leave an orphan job.
+Step history comes from DBOS's own records, so there is one source of truth.
+
+**Proof.** The integration test starts uvicorn as a real subprocess, posts a job, waits for step 2,
+hard-kills the process during the sleep, restarts it, and checks the job finishes with step 1, 2 and
+3 markers each written exactly once.
+
+**What broke.**
+- DBOS 3.x no longer takes a `fastapi=` argument, so it is launched and destroyed from the FastAPI
+  lifespan. Lesson: read the installed library's code, not old docs.
+- Alembic 1.20 reads `alembic.ini` without `%%` escaping, so log lines printed the format string.
+- Pyright strict flags `Iterator` return types on `@contextmanager` as deprecated; `Generator` is used.
+
+**Open risk for 1.3.** DBOS only recovers workflows whose application version matches the running
+code, and by default that version is a hash of the workflow source. On Heroku, any deploy that
+changes workflow code would stop old in-flight workflows (and pending approvals) from resuming. This
+needs a decision before the production crash test.
+
+**Next.** Checkpoint 1.3: Procfile, CI and deploy workflows, `audit_log` table, production crash test.

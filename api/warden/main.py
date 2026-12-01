@@ -1,1 +1,113 @@
-"""FastAPI app and DBOS launch. Implemented in Checkpoint 1.2."""
+"""FastAPI app with DBOS launched in-process."""
+
+import logging
+import uuid
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from typing import Literal
+
+from dbos import DBOS, DBOSConfig, SetWorkflowID
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+
+from warden.config import get_settings
+from warden.db.jobs import get_job
+from warden.observability.logging import bind_job_id, configure_logging
+from warden.workflows.hello import hello_workflow
+
+log = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    config: DBOSConfig = {
+        "name": "warden",
+        "system_database_url": settings.dbos_database_url,
+        "log_level": settings.log_level,
+    }
+    DBOS(config=config)
+    DBOS.launch()  # also recovers workflows left unfinished by a crash
+    log.info("warden started", extra={"env": settings.warden_env})
+    yield
+    DBOS.destroy()
+
+
+app = FastAPI(title="Warden", lifespan=lifespan)
+
+
+class CreateJobRequest(BaseModel):
+    kind: Literal["hello"] = "hello"
+
+
+class CreateJobResponse(BaseModel):
+    job_id: str
+    status: str
+
+
+class StepView(BaseModel):
+    step_id: int
+    name: str
+    started_at: datetime | None
+    completed_at: datetime | None
+    error: str | None
+
+
+class JobView(BaseModel):
+    job_id: str
+    kind: str | None
+    status: str
+    created_at: datetime | None
+    updated_at: datetime | None
+    finished_at: datetime | None
+    error: str | None
+    steps: list[StepView]
+
+
+def _ms(epoch_ms: int | None) -> datetime | None:
+    return datetime.fromtimestamp(epoch_ms / 1000, UTC) if epoch_ms is not None else None
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.post("/jobs", status_code=202)
+def create_job(req: CreateJobRequest) -> CreateJobResponse:
+    job_id = str(uuid.uuid4())
+    with bind_job_id(job_id), SetWorkflowID(job_id):
+        DBOS.start_workflow(hello_workflow)
+        log.info("job started", extra={"kind": req.kind})
+    return CreateJobResponse(job_id=job_id, status="running")
+
+
+@app.get("/jobs/{job_id}")
+def read_job(job_id: str) -> JobView:
+    wf = DBOS.get_workflow_status(job_id)
+    if wf is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    job = get_job(job_id)
+    steps = [
+        StepView(
+            step_id=s["function_id"],
+            name=s["function_name"].rsplit(".", 1)[-1],
+            started_at=_ms(s["started_at_epoch_ms"]),
+            completed_at=_ms(s["completed_at_epoch_ms"]),
+            error=repr(s["error"]) if s["error"] is not None else None,
+        )
+        for s in DBOS.list_workflow_steps(job_id, load_output=False)
+    ]
+    return JobView(
+        job_id=job_id,
+        kind=job.kind if job else None,
+        # Until the first step writes the job row, report the workflow as pending.
+        status=job.status if job else "pending",
+        created_at=job.created_at if job else None,
+        updated_at=job.updated_at if job else None,
+        finished_at=job.finished_at if job else None,
+        error=job.error if job else None,
+        steps=steps,
+    )

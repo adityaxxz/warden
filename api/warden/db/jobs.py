@@ -1,0 +1,30 @@
+"""Job row persistence. Every write is idempotent so DBOS step retries are safe."""
+
+from sqlalchemy import func, update
+from sqlalchemy.dialects.postgresql import insert
+
+from warden.db.models import Job
+from warden.db.session import new_session
+
+
+def record_job_started(job_id: str, kind: str) -> None:
+    with new_session() as s, s.begin():
+        s.execute(
+            insert(Job)
+            .values(id=job_id, kind=kind, status="running")
+            .on_conflict_do_nothing(index_elements=[Job.id])
+        )
+
+
+def record_job_finished(job_id: str, status: str, error: str | None = None) -> None:
+    with new_session() as s, s.begin():
+        s.execute(
+            update(Job)
+            .where(Job.id == job_id)
+            .values(status=status, error=error, finished_at=func.now(), updated_at=func.now())
+        )
+
+
+def get_job(job_id: str) -> Job | None:
+    with new_session() as s:
+        return s.get(Job, job_id)

@@ -22,8 +22,13 @@ Prerequisites: [uv](https://docs.astral.sh/uv/), Docker, Node 20+.
 docker compose up -d          # local Postgres
 cd api
 uv sync                       # installs Python 3.12 deps
+uv run alembic upgrade head   # create Warden tables
 uv run ruff check && uv run pyright && uv run pytest
+uv run uvicorn warden.main:app --reload
 ```
+
+Try it: `curl -X POST localhost:8000/jobs -H 'content-type: application/json' -d '{"kind":"hello"}'`,
+then `curl localhost:8000/jobs/<job_id>` to see status and step history.
 
 ## Repo layout
 - `api/`: Python backend (FastAPI + DBOS)
