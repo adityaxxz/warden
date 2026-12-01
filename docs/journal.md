@@ -101,6 +101,17 @@ Python buildpack, which installs straight from `uv.lock`; no Dockerfile, no subt
 - Eco dynos sleep after 30 minutes idle. A durable sleep that expires while asleep resumes on the
   next request. Acceptable for v1; documented in the runbook.
 
-**Production checks.** _Pending: first deploy, `/health`, and the `heroku ps:restart` crash test._
+**Production checks (2026-12-01).** `/health` returned `{"status":"ok"}`. Crash test: job
+`f214d1d4` started at 09:13:28Z, steps 1 and 2 ran, the durable sleep began, and `heroku ps:restart`
+sent SIGTERM at 09:13:32Z. The new dyno booted and DBOS recovered the workflow at 09:13:36Z. The
+sleep ended at 09:15:28Z, exactly 120 s after it began (the deadline is stored, not restarted), and
+step 3 and `finish_job` ran. Logs show `step_one`, `step_two` and `step_three` once each.
+
+**Observed during the crash test.** The "durable sleep started" log line appears twice, because it
+sits in the workflow body, which DBOS replays on recovery (steps are skipped, plain code re-runs).
+Harmless here, but a clear lesson: anything with side effects, including notifications, must live
+in a step. The first deploy's `/health` check in `deploy.yml` failed on my own bug (`curl -n` with
+no `.netrc` and `-s` hiding the error) while the app itself was fine; fixed to fail loudly.
+The dyno came up as Basic ($7/month) rather than Eco ($5); flagged to the developer.
 
 **Next.** Checkpoint 1.4: the free-tier LLM layer (providers, budget ledger, router, cassettes).
