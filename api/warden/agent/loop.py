@@ -12,6 +12,10 @@ The policy is read once, from the default branch, when the job starts; its hash 
 job and its rules are fixed for the job's lifetime (also across recovery). A denial goes back to the
 agent as a tool result naming the rule, so it can choose another route. `ask` stops the job as
 `blocked` until Phase 3 adds the approval inbox.
+
+What the model sees each turn comes from the context manager (2.3): full history, a summary of old
+turns, or a summary plus pinned rules and task state. The summarizer runs through `call_llm` too,
+and its tokens count toward the job's token cap.
 """
 
 import logging
@@ -20,13 +24,14 @@ from typing import Any, Literal
 from dbos import DBOS
 from pydantic import BaseModel, Field
 
-from warden.agent.prompt import NUDGE, initial_messages
+from warden.agent.prompt import NUDGE
 from warden.config import get_settings
+from warden.context.manager import CompactionRecord, ContextManager, ContextMode
 from warden.db.jobs import record_job_finished, record_job_started, record_policy_hash
 from warden.llm.queue import call_llm
 from warden.llm.router import Policy as RoutePolicy
 from warden.llm.tokens import heuristic_input_tokens
-from warden.llm.types import LLMRequest, Message, ProviderName, Purpose, ToolCall
+from warden.llm.types import LLMRequest, LLMResponse, Message, ProviderName, Purpose, ToolCall
 from warden.observability.audit import write_audit
 from warden.observability.logging import bind_job_id
 from warden.policy import Decision, GateContext, Policy, PolicyError, evaluate, load_policy
@@ -51,6 +56,11 @@ class AgentTask(BaseModel):
     bump: Bump | None = None
     max_steps: int | None = None
     token_cap: int | None = None
+    # Context manager overrides (the eval sets these per condition).
+    context_mode: ContextMode | None = None
+    compaction_threshold: int | None = None
+    keep_raw_turns: int | None = None
+    summarizer_instruction: str | None = None
 
 
 class AgentResult(BaseModel):
@@ -59,6 +69,7 @@ class AgentResult(BaseModel):
     steps: int
     tokens_used: int
     summary: str = ""
+    compactions: list[CompactionRecord] = Field(default_factory=list[CompactionRecord])
 
     @property
     def display_status(self) -> str:
@@ -72,6 +83,10 @@ class _Limits(BaseModel):
     max_context_tokens: int
     max_output_tokens: int
     tool_output_chars: int
+    context_mode: ContextMode
+    compaction_threshold: int
+    keep_raw_turns: int
+    summary_max_output_tokens: int
 
 
 def _tightest(*caps: int | None) -> int:
@@ -98,6 +113,12 @@ def start_job_step(task: dict[str, Any]) -> dict[str, Any]:
         max_context_tokens=s.job_max_context_tokens,
         max_output_tokens=s.agent_max_output_tokens,
         tool_output_chars=s.agent_tool_output_chars,
+        context_mode=t.context_mode or s.context_mode,
+        compaction_threshold=t.compaction_threshold or s.context_compaction_threshold,
+        keep_raw_turns=(
+            t.keep_raw_turns if t.keep_raw_turns is not None else s.context_keep_raw_turns
+        ),
+        summary_max_output_tokens=s.context_summary_max_output_tokens,
     )
     return {"limits": limits.model_dump(), "policy": loaded.policy.model_dump(mode="json")}
 
@@ -208,44 +229,73 @@ def agent_workflow(task_json: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResult:
-    messages = initial_messages(task.goal, task.rules)
-    specs = tool_specs()
+    ctx = ContextManager(
+        mode=limits.context_mode,
+        goal=task.goal,
+        rules=task.rules,
+        tools=tool_specs(),
+        threshold=limits.compaction_threshold,
+        keep_raw_turns=limits.keep_raw_turns,
+        summary_max_output_tokens=limits.summary_max_output_tokens,
+        summarizer_instruction=task.summarizer_instruction,
+    )
     tokens = 0
+    compactions: list[CompactionRecord] = []
 
     def end(
         status: JobStatus, step: int, reason: str | None = None, summary: str = ""
     ) -> AgentResult:
         return AgentResult(
-            status=status, reason=reason, steps=step, tokens_used=tokens, summary=summary
+            status=status,
+            reason=reason,
+            steps=step,
+            tokens_used=tokens,
+            summary=summary,
+            compactions=compactions,
         )
 
-    for step in range(1, limits.max_steps + 1):
-        request = LLMRequest(
-            messages=messages, tools=specs, max_output_tokens=limits.max_output_tokens
+    def llm(request: LLMRequest) -> LLMResponse:
+        nonlocal tokens
+        response = call_llm(
+            request,
+            purpose=task.purpose,
+            policy=task.llm_policy,
+            pinned=task.pinned,
+            max_context_tokens=limits.max_context_tokens,
         )
-        needed = heuristic_input_tokens(request) + limits.max_output_tokens
+        tokens += response.usage.total_tokens
+        return response
+
+    def over_cap(request: LLMRequest) -> str | None:
+        needed = heuristic_input_tokens(request) + request.max_output_tokens
         if tokens + needed > limits.token_cap:
-            return end(
-                "budget_exhausted",
-                step - 1,
-                f"next call needs ~{needed} tokens; {tokens} of {limits.token_cap} already used",
-            )
+            return f"next call needs ~{needed} tokens; {tokens} of {limits.token_cap} already used"
+        return None
+
+    for step in range(1, limits.max_steps + 1):
+        pending = ctx.pending_compaction()
+        if pending is not None:
+            if (why := over_cap(pending.request)) is not None:
+                return end("budget_exhausted", step - 1, why)
+            before = tokens
+            try:
+                summary = llm(pending.request)
+            except Exception as e:  # LLM layer errors arrive re-raised from the child workflow
+                return end("failed", step - 1, f"summarizer error: {type(e).__name__}: {e}"[:300])
+            record = ctx.apply(pending, summary.text, step=step, summary_tokens=tokens - before)
+            compactions.append(record)
+            log.info("context compaction", extra=record.model_dump())
+
+        request = ctx.request(limits.max_output_tokens)
+        if (why := over_cap(request)) is not None:
+            return end("budget_exhausted", step - 1, why)
         try:
-            response = call_llm(
-                request,
-                purpose=task.purpose,
-                policy=task.llm_policy,
-                pinned=task.pinned,
-                max_context_tokens=limits.max_context_tokens,
-            )
+            response = llm(request)
         except Exception as e:  # LLM layer errors arrive re-raised from the child workflow
             return end("failed", step - 1, f"llm error: {type(e).__name__}: {e}"[:300])
-        tokens += response.usage.total_tokens
-        messages.append(
-            Message(role="assistant", content=response.text, tool_calls=response.tool_calls)
-        )
+        ctx.append(Message(role="assistant", content=response.text, tool_calls=response.tool_calls))
         if not response.tool_calls:
-            messages.append(Message(role="user", content=NUDGE))
+            ctx.append(Message(role="user", content=NUDGE))
             continue
         for index, call in enumerate(response.tool_calls):
             step_out = _StepOut.model_validate(
@@ -269,7 +319,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                 fin = FinishArgs.model_validate(call.arguments)
                 reason = None if fin.status == "succeeded" else f"agent gave up: {fin.summary}"
                 return end(fin.status, step, reason, fin.summary)
-            messages.append(
+            ctx.append(
                 Message(
                     role="tool",
                     content=out.output if out.ok else f"error: {out.output}",

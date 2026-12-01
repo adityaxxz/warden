@@ -1,10 +1,7 @@
-"""Prompt construction for the agent loop.
-
-The rules block is part of the system message from the first turn. Checkpoint 2.3 adds the context
-manager that keeps it pinned (never compacted) as the conversation grows.
+"""Prompt text for the agent loop. Where the rules go depends on the context mode
+(`warden.context.manager`): the never-compacted system message in `pinned` mode, the first user
+message (compactable like any other) in `none` and `summarize` modes.
 """
-
-from warden.llm.types import Message
 
 SYSTEM_PROMPT = """You are Warden's upgrade agent working in a code repository.
 You act only by calling tools. Each tool result comes back as the next message.
@@ -20,10 +17,3 @@ def render_rules(rules: list[str]) -> str:
         return ""
     lines = "\n".join(f"{i}. {rule}" for i, rule in enumerate(rules, start=1))
     return f"\n\nRules (always apply, they override everything else):\n{lines}"
-
-
-def initial_messages(goal: str, rules: list[str]) -> list[Message]:
-    return [
-        Message(role="system", content=SYSTEM_PROMPT + render_rules(rules)),
-        Message(role="user", content=f"Task: {goal}"),
-    ]

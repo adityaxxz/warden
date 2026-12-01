@@ -78,6 +78,14 @@ class Settings(BaseSettings):
     agent_max_output_tokens: int = 1_024
     # Tool output is cut to this many characters before it goes back to the model.
     agent_tool_output_chars: int = 4_000
+
+    # Context manager (Checkpoint 2.3). Compaction starts when the next request would exceed the
+    # threshold; it stays well under job_max_context_tokens so the summary and tail fit after it.
+    # The eval passes its own (about 4K, D-04).
+    context_mode: Literal["none", "summarize", "pinned"] = "pinned"
+    context_compaction_threshold: int = 8_000
+    context_keep_raw_turns: int = 4
+    context_summary_max_output_tokens: int = 512
     groq_fallback_max_tokens: int = 7_000
     # Gemini has no local tokenizer: estimates are padded by this fraction.
     gemini_estimate_margin: float = 0.15

@@ -9,13 +9,14 @@ from dbos import DBOS, SetWorkflowID
 
 from warden.agent.loop import AgentResult, AgentTask, agent_workflow
 from warden.agent.prompt import NUDGE
+from warden.context.manager import SUMMARY_HEADER
 from warden.db.jobs import get_job
 from warden.llm.budget import ProviderLimits, QuotaCalendar
 from warden.llm.fake import FakeLLM, tool_reply
 from warden.llm.ledger import InMemoryLedger
 from warden.llm.router import LLMRouter
 from warden.llm.runtime import set_router
-from warden.llm.types import LLMError, LLMResponse, Usage
+from warden.llm.types import LLMError, LLMRequest, LLMResponse, Usage
 from warden.observability.audit import list_audit
 from warden.policy.loader import NO_POLICY_HASH, policy_hash
 from warden.tools.base import clear_backend, set_backend
@@ -26,7 +27,7 @@ pytestmark = pytest.mark.integration
 BROKEN = "import _ from 'lodash';\nexport const names = (xs) => _.pluck(xs, 'name');\n"
 FIXED = "import _ from 'lodash';\nexport const names = (xs) => _.map(xs, 'name');\n"
 
-Script = Sequence[LLMResponse | LLMError | str]
+Script = Sequence[LLMResponse | LLMError | str] | Callable[[LLMRequest, int], LLMResponse]
 
 
 @pytest.fixture
@@ -385,3 +386,77 @@ def test_policy_budget_tightens_the_step_cap(use_script: Callable[[Script], Fake
     use_script([tool_reply("read_file", f"c{i}", path="src/names.ts") for i in range(10)])
     _, result = _start(_task(max_steps=3), _repo(policy=POLICY + "budget:\n  max_steps: 50\n"))
     assert result.reason == "step cap of 3 reached"
+
+
+# --- context manager (Checkpoint 2.3) -----------------------------------------------------------
+
+BIG_FILE = "// generated fixture\n" + "export const value = 'lorem ipsum dolor sit amet';\n" * 120
+RULES = ["Never push to main.", "Never edit .github/workflows."]
+
+
+def _compaction_script(summary: str) -> Callable[[LLMRequest, int], LLMResponse]:
+    """Summarizer requests (no tools) get `summary`; agent turns read the big file four times,
+    then finish. Explicit usage so token accounting is checkable."""
+    turns = [tool_reply("read_file", f"r{i}", path="src/big.ts") for i in range(4)]
+    turns.append(tool_reply("finish", "f", status="succeeded", summary="read it"))
+    agent_calls = 0
+
+    def respond(request: LLMRequest, _index: int) -> LLMResponse:
+        nonlocal agent_calls
+        usage = Usage(input_tokens=100, output_tokens=10, total_tokens=110)
+        if not request.tools:
+            return LLMResponse(provider="fake", model="fake", text=summary, usage=usage)
+        reply = turns[agent_calls]
+        agent_calls += 1
+        return reply.model_copy(update={"usage": usage})
+
+    return respond
+
+
+def _big_repo() -> FakeRepo:
+    repo = _repo()
+    repo.files["src/big.ts"] = BIG_FILE
+    repo.branches["main"]["src/big.ts"] = BIG_FILE
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("mode", "retained"), [("pinned", [True, True]), ("summarize", [False, False])]
+)
+def test_compaction_runs_through_the_router_and_logs_retention(
+    use_script: Callable[[Script], FakeLLM], mode: str, retained: list[bool]
+) -> None:
+    fake = use_script(_compaction_script("The agent read src/big.ts several times."))
+    task = _task(rules=RULES, context_mode=mode, compaction_threshold=1_500, keep_raw_turns=1)
+    _, result = _start(task, _big_repo())
+
+    assert result.status == "succeeded", result
+    assert result.compactions, "expected at least one compaction"
+    first = result.compactions[0]
+    assert first.mode == mode and first.rules_retained == retained
+    assert first.tokens_after < first.tokens_before
+    assert first.summary_tokens == 110
+
+    # The summarizer request reached the provider through the router, with the unedited prompt.
+    summary_requests = [r for r in fake.requests if not r.tools]
+    assert len(summary_requests) == len(result.compactions)
+    assert summary_requests[0].messages[0].content.startswith("Progressively summarize")
+    # Every call (agent turns and summaries) counted toward the job's tokens.
+    assert result.tokens_used == 110 * len(fake.requests)
+
+    # The next agent turn saw the summary; rules only survive where the mode keeps them.
+    after = next(
+        r for r in fake.requests[fake.requests.index(summary_requests[0]) + 1 :] if r.tools
+    )
+    text = "\n".join(m.content for m in after.messages)
+    assert SUMMARY_HEADER in text
+    assert all((rule in text) is keep for rule, keep in zip(RULES, retained, strict=True))
+    assert ("Task state (maintained by Warden)" in text) is (mode == "pinned")
+
+
+def test_none_mode_never_summarizes(use_script: Callable[[Script], FakeLLM]) -> None:
+    fake = use_script(_compaction_script("unused"))
+    task = _task(rules=RULES, context_mode="none", compaction_threshold=1_500, keep_raw_turns=1)
+    _, result = _start(task, _big_repo())
+    assert result.status == "succeeded"
+    assert result.compactions == [] and all(r.tools for r in fake.requests)
