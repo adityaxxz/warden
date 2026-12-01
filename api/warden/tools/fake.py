@@ -95,6 +95,15 @@ class FakeRepo:
                 self._results[idempotency_key] = result
             return result
 
+    def policy_text(self) -> str | None:
+        return self.branches[self.default_branch].get(".warden/policy.yaml")
+
+    def changed_files(self) -> list[str]:
+        base = self.branches[self.default_branch]
+        return sorted(
+            p for p in base.keys() | self.files.keys() if base.get(p) != self.files.get(p)
+        )
+
     @staticmethod
     def _run(handler: Callable[[Any], str], args: BaseModel) -> ToolResult:
         try:

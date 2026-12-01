@@ -69,3 +69,8 @@ jobs:
 
       - name: Tests
         run: uv run pytest
+
+      - name: Policy gate coverage (at least 90%)
+        run: >-
+          uv run pytest -q tests/unit/test_policy_loader.py tests/unit/test_policy_evaluator.py
+          --cov=warden.policy --cov-report=term-missing --cov-fail-under=90

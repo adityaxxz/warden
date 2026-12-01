@@ -30,7 +30,7 @@ class Job(Base):
     # Same value as the DBOS workflow ID.
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     kind: Mapped[str] = mapped_column(String(32))
-    # running | succeeded | failed (later: blocked, budget_exhausted)
+    # running | succeeded | failed | blocked | budget_exhausted
     status: Mapped[str] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -39,6 +39,8 @@ class Job(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(10, 4), server_default="0")
     error: Mapped[str | None] = mapped_column(Text)
+    # sha256 of the .warden/policy.yaml enforced for this job ("none" when the repo has none).
+    policy_hash: Mapped[str | None] = mapped_column(String(64))
 
 
 class AuditLog(Base):

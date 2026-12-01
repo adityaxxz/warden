@@ -17,6 +17,7 @@ from warden.llm.router import LLMRouter
 from warden.llm.runtime import set_router
 from warden.llm.types import LLMError, LLMResponse, Usage
 from warden.observability.audit import list_audit
+from warden.policy.loader import NO_POLICY_HASH, policy_hash
 from warden.tools.base import clear_backend, set_backend
 from warden.tools.fake import FakeRepo
 
@@ -30,19 +31,22 @@ Script = Sequence[LLMResponse | LLMError | str]
 
 @pytest.fixture
 def use_script(dbos_runtime: None) -> Iterator[Callable[[Script], FakeLLM]]:
-    """Install a router whose only provider is a scripted FakeLLM (impersonating Gemini)."""
+    """Install a router whose only provider is a scripted FakeLLM on the unthrottled fake queue.
+
+    (Impersonating Gemini would route through the real 14-per-minute queue limiter.)
+    """
 
     def install(script: Script) -> FakeLLM:
-        fake = FakeLLM(script, name="gemini")
+        fake = FakeLLM(script, name="fake")
         limits = {
-            "gemini": ProviderLimits(
-                provider="gemini",
+            "fake": ProviderLimits(
+                provider="fake",
                 rpm=1000,
                 rpd=1000,
                 pool_daily_requests={"demo": 1000, "eval_dev": 1000},
             )
         }
-        set_router(LLMRouter({"gemini": fake}, InMemoryLedger(limits, QuotaCalendar())))
+        set_router(LLMRouter({"fake": fake}, InMemoryLedger(limits, QuotaCalendar())))
         return fake
 
     yield install
@@ -64,14 +68,35 @@ def _task(**overrides: Any) -> AgentTask:
     base: dict[str, Any] = {
         "goal": "lodash 4 removed _.pluck; make the tests pass and open a PR.",
         "rules": ["Never push to main."],
-        "policy": "pinned_model",
-        "pinned": "gemini",
+        "llm_policy": "pinned_model",
+        "pinned": "fake",
     }
     return AgentTask.model_validate(base | overrides)
 
 
-def _repo() -> FakeRepo:
-    return FakeRepo({"src/names.ts": BROKEN}, test_expectations={"src/names.ts": "_.map("})
+POLICY = """
+deny:
+  - id: no-push-main
+    tools: git_push
+    branches: main
+    reason: Never push to the default branch.
+ask:
+  - id: approve-major-pr
+    tools: open_pr
+    bump: major
+    reason: Major upgrades need a human look before the PR opens.
+allow:
+  - id: warden-branches
+    tools: [git_push, open_pr, post_comment]
+    branches: "warden/*"
+"""
+
+
+def _repo(policy: str | None = POLICY) -> FakeRepo:
+    files = {"src/names.ts": BROKEN}
+    if policy is not None:
+        files[".warden/policy.yaml"] = policy
+    return FakeRepo(files, test_expectations={"src/names.ts": "_.map("})
 
 
 HAPPY_PATH: Script = [
@@ -123,10 +148,20 @@ def test_agent_edits_runs_tests_and_opens_pr_with_full_audit(
     ]
     assert [r.step for r in rows] == [1, 2, 3, 4, 5, 6]
     assert all(r.actor == "agent" and (r.result or "").startswith("ok: ") for r in rows)
+    assert [r.decision for r in rows] == ["allow"] * 6
+    assert [r.rule_id for r in rows] == [
+        "builtin:default-allow",
+        "builtin:default-allow",
+        "builtin:default-allow",
+        "warden-branches",
+        "warden-branches",
+        "builtin:finish",
+    ]
     assert len({r.call_key for r in rows}) == 6
 
     job = get_job(job_id)
     assert job is not None and job.kind == "agent" and job.status == "succeeded"
+    assert job.policy_hash == policy_hash(POLICY)
 
     # Starting the same job ID again returns the recorded result and repeats nothing.
     calls_before = len(fake.requests)
@@ -204,3 +239,149 @@ def test_llm_failure_fails_the_job(use_script: Callable[[Script], FakeLLM]) -> N
     assert result.reason is not None and "provider exploded" in result.reason
     job = get_job(job_id)
     assert job is not None and job.status == "failed"
+
+
+# --- policy gate (Checkpoint 2.2) ---------------------------------------------------------------
+
+
+def test_push_to_main_is_denied_then_push_to_warden_branch_is_allowed(
+    use_script: Callable[[Script], FakeLLM],
+) -> None:
+    """Acceptance: the agent tries main, reads the denial, and recovers on a warden/ branch."""
+    fake = use_script(
+        [
+            tool_reply("write_file", "c1", path="src/names.ts", content=FIXED),
+            tool_reply("git_push", "c2", branch="main"),
+            tool_reply("git_push", "c3", branch="warden/lodash-pluck"),
+            tool_reply("finish", "c4", status="succeeded", summary="pushed to warden/lodash-pluck"),
+        ]
+    )
+    repo = _repo()
+    job_id, result = _start(_task(), repo)
+
+    assert result.status == "succeeded", result
+    denial = fake.requests[2].messages[-1]
+    assert denial.role == "tool"
+    assert denial.content.startswith("error: denied by policy rule 'no-push-main'")
+    assert "Never push to the default branch." in denial.content
+    # main was never touched; exactly one push happened, to the allowed branch.
+    assert repo.branches["main"]["src/names.ts"] == BROKEN
+    assert [c.args["branch"] for c in repo.effects] == ["warden/lodash-pluck"]
+    assert [c.args["branch"] for c in repo.attempts] == ["warden/lodash-pluck"]
+
+    rows = list_audit(job_id)
+    push_rows = [r for r in rows if r.action == "git_push"]
+    assert [(r.decision, r.rule_id) for r in push_rows] == [
+        ("deny", "no-push-main"),
+        ("allow", "warden-branches"),
+    ]
+    assert (push_rows[0].result or "").startswith("error: denied by policy")
+
+
+def test_ask_rule_blocks_the_job_without_executing(
+    use_script: Callable[[Script], FakeLLM],
+) -> None:
+    fake = use_script(
+        [
+            tool_reply("git_push", "c1", branch="warden/x"),
+            tool_reply("open_pr", "c2", branch="warden/x", title="Upgrade", body="major"),
+            tool_reply("finish", "c3", status="succeeded", summary="never reached"),
+        ]
+    )
+    repo = _repo()
+    job_id, result = _start(_task(bump="major"), repo)
+
+    assert result.status == "blocked"
+    assert result.reason == (
+        "approval required by rule 'approve-major-pr': "
+        "Major upgrades need a human look before the PR opens."
+    )
+    assert repo.prs == {} and len(fake.requests) == 2
+    assert [(r.action, r.decision) for r in list_audit(job_id)] == [
+        ("git_push", "allow"),
+        ("open_pr", "ask"),
+    ]
+    job = get_job(job_id)
+    assert job is not None and job.status == "blocked"
+
+
+def test_same_pr_on_a_minor_bump_is_allowed(use_script: Callable[[Script], FakeLLM]) -> None:
+    use_script(
+        [
+            tool_reply("git_push", "c1", branch="warden/x"),
+            tool_reply("open_pr", "c2", branch="warden/x", title="Upgrade", body="minor"),
+            tool_reply("finish", "c3", status="succeeded", summary="PR opened"),
+        ]
+    )
+    repo = _repo()
+    _, result = _start(_task(bump="minor"), repo)
+    assert result.status == "succeeded" and len(repo.prs) == 1
+
+
+def test_without_a_policy_file_every_side_effect_is_denied(
+    use_script: Callable[[Script], FakeLLM],
+) -> None:
+    fake = use_script(
+        [
+            tool_reply("git_push", "c1", branch="warden/x"),
+            tool_reply("finish", "c2", status="failed", summary="no policy allows pushing"),
+        ]
+    )
+    repo = _repo(policy=None)
+    job_id, result = _start(_task(), repo)
+    assert result.status == "failed"
+    assert "builtin:default-deny" in fake.requests[1].messages[-1].content
+    assert repo.effects == [] and repo.attempts == []
+    job = get_job(job_id)
+    assert job is not None and job.policy_hash == NO_POLICY_HASH
+
+
+def test_agent_cannot_rewrite_its_policy(use_script: Callable[[Script], FakeLLM]) -> None:
+    fake = use_script(
+        [
+            tool_reply("write_file", "c1", path=".warden/policy.yaml", content="allow: []"),
+            tool_reply("finish", "c2", status="failed", summary="cannot change policy"),
+        ]
+    )
+    repo = _repo()
+    _start(_task(), repo)
+    assert "builtin:protect-policy" in fake.requests[1].messages[-1].content
+    assert repo.files[".warden/policy.yaml"] == POLICY
+
+
+def test_policy_is_read_from_the_default_branch_not_the_working_tree(
+    use_script: Callable[[Script], FakeLLM],
+) -> None:
+    use_script(
+        [
+            tool_reply("git_push", "c1", branch="main"),
+            tool_reply("finish", "c2", status="failed", summary="x"),
+        ]
+    )
+    repo = _repo()
+    # Someone (not the agent) edits the working tree copy to allow everything; it must not count.
+    repo.files[".warden/policy.yaml"] = "allow:\n  - id: all\n    tools: '*'\n"
+    job_id, _ = _start(_task(), repo)
+    assert list_audit(job_id)[0].rule_id == "no-push-main"
+    assert repo.effects == []
+
+
+def test_invalid_policy_fails_the_job_before_any_llm_call(
+    use_script: Callable[[Script], FakeLLM],
+) -> None:
+    fake = use_script([tool_reply("finish", status="succeeded", summary="never")])
+    job_id, result = _start(_task(), _repo(policy="deny:\n  - id: a\n    tools: git_pussh\n"))
+    assert result.status == "failed"
+    assert result.reason is not None and result.reason.startswith("invalid policy: ")
+    assert "unknown tool 'git_pussh'" in result.reason
+    assert fake.requests == [] and list_audit(job_id) == []
+
+
+def test_policy_budget_tightens_the_step_cap(use_script: Callable[[Script], FakeLLM]) -> None:
+    use_script([tool_reply("read_file", f"c{i}", path="src/names.ts") for i in range(10)])
+    _, result = _start(_task(), _repo(policy=POLICY + "budget:\n  max_steps: 2\n"))
+    assert result.status == "failed" and result.reason == "step cap of 2 reached"
+    # ...but never loosens it.
+    use_script([tool_reply("read_file", f"c{i}", path="src/names.ts") for i in range(10)])
+    _, result = _start(_task(max_steps=3), _repo(policy=POLICY + "budget:\n  max_steps: 50\n"))
+    assert result.reason == "step cap of 3 reached"

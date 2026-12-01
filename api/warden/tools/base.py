@@ -23,6 +23,14 @@ class ToolBackend(Protocol):
 
     def execute(self, name: str, args: BaseModel, idempotency_key: str | None) -> ToolResult: ...
 
+    def policy_text(self) -> str | None:
+        """`.warden/policy.yaml` from the default branch (never the working tree), or None."""
+        ...
+
+    def changed_files(self) -> list[str]:
+        """Working-tree paths that differ from the default branch (added, edited, removed)."""
+        ...
+
 
 # Backend per job. Fake repos are registered by tests; Phase 3 builds real backends from job input.
 _backends: dict[str, ToolBackend] = {}

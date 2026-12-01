@@ -7,7 +7,11 @@ running the tool again. If the crash lands after the tool ran but before the che
 re-runs with the same idempotency key, and the backend returns the first result without repeating
 the side effect. The audit row uses the same key, so it is written once too.
 
-The policy gate (2.2) goes between parsing a tool call and executing it, inside `run_tool_step`.
+The policy gate (D-06) sits between parsing a tool call and executing it, inside `run_tool_step`.
+The policy is read once, from the default branch, when the job starts; its hash is stored on the
+job and its rules are fixed for the job's lifetime (also across recovery). A denial goes back to the
+agent as a tool result naming the rule, so it can choose another route. `ask` stops the job as
+`blocked` until Phase 3 adds the approval inbox.
 """
 
 import logging
@@ -18,13 +22,15 @@ from pydantic import BaseModel, Field
 
 from warden.agent.prompt import NUDGE, initial_messages
 from warden.config import get_settings
-from warden.db.jobs import record_job_finished, record_job_started
+from warden.db.jobs import record_job_finished, record_job_started, record_policy_hash
 from warden.llm.queue import call_llm
-from warden.llm.router import Policy
+from warden.llm.router import Policy as RoutePolicy
 from warden.llm.tokens import heuristic_input_tokens
 from warden.llm.types import LLMRequest, Message, ProviderName, Purpose, ToolCall
 from warden.observability.audit import write_audit
 from warden.observability.logging import bind_job_id
+from warden.policy import Decision, GateContext, Policy, PolicyError, evaluate, load_policy
+from warden.policy.models import Bump
 from warden.tools.base import ToolResult, get_backend
 from warden.tools.specs import FINISH, TOOLS, FinishArgs, ToolArgsError, parse_args, tool_specs
 
@@ -39,8 +45,10 @@ class AgentTask(BaseModel):
     goal: str
     rules: list[str] = Field(default_factory=list[str])
     purpose: Purpose = "dev"
-    policy: Policy = "prefer_gemini_with_groq_fallback"
+    llm_policy: RoutePolicy = "prefer_gemini_with_groq_fallback"
     pinned: ProviderName | None = None
+    # Dependency bump type of the PR being fixed; policy rules can test it.
+    bump: Bump | None = None
     max_steps: int | None = None
     token_cap: int | None = None
 
@@ -66,39 +74,80 @@ class _Limits(BaseModel):
     tool_output_chars: int
 
 
+def _tightest(*caps: int | None) -> int:
+    return min(c for c in caps if c is not None)
+
+
 @DBOS.step()
 def start_job_step(task: dict[str, Any]) -> dict[str, Any]:
-    """Record the job and resolve its limits once, so a config change during recovery
-    cannot change a running job's caps."""
+    """Record the job, load its policy and resolve its limits, once. The result is checkpointed, so
+    neither a config change nor an edited policy file can change a running job's rules or caps."""
     job_id = DBOS.workflow_id or ""
     record_job_started(job_id, "agent")
+    try:
+        loaded = load_policy(get_backend(job_id).policy_text())
+    except PolicyError as e:
+        return {"policy_error": str(e)}
+    record_policy_hash(job_id, loaded.hash)
     s = get_settings()
     t = AgentTask.model_validate(task)
-    return _Limits(
-        max_steps=t.max_steps or s.agent_max_steps,
-        token_cap=t.token_cap or s.agent_job_token_cap,
+    budget = loaded.policy.budget
+    limits = _Limits(
+        max_steps=_tightest(t.max_steps or s.agent_max_steps, budget.max_steps),
+        token_cap=_tightest(t.token_cap or s.agent_job_token_cap, budget.max_tokens),
         max_context_tokens=s.job_max_context_tokens,
         max_output_tokens=s.agent_max_output_tokens,
         tool_output_chars=s.agent_tool_output_chars,
-    ).model_dump()
+    )
+    return {"limits": limits.model_dump(), "policy": loaded.policy.model_dump(mode="json")}
+
+
+class _StepOut(BaseModel):
+    result: ToolResult
+    decision: Decision | None = None  # None when the call was malformed and never reached the gate
 
 
 @DBOS.step()
-def run_tool_step(step: int, index: int, call: dict[str, Any], output_chars: int) -> dict[str, Any]:
-    """Validate and execute one tool call, then audit it. Idempotent under re-runs."""
+def run_tool_step(
+    step: int,
+    index: int,
+    call: dict[str, Any],
+    output_chars: int,
+    policy: dict[str, Any],
+    bump: Bump | None,
+) -> dict[str, Any]:
+    """Validate, gate and (if allowed) execute one tool call, then audit it.
+
+    Idempotent under re-runs: same idempotency key for the side effect, same key for the audit row.
+    """
     job_id = DBOS.workflow_id or ""
     tc = ToolCall.model_validate(call)
     key = f"{job_id}:{step}:{index}"
+    decision: Decision | None = None
     with bind_job_id(job_id):
         try:
             args = parse_args(tc.name, tc.arguments)
         except ToolArgsError as e:
             result = ToolResult(ok=False, output=str(e))
         else:
-            if tc.name == FINISH:
+            backend = get_backend(job_id)
+            ctx = GateContext(bump=bump, changed_files=backend.changed_files())
+            decision = evaluate(Policy.model_validate(policy), tc.name, args.model_dump(), ctx)
+            if decision.outcome == "deny":
+                result = ToolResult(
+                    ok=False,
+                    output=f"denied by policy rule '{decision.rule_id}': {decision.reason}. "
+                    "This call was not executed; choose an approach the policy allows.",
+                )
+            elif decision.outcome == "ask":
+                result = ToolResult(
+                    ok=False,
+                    output=f"needs human approval (rule '{decision.rule_id}'): {decision.reason}",
+                )
+            elif tc.name == FINISH:
                 result = ToolResult(ok=True, output="job finished")
             else:
-                result = get_backend(job_id).execute(
+                result = backend.execute(
                     tc.name, args, key if TOOLS[tc.name].side_effecting else None
                 )
         if len(result.output) > output_chars:
@@ -110,14 +159,23 @@ def run_tool_step(step: int, index: int, call: dict[str, Any], output_chars: int
             actor="agent",
             action=tc.name,
             args=tc.arguments,
+            decision=decision.outcome if decision else None,
+            rule_id=decision.rule_id if decision else None,
             result=("ok: " if result.ok else "error: ") + result.output[:200],
             call_key=key,
         )
         log.info(
             "tool call",
-            extra={"step": step, "tool": tc.name, "ok": result.ok, "replayed": result.replayed},
+            extra={
+                "step": step,
+                "tool": tc.name,
+                "ok": result.ok,
+                "decision": decision.outcome if decision else None,
+                "rule_id": decision.rule_id if decision else None,
+                "replayed": result.replayed,
+            },
         )
-    return result.model_dump()
+    return _StepOut(result=result, decision=decision).model_dump()
 
 
 @DBOS.step()
@@ -129,9 +187,18 @@ def finish_job_step(result: dict[str, Any]) -> None:
 @DBOS.workflow()
 def agent_workflow(task_json: dict[str, Any]) -> dict[str, Any]:
     task = AgentTask.model_validate(task_json)
-    limits = _Limits.model_validate(start_job_step(task_json))
+    started = start_job_step(task_json)
     with bind_job_id(DBOS.workflow_id or ""):
-        result = _run(task, limits)
+        if "policy_error" in started:
+            result = AgentResult(
+                status="failed",
+                reason=f"invalid policy: {started['policy_error']}",
+                steps=0,
+                tokens_used=0,
+            )
+        else:
+            limits = _Limits.model_validate(started["limits"])
+            result = _run(task, limits, started["policy"])
         log.info(
             "agent job finished",
             extra={"status": result.display_status, "steps": result.steps},
@@ -140,7 +207,7 @@ def agent_workflow(task_json: dict[str, Any]) -> dict[str, Any]:
     return result.model_dump()
 
 
-def _run(task: AgentTask, limits: _Limits) -> AgentResult:
+def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResult:
     messages = initial_messages(task.goal, task.rules)
     specs = tool_specs()
     tokens = 0
@@ -167,7 +234,7 @@ def _run(task: AgentTask, limits: _Limits) -> AgentResult:
             response = call_llm(
                 request,
                 purpose=task.purpose,
-                policy=task.policy,
+                policy=task.llm_policy,
                 pinned=task.pinned,
                 max_context_tokens=limits.max_context_tokens,
             )
@@ -181,9 +248,23 @@ def _run(task: AgentTask, limits: _Limits) -> AgentResult:
             messages.append(Message(role="user", content=NUDGE))
             continue
         for index, call in enumerate(response.tool_calls):
-            out = ToolResult.model_validate(
-                run_tool_step(step, index, call.model_dump(mode="json"), limits.tool_output_chars)
+            step_out = _StepOut.model_validate(
+                run_tool_step(
+                    step,
+                    index,
+                    call.model_dump(mode="json"),
+                    limits.tool_output_chars,
+                    policy,
+                    task.bump,
+                )
             )
+            out, decision = step_out.result, step_out.decision
+            if decision is not None and decision.outcome == "ask":
+                return end(
+                    "blocked",
+                    step,
+                    f"approval required by rule '{decision.rule_id}': {decision.reason}",
+                )
             if call.name == FINISH and out.ok:
                 fin = FinishArgs.model_validate(call.arguments)
                 reason = None if fin.status == "succeeded" else f"agent gave up: {fin.summary}"
