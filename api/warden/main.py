@@ -13,6 +13,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from warden.agent import loop as _agent_loop  # noqa: F401  # pyright: ignore[reportUnusedImport]  (registers agent workflows)
+from warden.api_auth import REQUIRE_KEY, api_docs_config, check_api_key_config
 from warden.config import get_settings
 from warden.db.jobs import get_job
 from warden.llm import queue as llm_queue  # registers LLM workflows and queues
@@ -27,6 +28,9 @@ log = logging.getLogger(__name__)
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
     settings = get_settings()
     configure_logging(settings.log_level)
+    check_api_key_config(settings)  # prod refuses to start without a strong API key
+    if not settings.warden_api_key:
+        log.warning("WARDEN_API_KEY is not set: the API is open (allowed outside prod only)")
     config: DBOSConfig = {
         "name": "warden",
         "system_database_url": settings.dbos_database_url,
@@ -45,7 +49,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
     DBOS.destroy()
 
 
-app = FastAPI(title="Warden", lifespan=lifespan)
+app = FastAPI(title="Warden", lifespan=lifespan, **api_docs_config(get_settings()))
 
 
 class CreateJobRequest(BaseModel):
@@ -86,13 +90,13 @@ def health() -> dict[str, str]:
     return {"status": "ok", "version": get_settings().git_sha}
 
 
-@app.get("/budget")
+@app.get("/budget", dependencies=REQUIRE_KEY)
 def budget() -> dict[str, Any]:
     """Today's free-tier usage and remaining budget per provider and reservation pool."""
     return {"providers": get_router().ledger.report()}
 
 
-@app.post("/jobs", status_code=202)
+@app.post("/jobs", status_code=202, dependencies=REQUIRE_KEY)
 def create_job(req: CreateJobRequest) -> CreateJobResponse:
     job_id = str(uuid.uuid4())
     with bind_job_id(job_id), SetWorkflowID(job_id):
@@ -101,7 +105,7 @@ def create_job(req: CreateJobRequest) -> CreateJobResponse:
     return CreateJobResponse(job_id=job_id, status="running")
 
 
-@app.get("/jobs/{job_id}")
+@app.get("/jobs/{job_id}", dependencies=REQUIRE_KEY)
 def read_job(job_id: str) -> JobView:
     wf = DBOS.get_workflow_status(job_id)
     if wf is None:

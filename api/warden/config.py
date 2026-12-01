@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     # Pinned so deploys do not strand in-flight jobs. Bump ONLY for breaking workflow changes
     # (steps reordered, added or removed in an existing workflow); see docs/runbook.md.
     workflow_version: str = "1"
+    # Bearer key for every route except /health (D-20). Required (32+ chars) when WARDEN_ENV=prod.
+    warden_api_key: str | None = None
     # Commit SHA of the running build (set by the Docker image / deploy); shown on /health.
     git_sha: str = "dev"
 
