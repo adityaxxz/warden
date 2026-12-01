@@ -6,6 +6,7 @@ All provider limits (RPM, TPM, RPD, TPD) will live here and nowhere else.
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -26,6 +27,51 @@ class Settings(BaseSettings):
     hello_sleep_seconds: float = 120.0
     # Test-only: if set, each hello step appends "<job_id> <step>" to this file.
     hello_marker_file: str | None = None
+
+    # --- LLM providers ---------------------------------------------------------------------
+    # Google's SDK convention is GOOGLE_API_KEY; GEMINI_API_KEY is accepted too.
+    gemini_api_key: str | None = Field(
+        default=None, validation_alias=AliasChoices("GEMINI_API_KEY", "GOOGLE_API_KEY")
+    )
+    groq_api_key: str | None = None
+    gemini_model: str = "gemini-3.5-flash-lite"
+    groq_model: str = "openai/gpt-oss-120b"
+    # gpt-oss is a reasoning model; reasoning tokens count toward Groq's daily token budget.
+    groq_reasoning_effort: Literal["low", "medium", "high"] = "low"
+    llm_http_timeout_s: float = 60.0
+
+    # Free-tier limits. Re-check the provider dashboards; these are the ONLY place limits live.
+    gemini_rpm: int = 15
+    gemini_tpm: int = 250_000
+    gemini_rpd: int = 500
+    groq_rpm: int = 30
+    groq_tpm: int = 8_000  # also the hard cap on a single request (input + max output)
+    groq_rpd: int = 1_000
+    groq_tpd: int = 200_000
+    # Stay this many requests below each RPM limit.
+    rpm_headroom: int = 1
+    # Daily quota boundaries: Gemini resets at midnight Pacific; Groq counted per UTC day.
+    gemini_reset_tz: str = "America/Los_Angeles"
+    groq_reset_tz: str = "UTC"
+
+    # Daily reservations per pool (D-14). Pools: demo, eval_dev (eval and dev share one pool).
+    # Gemini: 100 demo + 350 eval/dev = 450 of 500 RPD; the remaining 50 are a safety margin.
+    gemini_daily_requests_demo: int = 100
+    gemini_daily_requests_eval_dev: int = 350
+    # Groq: 50K tokens for demo fallback + 150K for evals = 200K TPD.
+    groq_daily_tokens_demo: int = 50_000
+    groq_daily_tokens_eval_dev: int = 150_000
+
+    # Context budgets per call (D-04) and Groq fallback cap (D-15).
+    eval_max_context_tokens: int = 6_000
+    job_max_context_tokens: int = 12_000
+    groq_fallback_max_tokens: int = 7_000
+    # Gemini has no local tokenizer: estimates are padded by this fraction.
+    gemini_estimate_margin: float = 0.15
+
+    # Cassettes: "record" saves every real response; "replay" serves only recorded ones.
+    llm_cassette_mode: Literal["off", "record", "replay"] = "record"
+    cassette_dir: str = "../evals/cassettes"
 
     @property
     def sqlalchemy_url(self) -> str:

@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -14,6 +15,7 @@ from sqlalchemy import (
     Text,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -63,3 +65,33 @@ class AuditLog(Base):
     rule_id: Mapped[str | None] = mapped_column(String(128))
     result: Mapped[str | None] = mapped_column(Text)
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LLMUsage(Base):
+    """Budget ledger counters: one row per provider, purpose, window kind and window start.
+
+    `tokens` holds the reserved estimate until settled, then the real total. Input and output
+    tokens are only added at settle time, from the provider's reported usage.
+    """
+
+    __tablename__ = "llm_usage"
+
+    provider: Mapped[str] = mapped_column(String(16), primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(16), primary_key=True)
+    window_kind: Mapped[str] = mapped_column(String(8), primary_key=True)  # minute | day
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    requests: Mapped[int] = mapped_column(Integer, server_default="0")
+    tokens: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    input_tokens: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    output_tokens: Mapped[int] = mapped_column(BigInteger, server_default="0")
+
+
+class LLMProviderState(Base):
+    """Provider-signalled state: quota blocks from 429s and the last rate-limit headers seen."""
+
+    __tablename__ = "llm_provider_state"
+
+    provider: Mapped[str] = mapped_column(String(16), primary_key=True)
+    blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_rate_limits: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

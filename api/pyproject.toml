@@ -11,6 +11,7 @@ dependencies = [
     "psycopg[binary]>=3.3.9",
     "pydantic-settings>=2.16.3",
     "sqlalchemy>=2.1.9",
+    "tiktoken>=0.14.0",
     "uvicorn[standard]>=0.55.0",
 ]
 
@@ -53,4 +54,5 @@ addopts = "-ra --strict-markers"
 markers = [
     "integration: needs local Postgres",
     "chaos: crash-injection tests",
+    "live: spends real LLM quota (opt-in via WARDEN_LIVE_SMOKE=1)",
 ]

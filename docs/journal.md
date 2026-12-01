@@ -115,3 +115,56 @@ no `.netrc` and `-s` hiding the error) while the app itself was fine; fixed to f
 The dyno came up as Basic ($7/month) rather than Eco ($5); flagged to the developer.
 
 **Next.** Checkpoint 1.4: the free-tier LLM layer (providers, budget ledger, router, cassettes).
+
+---
+
+## Checkpoint 1.4: Free-tier LLM layer (2026-12-01)
+
+**Built.** One provider interface with Gemini (REST `generateContent`) and Groq (OpenAI-compatible)
+implementations on plain `httpx`, plus a scripted FakeLLM. Token estimates run before every call:
+tiktoken `o200k_harmony` for gpt-oss, a padded character estimate for Gemini. A pure `check_budget`
+function holds every rule (per-minute, per-day, per-pool, per-request, provider blocks). A Postgres
+ledger (`llm_usage`, `llm_provider_state`, migration 0003) books estimates under an advisory lock and
+settles real usage. The router has two policies, `pinned_model` and
+`prefer_gemini_with_groq_fallback`. A DBOS workflow `llm_call` turns "no budget" into a durable
+sleep until the reset and runs each HTTP call on a rate-limited queue. Cassettes record the exact
+request and response bodies, never keys. `GET /budget` reports usage.
+
+**Decisions.** D-04 (6K eval / 12K job context), D-14 (demo vs eval pools), D-15 (Groq fallback
+under 7K, never in evals). Minor: plain `httpx` instead of SDKs, for header access and exact cassettes.
+`GROQ_API_KEY_TEST` (a second account) is not used: pooling accounts to dodge free-tier limits
+likely breaks provider terms and would undermine the "free tier" claim.
+
+**Smoke test (2 real requests, local DB).**
+- Gemini `gemini-3.5-flash-lite`: "Hello, Warden.", 19 input / 4 output tokens, no thinking tokens.
+- Groq `openai/gpt-oss-120b`: "Hello, Warden!", 93 input / 31 output (reasoning at `low`).
+  Headers: 999/1000 requests left, 7651/8000 tokens this minute.
+
+**What broke.**
+- DBOS 3.7 removed direct `Queue(...)` construction: queues are registered in the system database
+  with `DBOS.register_queue` after launch.
+- `register_queue` refuses to run on an event loop, so the FastAPI startup crashed. The kill/restart
+  integration test caught it (the app would not boot). Fixed with `asyncio.to_thread`.
+- My in-process test launched DBOS without the pinned version and registered a code-hash version as
+  "latest" in the local DB. Fixed the test and removed the stray row (local only).
+- The Groq estimator undercounted input by about 3x on a tiny prompt: gpt-oss's Harmony template adds
+  about 66 hidden tokens per request. Added a fixed overhead and a regression test using the real
+  smoke-test numbers. Lesson: for a hard cap, measure the real tokenizer path once before trusting
+  any estimate.
+- Groq's daily request quota is a rolling bucket (one request back every 86.4 s), not a midnight
+  reset. The UTC-day ledger is more conservative than reality, which is the safe direction.
+
+**Tuning to revisit.** The Gemini character estimate is about 1.7x real on prose. Fine for safety,
+but it shrinks the effective 12K job budget; tune once real upgrade calls give data.
+
+**Next.** Phase 2, Checkpoint 2.1: agent loop with fake tools (D-05).
+
+---
+
+## Phase 1 summary (2026-12-01)
+
+Warden now has a production base on a $5 Eco dyno and Neon Free: durable jobs that survive
+`heroku ps:restart` mid-sleep with each step run exactly once, CI that runs a real kill/restart test
+on every push, an append-only audit log, and a free-tier LLM layer that cannot overspend. Quota
+exhaustion becomes a durable wait, evals cannot eat the demo's reservation, and every real response
+is recorded. Total LLM spend so far: $0 (2 smoke requests on free tiers).

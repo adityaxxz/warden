@@ -1,0 +1,69 @@
+{
+  "request_hash": "5e92a8c5740d1f937441c8f0fb150f4de961320561afc981a62ada947f52964a",
+  "provider": "groq",
+  "model": "openai/gpt-oss-120b",
+  "request_body": {
+    "model": "openai/gpt-oss-120b",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a terse assistant. Reply in at most five words."
+      },
+      {
+        "role": "user",
+        "content": "Say hello to Warden."
+      }
+    ],
+    "max_completion_tokens": 256,
+    "temperature": 0.0,
+    "reasoning_effort": "low"
+  },
+  "status": 200,
+  "response_body": {
+    "id": "chatcmpl-457b809b-b118-4b1f-a561-1ebf43daf42a",
+    "object": "chat.completion",
+    "created": 1796118265,
+    "model": "openai/gpt-oss-120b",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Hello, Warden!",
+          "reasoning": "We need ≤5 words. \"Hello, Warden!\" that's two words."
+        },
+        "logprobs": null,
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "queue_time": 0.369662961,
+      "prompt_tokens": 93,
+      "prompt_time": 0.006224916,
+      "completion_tokens": 31,
+      "completion_time": 0.064382271,
+      "total_tokens": 124,
+      "total_time": 0.070607187,
+      "completion_tokens_details": {
+        "reasoning_tokens": 17
+      }
+    },
+    "usage_breakdown": null,
+    "system_fingerprint": "fp_e5b4e54fbb",
+    "x_groq": {
+      "id": "req_01m8rfvfp6e9xa8pf23xq70dqs",
+      "seed": 699737635
+    },
+    "service_tier": "on_demand"
+  },
+  "response_headers": {
+    "content-type": "application/json",
+    "x-ratelimit-limit-requests": "1000",
+    "x-ratelimit-limit-tokens": "8000",
+    "x-ratelimit-remaining-requests": "999",
+    "x-ratelimit-remaining-tokens": "7651",
+    "x-ratelimit-reset-requests": "1m26.4s",
+    "x-ratelimit-reset-tokens": "2.617s"
+  },
+  "recorded_at": "2026-12-01T09:44:27.564484Z"
+}

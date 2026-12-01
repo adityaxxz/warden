@@ -1,11 +1,12 @@
 """FastAPI app with DBOS launched in-process."""
 
+import asyncio
 import logging
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from dbos import DBOS, DBOSConfig, SetWorkflowID
 from fastapi import FastAPI, HTTPException
@@ -13,6 +14,8 @@ from pydantic import BaseModel
 
 from warden.config import get_settings
 from warden.db.jobs import get_job
+from warden.llm import queue as llm_queue  # registers LLM workflows and queues
+from warden.llm.runtime import get_router
 from warden.observability.logging import bind_job_id, configure_logging
 from warden.workflows.hello import hello_workflow
 
@@ -31,7 +34,12 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
     }
     DBOS(config=config)
     DBOS.launch()  # also recovers workflows left unfinished by a crash
-    log.info("warden started", extra={"env": settings.warden_env})
+    # register_queue refuses to run on the event loop; do it in a worker thread.
+    await asyncio.to_thread(llm_queue.register_llm_queues, settings)
+    log.info(
+        "warden started",
+        extra={"env": settings.warden_env, "llm_queues": list(llm_queue.QUEUE_NAMES.values())},
+    )
     yield
     DBOS.destroy()
 
@@ -74,6 +82,12 @@ def _ms(epoch_ms: int | None) -> datetime | None:
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/budget")
+def budget() -> dict[str, Any]:
+    """Today's free-tier usage and remaining budget per provider and reservation pool."""
+    return {"providers": get_router().ledger.report()}
 
 
 @app.post("/jobs", status_code=202)

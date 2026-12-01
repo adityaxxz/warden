@@ -30,6 +30,25 @@ or wait that expires during that time resumes on the next request that wakes the
 fine for v1 (approvals and webhooks are themselves requests). Do **not** add uptime pingers: they
 burn dyno hours and keep Neon compute awake.
 
+## LLM quota (Checkpoint 1.4)
+- Every LLM call is the `llm_call` DBOS workflow: plan (ledger reserves the estimate) → call on the
+  provider's rate-limited queue (`llm_gemini` 14/min, `llm_groq` 29/min) → settle real usage.
+- **No budget left:** the workflow durably sleeps until the reset (`llm budget wait` log line with
+  `until` and `reason`). Nothing is lost; it resumes by itself (or on the next request if the Eco
+  dyno was asleep).
+- **Check usage:** `GET /budget`. Shows per provider: today's requests/tokens, per-pool reservations
+  (demo, eval_dev), per-minute usage, `blocked_until` and Groq's last rate-limit headers.
+- **Gemini daily quota exhausted:** resets at midnight Pacific. Demo jobs fall back to Groq only
+  for calls estimated under 7K tokens (D-15); larger calls wait. Evals never fall back.
+- **Groq:** its daily request quota is a rolling bucket (1 request back every 86.4 s); the ledger
+  counts per UTC day, which is more conservative. A request estimated over 8K tokens is refused
+  locally (`RequestTooLarge`) and never sent.
+- **Provider 429:** recorded as `blocked_until` in `llm_provider_state`; routing waits or falls back.
+- **Clear a stale block (rare):** `UPDATE llm_provider_state SET blocked_until = NULL WHERE provider = 'gemini';`
+- **Limits changed by a provider:** edit only `api/warden/config.py` (or override via env var).
+- **Cassettes:** written to `evals/cassettes/<provider>/<hash>.json`. On Heroku the filesystem is
+  ephemeral, so production cassettes are lost on restart; storage decided in D-13.
+
 ## Common operations
 - Logs: `heroku logs --tail -a warden-api` (JSON lines; filter by `job_id`).
 - Restart: `heroku ps:restart -a warden-api` (in-flight workflows resume on boot).

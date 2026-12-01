@@ -10,7 +10,14 @@ _TBD (end of Phase 1)._ Rules given early to long-running agents get lost after 
 compaction, in-flight work is lost on restarts, and retried agents can act twice.
 
 ## How it works
-_TBD (end of Phase 3)._
+_Full write-up at the end of Phase 3._ What exists today:
+- **Durable jobs** (DBOS on Postgres): steps are checkpointed; a crash or deploy mid-job resumes
+  where it stopped. Verified in production with `heroku ps:restart` mid-sleep.
+- **Free-tier LLM layer:** Gemini 3.5 Flash-Lite (primary) and Groq gpt-oss-120b behind one
+  interface. A Postgres budget ledger enforces per-minute and per-day limits plus daily
+  reservations (demo vs eval), so evals can never eat the live demo's quota. When quota runs out,
+  the job durably sleeps until the reset instead of failing. Every real response is recorded to a
+  cassette. `GET /budget` shows today's usage.
 
 ## Results
 _TBD (Phase 4)._
