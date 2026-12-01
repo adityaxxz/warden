@@ -38,7 +38,7 @@ Try it: `curl -X POST localhost:8000/jobs -H 'content-type: application/json' -d
 then `curl localhost:8000/jobs/<job_id>` to see status and step history.
 
 ## Deploy
-`main` deploys to Heroku automatically after CI passes. See [docs/runbook.md](docs/runbook.md).
+`main` deploys automatically after CI passes: GitHub Actions builds the API image, pushes it to GHCR, and deploys it over SSH to one always-on Azure VM (Docker Compose with Caddy for HTTPS, Azure Database for PostgreSQL). The deploy key can only run the deploy script. See `deploy/` and [docs/runbook.md](docs/runbook.md).
 
 ## Repo layout
 - `api/`: Python backend (FastAPI + DBOS)

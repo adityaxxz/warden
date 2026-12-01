@@ -13,6 +13,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  deploy-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shellcheck VM scripts
+        run: shellcheck deploy/*.sh
+      - name: Validate compose file
+        working-directory: deploy
+        run: |
+          printf 'IMAGE_TAG=ci\nWARDEN_DOMAIN=example.com\n' > .env
+          docker compose config --quiet
+
   api:
     runs-on: ubuntu-latest
     defaults:

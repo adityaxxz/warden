@@ -1,8 +1,11 @@
 name: Deploy API
 
-# Deploys api/ to Heroku only after CI succeeds on main.
-# Heroku builds api/ via the monorepo buildpack (APP_BASE=api) followed by heroku/python,
-# which installs from api/uv.lock. The release phase runs Alembic migrations.
+# Deploys to the Azure VM (D-17, D-19) only after CI succeeds on main.
+# 1. Build the API image and push it to GHCR, tagged with the commit SHA.
+# 2. SSH to the VM with the restricted deploy key. The key may only run /opt/warden/deploy.sh
+#    (forced command), which pulls the image, runs migrations and restarts the containers.
+#    The job's short-lived GITHUB_TOKEN is passed on stdin so the VM can pull from GHCR.
+# 3. Confirm https://<VM_HOST>/health reports the new commit.
 on:
   workflow_run:
     workflows: ["CI"]
@@ -13,45 +16,98 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-heroku
+  group: deploy-vm
   cancel-in-progress: false
 
+env:
+  # B2ats v2 is x86_64. Add linux/arm64 here if the VM ever moves to B2pts v2 (Arm).
+  PLATFORMS: linux/amd64
+
 jobs:
-  deploy:
+  build:
     if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      sha: ${{ steps.meta.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
-          fetch-depth: 0
 
-      - name: Push to Heroku
-        env:
-          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
-          HEROKU_APP_NAME: ${{ secrets.HEROKU_APP_NAME }}
+      - id: meta
         run: |
-          git push --force \
-            "https://heroku:${HEROKU_API_KEY}@git.heroku.com/${HEROKU_APP_NAME}.git" \
-            "${{ github.event.workflow_run.head_sha }}:refs/heads/main"
+          owner="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          echo "image=ghcr.io/${owner}/warden-api" >> "$GITHUB_OUTPUT"
+          echo "sha=${{ github.event.workflow_run.head_sha }}" >> "$GITHUB_OUTPUT"
 
-      - name: Check /health
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: api
+          platforms: ${{ env.PLATFORMS }}
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha }}
+            ${{ steps.meta.outputs.image }}:latest
+          build-args: GIT_SHA=${{ steps.meta.outputs.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Prepare SSH
         env:
-          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
-          HEROKU_APP_NAME: ${{ secrets.HEROKU_APP_NAME }}
+          VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+          VM_SSH_KNOWN_HOSTS: ${{ secrets.VM_SSH_KNOWN_HOSTS }}
         run: |
-          url="$(curl -fsS "https://api.heroku.com/apps/${HEROKU_APP_NAME}" \
-            -H 'Accept: application/vnd.heroku+json; version=3' \
-            -H "Authorization: Bearer ${HEROKU_API_KEY}" | jq -r .web_url)"
-          if [ -z "$url" ] || [ "$url" = "null" ]; then
-            echo "could not read web_url from the Heroku API" >&2
-            exit 1
-          fi
-          echo "checking ${url}health"
-          # Release phase (migrations) and dyno boot can take a couple of minutes.
-          for i in $(seq 1 36); do
-            if curl -fsS "${url}health"; then echo; exit 0; fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$VM_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Deploy on the VM
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_USER: ${{ secrets.VM_USER }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s\n' "$REGISTRY_TOKEN" | ssh -i ~/.ssh/deploy_key \
+            -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 \
+            "${VM_USER}@${VM_HOST}" "deploy ${{ needs.build.outputs.sha }} ${{ github.actor }}"
+
+      - name: Check /health serves the new commit
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          SHA: ${{ needs.build.outputs.sha }}
+        run: |
+          for i in $(seq 1 30); do
+            body="$(curl -fsS "https://${VM_HOST}/health" || true)"
+            echo "attempt ${i}: ${body}"
+            if echo "${body}" | grep -q "\"version\":\"${SHA}\""; then exit 0; fi
             sleep 5
           done
-          echo "health check failed" >&2
+          echo "the new commit never appeared on /health" >&2
           exit 1
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

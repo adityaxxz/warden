@@ -1,0 +1,21 @@
+# Reverse proxy with automatic HTTPS (Let's Encrypt, ZeroSSL fallback) for the Azure DNS label.
+# WARDEN_DOMAIN comes from /opt/warden/.env via docker-compose.yml.
+{$WARDEN_DOMAIN} {
+	encode zstd gzip
+
+	reverse_proxy api:8000 {
+		health_uri /health
+		health_interval 30s
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

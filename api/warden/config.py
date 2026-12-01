@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     # Pinned so deploys do not strand in-flight jobs. Bump ONLY for breaking workflow changes
     # (steps reordered, added or removed in an existing workflow); see docs/runbook.md.
     workflow_version: str = "1"
+    # Commit SHA of the running build (set by the Docker image / deploy); shown on /health.
+    git_sha: str = "dev"
 
     # Hello workflow: durable sleep between steps 2 and 3. Tests shorten it.
     hello_sleep_seconds: float = 120.0

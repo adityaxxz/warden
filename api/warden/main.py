@@ -81,7 +81,8 @@ def _ms(epoch_ms: int | None) -> datetime | None:
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    return {"status": "ok"}
+    """Liveness plus the deployed commit, so a deploy can confirm the new build is serving."""
+    return {"status": "ok", "version": get_settings().git_sha}
 
 
 @app.get("/budget")

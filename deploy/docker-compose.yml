@@ -1,0 +1,60 @@
+# Production stack on the Azure VM (D-17). Lives at /opt/warden/docker-compose.yml.
+# deploy.sh fetches this file at the commit being deployed, so config travels with the code.
+#
+# /opt/warden/.env holds the app secrets AND the two interpolation values used below:
+#   IMAGE_TAG      commit SHA to run (written by deploy.sh)
+#   WARDEN_DOMAIN  e.g. warden-api.indiasouthcentral.cloudapp.azure.com
+name: warden
+
+x-api-image: &api-image ghcr.io/adityaxxz/warden-api:${IMAGE_TAG:?IMAGE_TAG is not set}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  # One-off: `docker compose run --rm migrate` (replaces Heroku's release phase).
+  migrate:
+    image: *api-image
+    profiles: ["migrate"]
+    env_file: .env
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    mem_limit: 300m
+    logging: *logging
+
+  api:
+    image: *api-image
+    env_file: .env
+    environment:
+      GIT_SHA: ${IMAGE_TAG}
+    restart: unless-stopped
+    mem_limit: 600m
+    expose: ["8000"]  # reachable only by Caddy on the compose network
+    volumes:
+      - cassettes:/app/cassettes
+    logging: *logging
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on: [api]
+    environment:
+      WARDEN_DOMAIN: ${WARDEN_DOMAIN:?WARDEN_DOMAIN is not set}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging: *logging
+
+volumes:
+  caddy_data:      # TLS certificates: must persist, or Let's Encrypt rate limits bite
+  caddy_config:
+  cassettes:       # recorded LLM responses survive redeploys (storage policy: D-13)
