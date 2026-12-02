@@ -1,0 +1,18 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "dependencyDashboard": false,
+  "packageRules": [
+    {
+      "description": "Demo repo: only the Express upgrade, so the one major-version PR is the story",
+      "matchPackageNames": ["*"],
+      "enabled": false
+    },
+    {
+      "matchPackageNames": ["express", "@types/express"],
+      "enabled": true,
+      "groupName": "express",
+      "automerge": false
+    }
+  ]
+}

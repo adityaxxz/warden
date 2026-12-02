@@ -1,0 +1,20 @@
+{
+  "repo": "warden-demo-express",
+  "upgrade": "Express 4 to 5",
+  "bump": ["express@5", "@types/express@5"],
+  "guide": "https://expressjs.com/en/guide/migrating-5",
+  "breaks": {
+    "E1": "app.del() removed: use app.delete() (items.ts, admin.ts)",
+    "E2": "req.param(name) removed: use req.params / req.query (search.ts, users.ts)",
+    "E3": "singular accepts* removed: acceptsLanguage -> acceptsLanguages, acceptsCharset -> acceptsCharsets (greeting.ts, export.ts)",
+    "E4": "optional parameter '/:x?' no longer valid: use '{/:x}' (reports.ts, archive.ts)",
+    "E5": "regex sub-expression '/:id(\\d+)' no longer supported (orders.ts, invoices.ts)",
+    "E6": "unnamed wildcard '*' must be named ('/*path'); the value moves from req.params[0] to an array param (files.ts)",
+    "E7": "res.redirect('back') magic string removed: use req.get('Referrer') || '/' (feedback.ts, hidden only)",
+    "E8": "default query parser is now 'simple': bracket syntax filter[status] no longer nests (tickets.ts, hidden only)"
+  },
+  "codemod": {
+    "name": "Official Express codemod (@expressjs/v5-migration-recipe)",
+    "command": ["npx", "--yes", "codemod@latest", "@expressjs/v5-migration-recipe", "--target", "src", "--no-interactive", "--allow-dirty"]
+  }
+}

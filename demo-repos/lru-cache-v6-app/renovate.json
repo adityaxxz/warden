@@ -1,0 +1,18 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "dependencyDashboard": false,
+  "packageRules": [
+    {
+      "description": "Demo repo: only the lru-cache upgrade, so the one major-version PR is the story",
+      "matchPackageNames": ["*"],
+      "enabled": false
+    },
+    {
+      "matchPackageNames": ["lru-cache"],
+      "enabled": true,
+      "groupName": "lru-cache",
+      "automerge": false
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "repo": "warden-demo-lru-cache",
+  "upgrade": "lru-cache 6 to 11",
+  "bump": ["lru-cache@11"],
+  "guide": "https://github.com/isaacs/node-lru-cache/blob/main/CHANGELOG.md",
+  "breaks": {
+    "L1": "default export removed: import { LRUCache } (every module; a load failure until fixed)",
+    "L2": "maxAge option ignored silently: use ttl, so sessions never expire (sessions.ts)",
+    "L3": ".del() removed: use .delete() (sessions.ts, admin.ts)",
+    "L4": "length option ignored silently, max now counts entries: use maxSize + sizeCalculation (responses.ts)",
+    "L5": ".reset() removed: use .clear() (responses.ts, admin.ts)",
+    "L6": ".length / .itemCount now undefined silently: use .size (stats.ts, sessions.ts)",
+    "L7": "set(key, value, maxAge) third argument ignored silently: use set(key, value, { ttl }) (dns.ts, hidden only)",
+    "L8": "stale option ignored silently: use allowStale (flags.ts, hidden only)",
+    "L9": "constructor needs max, maxSize or ttl: new LRU() throws (jobs.ts)",
+    "L10": ".prune() removed: use .purgeStale() (admin.ts, hidden only)",
+    "L11": ".keys() returns an iterator, not an array: .filter() throws (sessions.ts, hidden only)"
+  },
+  "codemod": null
+}

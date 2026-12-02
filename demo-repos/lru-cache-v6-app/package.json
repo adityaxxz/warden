@@ -1,0 +1,23 @@
+{
+  "name": "warden-demo-lru-cache",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Small caching layer on lru-cache 6 used as a Warden upgrade-agent demo target.",
+  "type": "module",
+  "scripts": {
+    "test": "tsc --noEmit && vitest run test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "lru-cache": "6.0.0"
+  },
+  "devDependencies": {
+    "@types/lru-cache": "5.1.1",
+    "@types/node": "22.20.7",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

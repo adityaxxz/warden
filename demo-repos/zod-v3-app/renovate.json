@@ -1,0 +1,18 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "dependencyDashboard": false,
+  "packageRules": [
+    {
+      "description": "Demo repo: only the Zod upgrade, so the one major-version PR is the story",
+      "matchPackageNames": ["*"],
+      "enabled": false
+    },
+    {
+      "matchPackageNames": ["zod"],
+      "enabled": true,
+      "groupName": "zod",
+      "automerge": false
+    }
+  ]
+}

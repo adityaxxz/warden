@@ -1,0 +1,22 @@
+{
+  "repo": "warden-demo-zod",
+  "upgrade": "Zod 3 to 4",
+  "bump": ["zod@4"],
+  "guide": "https://zod.dev/v4/changelog",
+  "breaks": {
+    "Z1": "ZodError.errors removed: use .issues (errors.ts, import.ts)",
+    "Z2": "required_error / invalid_type_error params dropped silently: use { error } (signup.ts, profile.ts)",
+    "Z3": "errorMap param dropped silently: use { error } (coupon.ts, hidden only)",
+    "Z4": "z.string().ip() / .cidr() removed: use z.ipv4() / z.ipv6() / z.cidrv4() / z.cidrv6() (network.ts, firewall.ts)",
+    "Z5": "issue codes renamed (invalid_string -> invalid_format, invalid_enum_value -> invalid_value) (errors.ts)",
+    "Z6": ".deepPartial() removed (draft.ts)",
+    "Z7": ".default() now short-circuits and returns the raw default, skipping transforms: use .prefault() (config.ts, hidden only)",
+    "Z8": "z.number() rejects Infinity (pricing.ts, hidden only)",
+    "Z9": "z.string().uuid() enforces RFC 9562 variant bits: non-RFC seed IDs now fail; use z.guid() or fix the data (orders.ts, hidden only)"
+  },
+  "not_planted": "From the plan's list, these did not break at runtime on Zod 4.6.7 (probed): .strict() / .passthrough() and .format() / .flatten() (deprecated, still work), single-argument z.record() (still parses), z.unknown() optionality (type-level only).",
+  "codemod": {
+    "name": "Community codemod zod-v3-to-v4 (nicoespeon)",
+    "command": ["npx", "--yes", "zod-v3-to-v4@1.22.5", "tsconfig.json", "-y"]
+  }
+}

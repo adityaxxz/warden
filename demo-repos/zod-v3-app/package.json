@@ -1,0 +1,22 @@
+{
+  "name": "warden-demo-zod",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Small Zod 3 validation layer used as a Warden upgrade-agent demo target.",
+  "type": "module",
+  "scripts": {
+    "test": "tsc --noEmit && vitest run test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
