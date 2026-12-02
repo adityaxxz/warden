@@ -34,6 +34,9 @@ twice. Full write-up at the end of Phase 3; diagrams in [docs/architecture.md](d
   0 duplicate audit rows**; all 25 re-run side-effect steps were absorbed by the idempotency key;
   median recovery 5.5 s. A negative control (keys ignored) does produce duplicates, so the zero is a
   real measurement. [Report](evals/reports/chaos-2026-12-02.md).
+- **Reboot test on the production VM:** 10 jobs mid-run, `sudo reboot`; Docker restarted the
+  containers 25 s later, DBOS recovered every job: **10/10 completed, 0 duplicates**, the remaining
+  PRs and comments happened once, after boot. [Report](evals/reports/chaos-vm-2026-12-02.md).
 - Eval of post-compaction policy violations: Phase 4.
 
 ## Run locally
