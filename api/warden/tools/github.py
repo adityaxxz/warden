@@ -1,0 +1,194 @@
+"""Tool backend of an upgrade job (3.3): workspace tools in the sandbox (D-07), side effects through
+the GitHub API as the app installation (D-21, D-22). No credential ever enters the sandbox.
+
+Every side effect is idempotent, because a crash between the effect and its DBOS checkpoint
+re-runs the step (the "gap" the chaos test targets):
+- git_push builds the commit from Warden's own record of written files (`workspace_files`). If the
+  branch already points at a commit with exactly that tree, the push already happened: replay.
+- open_pr first looks for an open PR from the branch.
+- post_comment embeds a hidden marker with the call's idempotency key and looks for it first.
+- wait_for_ci only names the commit to wait for; the workflow does the durable wait.
+"""
+
+import logging
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from pydantic import BaseModel
+
+from warden.db import sandbox as workspace_db
+from warden.db import upgrade as upgrade_db
+from warden.integrations.github_app import GitHubError, RepoClient
+from warden.tools.base import ToolError, ToolResult
+from warden.tools.sandbox import SandboxBackend
+from warden.tools.specs import GitPushArgs, OpenPrArgs, PostCommentArgs, WaitForCiArgs
+from warden.upgrade.trigger import CI_APP, as_dict
+
+log = logging.getLogger(__name__)
+
+BRANCH_PREFIX = "warden/"
+POLICY_PATH = ".warden/policy.yaml"
+_BRANCH = re.compile(r"^warden/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
+
+
+@dataclass(frozen=True)
+class UpgradeTarget:
+    repo: str  # owner/name
+    pr_number: int  # the Renovate PR
+    head_sha: str  # its head commit: what the sandbox clones and Warden's commits build on
+    base_branch: str  # the repo's default branch: where the policy is read and PRs go
+
+
+def comment_marker(idempotency_key: str) -> str:
+    return f"<!-- warden-call:{idempotency_key} -->"
+
+
+class UpgradeBackend:
+    def __init__(
+        self,
+        job_id: str,
+        workspace: SandboxBackend,
+        github: RepoClient,
+        target: UpgradeTarget,
+        *,
+        on_close: Callable[[str], None] | None = None,
+    ) -> None:
+        self.job_id = job_id
+        self.workspace = workspace
+        self.github = github
+        self.target = target
+        self._on_close = on_close
+
+    # --- ToolBackend ------------------------------------------------------------------------
+
+    def execute(self, name: str, args: BaseModel, idempotency_key: str | None) -> ToolResult:
+        raw = args.model_dump()
+        try:
+            if name == "git_push":
+                return self._git_push(GitPushArgs.model_validate(raw), _key(idempotency_key))
+            if name == "open_pr":
+                return self._open_pr(OpenPrArgs.model_validate(raw))
+            if name == "post_comment":
+                return self._post_comment(
+                    PostCommentArgs.model_validate(raw), _key(idempotency_key)
+                )
+            if name == "wait_for_ci":
+                return self._wait_for_ci(WaitForCiArgs.model_validate(raw))
+        except ToolError as e:
+            return ToolResult(ok=False, output=str(e))
+        except GitHubError as e:
+            return ToolResult(ok=False, output=f"{name} failed: {e}")
+        return self.workspace.execute(name, args, idempotency_key)
+
+    def policy_text(self) -> str | None:
+        """The policy on the default branch, via the API as the app (never from the sandbox)."""
+        return self.github.file_text(POLICY_PATH, self.target.base_branch)
+
+    def changed_files(self) -> list[str]:
+        return self.workspace.changed_files()
+
+    def ci_conclusion(self, sha: str) -> dict[str, Any] | None:
+        """CI result of a commit read from the API, for when its webhook never arrived (D-24)."""
+        for suite in self.github.check_suites(sha):
+            app = str(as_dict(suite.get("app")).get("slug", ""))
+            if app == CI_APP and suite.get("status") == "completed":
+                return {
+                    "sha": sha,
+                    "conclusion": suite.get("conclusion"),
+                    "repo": self.github.full_name,
+                    "app": app,
+                    "source": "api",
+                }
+        return None
+
+    def close(self) -> None:
+        self.workspace.close()
+        if self._on_close:
+            self._on_close(self.job_id)
+
+    # --- side effects -----------------------------------------------------------------------
+
+    def _git_push(self, a: GitPushArgs, key: str) -> ToolResult:
+        branch = _branch(a.branch)
+        files = workspace_db.workspace_files(self.job_id)
+        if not files:
+            raise ToolError("nothing to push: no files have been written in this job")
+        gh = self.github
+        tree = gh.create_tree(
+            gh.commit_tree(self.target.head_sha),
+            {path: gh.create_blob(content) for path, content in files.items()},
+        )
+        existing = gh.get_ref(branch)
+        if existing is not None and gh.commit_tree(existing) == tree:
+            upgrade_db.record_push(
+                sha=existing, job_id=self.job_id, repo=gh.full_name, branch=branch
+            )
+            return ToolResult(
+                ok=True,
+                output=f"{branch} already has these {len(files)} files at {existing[:12]}",
+                replayed=True,
+            )
+        sha = gh.create_commit(
+            message=f"Fix breaking changes from Renovate PR #{self.target.pr_number}\n\n"
+            f"Warden-Job: {self.job_id}\nWarden-Call: {key}",
+            tree=tree,
+            parent=existing or self.target.head_sha,
+        )
+        if existing is None:
+            gh.create_ref(branch, sha)
+        else:
+            gh.update_ref(branch, sha)
+        upgrade_db.record_push(sha=sha, job_id=self.job_id, repo=gh.full_name, branch=branch)
+        log.info("pushed", extra={"branch": branch, "sha": sha, "files": len(files)})
+        return ToolResult(
+            ok=True,
+            output=f"pushed {len(files)} changed files to {branch} at {sha[:12]}. "
+            f"Call wait_for_ci with branch {branch} to get the CI result.",
+        )
+
+    def _open_pr(self, a: OpenPrArgs) -> ToolResult:
+        branch = _branch(a.branch)
+        if self.github.get_ref(branch) is None:
+            raise ToolError(f"branch {branch} has not been pushed")
+        existing = self.github.find_open_pull(branch)
+        if existing is not None:
+            return ToolResult(
+                ok=True,
+                output=f"PR #{existing['number']} is already open: {existing['html_url']}",
+                replayed=True,
+            )
+        pr = self.github.create_pull(
+            head=branch, base=self.target.base_branch, title=a.title, body=a.body
+        )
+        return ToolResult(ok=True, output=f"opened PR #{pr['number']}: {pr['html_url']}")
+
+    def _post_comment(self, a: PostCommentArgs, key: str) -> ToolResult:
+        marker = comment_marker(key)
+        for c in self.github.issue_comments(a.pr_number):
+            if marker in str(c.get("body", "")):
+                return ToolResult(
+                    ok=True, output=f"comment already posted: {c['html_url']}", replayed=True
+                )
+        c = self.github.create_issue_comment(a.pr_number, f"{a.body}\n\n{marker}")
+        return ToolResult(ok=True, output=f"commented on PR #{a.pr_number}: {c['html_url']}")
+
+    def _wait_for_ci(self, a: WaitForCiArgs) -> ToolResult:
+        branch = _branch(a.branch)
+        sha = upgrade_db.latest_push(self.job_id, branch)
+        if sha is None:
+            raise ToolError(f"nothing pushed to {branch} in this job yet; call git_push first")
+        return ToolResult(ok=True, output=f"waiting for CI on {branch} at {sha[:12]}", wait_for=sha)
+
+
+def _key(idempotency_key: str | None) -> str:
+    if not idempotency_key:
+        raise ToolError("side-effecting tool called without an idempotency key")
+    return idempotency_key
+
+
+def _branch(name: str) -> str:
+    if not _BRANCH.match(name) or ".." in name or name.endswith(".lock"):
+        raise ToolError(f"branch must look like {BRANCH_PREFIX}<name>, got {name!r}")
+    return name

@@ -36,8 +36,9 @@ from warden.observability.audit import write_audit
 from warden.observability.logging import bind_job_id
 from warden.policy import Decision, GateContext, Policy, PolicyError, evaluate, load_policy
 from warden.policy.models import Bump
-from warden.tools.base import ToolResult, get_backend
+from warden.tools.base import CiLookup, ToolResult, get_backend
 from warden.tools.specs import FINISH, TOOLS, FinishArgs, ToolArgsError, parse_args, tool_specs
+from warden.upgrade.trigger import as_dict, ci_topic, describe_ci
 
 log = logging.getLogger(__name__)
 
@@ -87,6 +88,8 @@ class _Limits(BaseModel):
     compaction_threshold: int
     keep_raw_turns: int
     summary_max_output_tokens: int
+    # Default keeps jobs started before 3.3 replayable (their checkpointed limits lack it).
+    ci_wait_timeout_s: int = 1_800
 
 
 def _tightest(*caps: int | None) -> int:
@@ -94,11 +97,11 @@ def _tightest(*caps: int | None) -> int:
 
 
 @DBOS.step()
-def start_job_step(task: dict[str, Any]) -> dict[str, Any]:
+def start_job_step(task: dict[str, Any], kind: str = "agent") -> dict[str, Any]:
     """Record the job, load its policy and resolve its limits, once. The result is checkpointed, so
     neither a config change nor an edited policy file can change a running job's rules or caps."""
     job_id = DBOS.workflow_id or ""
-    record_job_started(job_id, "agent")
+    record_job_started(job_id, kind)
     try:
         loaded = load_policy(get_backend(job_id).policy_text())
     except PolicyError as e:
@@ -119,6 +122,7 @@ def start_job_step(task: dict[str, Any]) -> dict[str, Any]:
             t.keep_raw_turns if t.keep_raw_turns is not None else s.context_keep_raw_turns
         ),
         summary_max_output_tokens=s.context_summary_max_output_tokens,
+        ci_wait_timeout_s=s.ci_wait_timeout_s,
     )
     return {"limits": limits.model_dump(), "policy": loaded.policy.model_dump(mode="json")}
 
@@ -212,10 +216,45 @@ def finish_job_step(result: dict[str, Any]) -> None:
         log.exception("could not release tool backend", extra={"job_id": job_id})
 
 
+@DBOS.step()
+def ci_lookup_step(sha: str) -> dict[str, Any] | None:
+    """After a CI wait times out, read the commit's CI result from the forge, if the backend can."""
+    job_id = DBOS.workflow_id or ""
+    backend = get_backend(job_id)
+    if not isinstance(backend, CiLookup):
+        return None
+    try:
+        return backend.ci_conclusion(sha)
+    except Exception:
+        log.exception("CI lookup failed", extra={"job_id": job_id, "sha": sha})
+        return None
+
+
+@DBOS.step()
+def record_ci_result_step(step: int, index: int, sha: str, text: str) -> None:
+    """Audit the CI result a wait_for_ci call received (the wait itself is a durable recv)."""
+    job_id = DBOS.workflow_id or ""
+    write_audit(
+        job_id=job_id,
+        step=step,
+        actor="system",
+        action="ci_result",
+        args={"sha": sha},
+        result=text[:200],
+        call_key=f"{job_id}:{step}:{index}:ci",
+    )
+
+
 @DBOS.workflow()
 def agent_workflow(task_json: dict[str, Any]) -> dict[str, Any]:
+    return run_agent_job(task_json)
+
+
+def run_agent_job(task_json: dict[str, Any], kind: str = "agent") -> dict[str, Any]:
+    """The whole agent job. Called from a workflow (this module's or the upgrade workflow), so the
+    job ID is the calling workflow's ID."""
     task = AgentTask.model_validate(task_json)
-    started = start_job_step(task_json)
+    started = start_job_step(task_json, kind)
     with bind_job_id(DBOS.workflow_id or ""):
         if "policy_error" in started:
             result = AgentResult(
@@ -316,6 +355,20 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                 )
             )
             out, decision = step_out.result, step_out.decision
+            if out.ok and out.wait_for:
+                # Durable wait for the check_suite webhook (3.3). Survives restarts; a result
+                # that arrived before this point is already buffered for the workflow.
+                message = DBOS.recv(ci_topic(out.wait_for), limits.ci_wait_timeout_s)
+                if message is None:  # the webhook may have been lost (D-24): ask the API once
+                    message = ci_lookup_step(out.wait_for)
+                text = describe_ci(
+                    out.wait_for,
+                    str(as_dict(message).get("repo", "")),
+                    message,
+                    limits.ci_wait_timeout_s,
+                )
+                record_ci_result_step(step, index, out.wait_for, text)
+                out = ToolResult(ok=True, output=text)
             if decision is not None and decision.outcome == "ask":
                 return end(
                     "blocked",

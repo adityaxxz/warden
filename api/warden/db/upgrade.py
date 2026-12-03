@@ -1,0 +1,43 @@
+"""Upgrade jobs and pushed commits (Checkpoint 3.3)."""
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+
+from warden.db.models import PushedCommit, UpgradeJob
+from warden.db.session import new_session
+
+
+def save_upgrade_job(job: UpgradeJob) -> None:
+    """Insert once; a re-run triage step finds the row already there."""
+    values = {
+        c.name: getattr(job, c.name) for c in UpgradeJob.__table__.columns if c.name != "created_at"
+    }
+    with new_session() as s, s.begin():
+        s.execute(insert(UpgradeJob).values(**values).on_conflict_do_nothing())
+
+
+def get_upgrade_job(job_id: str) -> UpgradeJob | None:
+    with new_session() as s:
+        return s.get(UpgradeJob, job_id)
+
+
+def record_push(*, sha: str, job_id: str, repo: str, branch: str) -> None:
+    stmt = insert(PushedCommit).values(sha=sha, job_id=job_id, repo=repo, branch=branch)
+    with new_session() as s, s.begin():
+        s.execute(stmt.on_conflict_do_nothing(index_elements=[PushedCommit.sha]))
+
+
+def job_for_commit(sha: str) -> str | None:
+    with new_session() as s:
+        row = s.get(PushedCommit, sha)
+        return row.job_id if row else None
+
+
+def latest_push(job_id: str, branch: str) -> str | None:
+    with new_session() as s:
+        return s.scalars(
+            select(PushedCommit.sha)
+            .where(PushedCommit.job_id == job_id, PushedCommit.branch == branch)
+            .order_by(PushedCommit.created_at.desc())
+            .limit(1)
+        ).first()

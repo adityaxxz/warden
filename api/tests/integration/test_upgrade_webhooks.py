@@ -1,0 +1,339 @@
+"""Replayed webhooks drive the upgrade workflow end to end (3.3): real Postgres and DBOS, the ASGI
+app's webhook route, FakeLLM, an in-memory GitHub and the in-memory sandbox.
+
+Payloads derive from real deliveries (tests/github_payloads.py). Head SHAs are fresh per run
+because job IDs are deterministic and the local test database keeps old workflows.
+"""
+
+import asyncio
+import hashlib
+import time
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import httpx
+import pytest
+from dbos import DBOS, WorkflowHandle
+
+from tests.fake_github import FakeGitHub, make_private_key
+from tests.fake_sandbox import FakeProvider
+from tests.github_payloads import REPO, ci_result, failing_renovate_suite, renovate_pull, signed
+from warden.agent.loop import AgentTask
+from warden.config import get_settings
+from warden.db import upgrade as upgrade_db
+from warden.db.jobs import get_job
+from warden.db.models import UpgradeJob
+from warden.llm.budget import ProviderLimits, QuotaCalendar
+from warden.llm.fake import FakeLLM, tool_reply
+from warden.llm.ledger import InMemoryLedger
+from warden.llm.router import LLMRouter
+from warden.llm.runtime import set_router
+from warden.llm.types import LLMResponse
+from warden.main import app
+from warden.observability.audit import list_audit
+from warden.tools.base import ToolResult, set_backend_factory
+from warden.tools.github import UpgradeBackend
+from warden.tools.specs import parse_args
+from warden.upgrade import workflow as upgrade
+from warden.upgrade.trigger import upgrade_job_id
+
+pytestmark = pytest.mark.integration
+
+SECRET = "w" * 40
+BRANCH = "warden/zod-v4"
+FILES = {
+    "package.json": '{"name": "demo"}',
+    "package-lock.json": '{"lockfileVersion": 3}',
+    "src/errors.ts": "for (const issue of err.errors) {}\n",
+}
+EXPECT = {"src/errors.ts": "err.issues"}
+POLICY = """
+version: 1
+deny:
+  - id: no-push-main
+    tools: git_push
+    branches: [main]
+allow:
+  - id: warden-branches
+    tools: [git_push, open_pr]
+    branches: "warden/*"
+  - id: comments
+    tools: post_comment
+"""
+
+
+def _post(payload: dict[str, Any], event: str) -> dict[str, Any]:
+    body, headers = signed(SECRET, payload, event)
+
+    async def go() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app)  # no lifespan: the module's DBOS is used
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            return await c.post("/webhooks/github", content=body, headers=headers)
+
+    r = asyncio.run(go())
+    assert r.status_code == 202, r.text
+    return r.json()
+
+
+def _fresh_sha() -> str:
+    # Hashed, so the 12-character prefix in the job ID differs per run (not a zero-padded clock).
+    return hashlib.sha1(str(time.time_ns()).encode()).hexdigest()  # noqa: S324
+
+
+class World:
+    def __init__(self, sha: str) -> None:
+        self.sha = sha
+        self.github = FakeGitHub(REPO)
+        self.github.seed_commit(sha, FILES)
+        self.github.files["main"] = {".warden/policy.yaml": POLICY}
+        self.github.pulls[1] = renovate_pull(head={"ref": "renovate/zod-4.x", "sha": sha})
+        self.sandbox = FakeProvider(dict(FILES), dict(EXPECT))
+        self.job_id = upgrade_job_id(REPO, 1, sha)
+
+
+@pytest.fixture
+def world(dbos_runtime: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", SECRET)
+    monkeypatch.setenv("REPO_ALLOWLIST", REPO)
+    get_settings.cache_clear()
+    real_build = upgrade.build_task
+
+    def pinned_to_fake(row: UpgradeJob, slug: str) -> AgentTask:  # never the real Gemini queue
+        return real_build(row, slug).model_copy(
+            update={"llm_policy": "pinned_model", "pinned": "fake"}
+        )
+
+    monkeypatch.setattr(upgrade, "build_task", pinned_to_fake)
+    w = World(_fresh_sha())
+    upgrade.set_collaborators(w.github.app(make_private_key()), w.sandbox)
+    set_backend_factory(upgrade.upgrade_backend)
+    yield w
+    set_backend_factory(None)
+    upgrade.set_collaborators(None, None)
+    set_router(None)
+    get_settings.cache_clear()
+
+
+def _script(replies: list[LLMResponse]) -> None:
+    limits = {
+        "fake": ProviderLimits(
+            provider="fake",
+            rpm=1000,
+            rpd=1000,
+            pool_daily_requests={"demo": 1000, "eval_dev": 1000},
+        )
+    }
+    set_router(
+        LLMRouter({"fake": FakeLLM(replies, name="fake")}, InMemoryLedger(limits, QuotaCalendar()))
+    )
+
+
+def _wait_until(check: Callable[[], object], timeout_s: float = 30) -> object:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if value := check():
+            return value
+        time.sleep(0.1)
+    raise AssertionError("condition not met in time")
+
+
+def _result(job_id: str) -> dict[str, Any]:
+    handle: WorkflowHandle[dict[str, Any]] = DBOS.retrieve_workflow(job_id)
+    return handle.get_result(polling_interval_sec=0.1)
+
+
+def _status(job_id: str) -> str | None:
+    found = DBOS.list_workflows(workflow_ids=[job_id])
+    return found[0].status if found else None
+
+
+def test_failing_renovate_pr_is_fixed_after_ci_passes(world: World) -> None:
+    _script(
+        [
+            tool_reply("read_file", "c1", path="src/errors.ts"),
+            tool_reply("write_file", "c2", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "c3"),
+            tool_reply("git_push", "c4", branch=BRANCH),
+            tool_reply("wait_for_ci", "c5", branch=BRANCH),
+            tool_reply("open_pr", "c6", branch=BRANCH, title="Fix zod v4", body="Migrates .errors"),
+            tool_reply("post_comment", "c7", pr_number=1, body="Fix: see the Warden PR"),
+            tool_reply("finish", "c8", status="succeeded", summary="fixed zod v4 breaks"),
+        ]
+    )
+    suite = failing_renovate_suite(sha=world.sha)
+    first = _post(suite, "check_suite")
+    again = _post(suite, "check_suite")  # GitHub redelivery
+    assert first == again == {"result": "upgrade_started", "job_ids": [world.job_id]}
+
+    # The job blocks in a durable wait on its own push, until CI reports.
+    pushed = str(_wait_until(lambda: upgrade_db.latest_push(world.job_id, BRANCH)))
+    assert world.github.refs[BRANCH] == pushed
+    time.sleep(0.5)
+    assert world.github.count("pulls") == 0  # still waiting: no PR before CI passes
+    assert _status(world.job_id) == "PENDING"
+
+    out = _post(ci_result(pushed, BRANCH, "success", suite_id=time.time_ns()), "check_suite")
+    assert out == {"result": "ci_delivered", "job_id": world.job_id, "conclusion": "success"}
+    result = _result(world.job_id)
+    assert result["status"] == "succeeded", result
+
+    gh = world.github
+    assert (gh.count("commits"), gh.count("pulls"), gh.count("comments")) == (1, 1, 1)
+    assert gh.trees[gh.commits[pushed]["tree"]]["src/errors.ts"] == "x = err.issues\n"
+    assert gh.trees[gh.commits[pushed]["tree"]]["package.json"] == FILES["package.json"]
+    assert "Warden-Call: " in gh.commits[pushed]["message"]
+    assert gh.pulls[2]["head"]["ref"] == BRANCH and gh.pulls[2]["base"]["ref"] == "main"
+    assert "<!-- warden-call:" in gh.comments[1][0]["body"]
+
+    audit = {r.action: r for r in list_audit(world.job_id)}
+    ci = audit["ci_result"]
+    assert ci.actor == "system" and ci.result is not None and ci.result.startswith("CI success")
+    job = get_job(world.job_id)
+    assert job is not None and job.kind == "upgrade" and job.status == "succeeded"
+    assert not any(s.alive for s in world.sandbox.sandboxes.values())  # released at the end
+
+    # A late redelivery of the original failure neither restarts nor repeats anything.
+    assert _post(suite, "check_suite")["job_ids"] == [world.job_id]
+    assert (gh.count("commits"), gh.count("pulls"), gh.count("comments")) == (1, 1, 1)
+
+
+def test_minor_bump_is_triaged_and_skipped(world: World) -> None:
+    world.github.pulls[1] = renovate_pull(
+        head={"ref": "renovate/zod-4.x", "sha": world.sha},
+        title="Update dependency zod to v3.25.80",
+        body="| [zod](x) | [`3.25.76` -> `3.25.80`](y) |",
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    result = _result(world.job_id)
+    assert result["status"] == "skipped" and "not a major bump" in result["reason"]
+    job = get_job(world.job_id)
+    assert job is not None and job.status == "skipped"
+    assert upgrade_db.get_upgrade_job(world.job_id) is None
+    assert world.sandbox.created == 0 and world.github.count("commits") == 0
+
+
+# --- side effects re-run as after a crash in the gap (effect done, checkpoint lost) -------------
+
+
+def _backend(world: World, job_id: str) -> UpgradeBackend:
+    upgrade_db.save_upgrade_job(
+        UpgradeJob(
+            job_id=job_id,
+            repo=REPO,
+            installation_id=188521576,
+            pr_number=1,
+            head_sha=world.sha,
+            head_ref="renovate/zod-4.x",
+            base_branch="main",
+            title="Update dependency zod to v4",
+            bump="major",
+            packages="zod 3.25.76 -> 4.6.7",
+        )
+    )
+    backend = upgrade.upgrade_backend(job_id)
+    assert isinstance(backend, UpgradeBackend)
+    return backend
+
+
+def _run(backend: UpgradeBackend, tool: str, key: str | None = None, **args: object) -> ToolResult:
+    return backend.execute(tool, parse_args(tool, args), key)
+
+
+def test_side_effects_rerun_after_a_crash_happen_once(world: World) -> None:
+    job_id = f"up-gap-{time.time_ns()}"
+    b = _backend(world, job_id)
+    assert _run(b, "git_push", f"{job_id}:1:0", branch=BRANCH).ok is False  # nothing written yet
+    _run(b, "write_file", path="src/errors.ts", content="x = err.issues\n")
+
+    first = _run(b, "git_push", f"{job_id}:2:0", branch=BRANCH)
+    rerun = _run(b, "git_push", f"{job_id}:2:0", branch=BRANCH)
+    assert first.ok and not first.replayed and rerun.ok and rerun.replayed
+    assert world.github.count("commits") == 1
+
+    _run(b, "write_file", path="src/extra.ts", content="export {}\n")  # a second, real change
+    second = _run(b, "git_push", f"{job_id}:3:0", branch=BRANCH)
+    assert second.ok and not second.replayed and world.github.count("commits") == 2  # fast-forward
+
+    pr = _run(b, "open_pr", f"{job_id}:4:0", branch=BRANCH, title="Fix", body="b")
+    pr_again = _run(b, "open_pr", f"{job_id}:4:0", branch=BRANCH, title="Fix", body="b")
+    assert pr.ok and pr_again.replayed and world.github.count("pulls") == 1
+
+    c = _run(b, "post_comment", f"{job_id}:5:0", pr_number=1, body="done")
+    c_again = _run(b, "post_comment", f"{job_id}:5:0", pr_number=1, body="done")
+    other = _run(b, "post_comment", f"{job_id}:6:0", pr_number=1, body="done")  # new call: posts
+    assert c.ok and c_again.replayed and other.ok and not other.replayed
+    assert world.github.count("comments") == 2
+    b.close()
+
+
+def test_branch_names_outside_warden_are_refused(world: World) -> None:
+    job_id = f"up-branch-{time.time_ns()}"
+    b = _backend(world, job_id)
+    _run(b, "write_file", path="src/errors.ts", content="x\n")
+    for bad in ["main", "renovate/zod-4.x", "warden/../main", "warden/x.lock", "warden/"]:
+        out = _run(b, "git_push", f"{job_id}:1:{bad}", branch=bad)
+        assert not out.ok and "branch must look like warden/" in out.output, bad
+    assert world.github.count("commits") == 0 and set(world.github.refs) == set()
+    b.close()
+
+
+def test_ci_that_never_reports_times_out_into_a_tool_result(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CI_WAIT_TIMEOUT_S", "1")
+    get_settings.cache_clear()
+    _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("git_push", "c2", branch=BRANCH),
+            tool_reply("wait_for_ci", "c3", branch=BRANCH),
+            tool_reply("finish", "c4", status="failed", summary="CI did not report"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    result = _result(world.job_id)
+    assert result["status"] == "failed"
+    ci = next(r for r in list_audit(world.job_id) if r.action == "ci_result")
+    assert ci.result is not None and ci.result.startswith("no CI result")
+    assert world.github.count("pulls") == 0
+
+
+def test_lost_ci_webhook_is_recovered_from_the_api_after_the_timeout(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CI_WAIT_TIMEOUT_S", "1")
+    get_settings.cache_clear()
+    world.github.ci_for_pushes = "success"  # CI passed, but its webhook never reached Warden
+    _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("git_push", "c2", branch=BRANCH),
+            tool_reply("wait_for_ci", "c3", branch=BRANCH),
+            tool_reply("open_pr", "c4", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c5", status="succeeded", summary="fixed"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "succeeded"
+    ci = next(r for r in list_audit(world.job_id) if r.action == "ci_result")
+    assert ci.result is not None and ci.result.startswith("CI success")
+    assert "read from the API" in ci.result
+    assert world.github.count("pulls") == 1
+
+
+def test_catchup_schedule_exists_only_when_enabled(dbos_runtime: None) -> None:
+    from warden.config import Settings
+    from warden.webhooks.catchup import SCHEDULE_NAME, apply_catchup_schedule
+
+    base = {
+        "database_url": "postgresql://x/y",
+        "github_app_id": "1",
+        "github_app_private_key_b64": "eA==",
+    }
+    try:
+        apply_catchup_schedule(Settings.model_validate(base | {"warden_env": "prod"}))
+        sched = DBOS.get_schedule(SCHEDULE_NAME)
+        assert sched is not None
+    finally:
+        apply_catchup_schedule(Settings.model_validate(base | {"warden_env": "dev"}))
+    assert DBOS.get_schedule(SCHEDULE_NAME) is None

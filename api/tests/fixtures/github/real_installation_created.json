@@ -1,0 +1,100 @@
+{
+  "action": "created",
+  "installation": {
+    "id": 188521576,
+    "client_id": "Iv23lir4L2oLHZCPJi9l",
+    "account": {
+      "login": "adityaxxz",
+      "id": 104155306,
+      "node_id": "U_kgDOBjVIqg",
+      "avatar_url": "https://avatars.githubusercontent.com/u/104155306?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/adityaxxz",
+      "html_url": "https://github.com/adityaxxz",
+      "followers_url": "https://api.github.com/users/adityaxxz/followers",
+      "following_url": "https://api.github.com/users/adityaxxz/following{/other_user}",
+      "gists_url": "https://api.github.com/users/adityaxxz/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/adityaxxz/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/adityaxxz/subscriptions",
+      "organizations_url": "https://api.github.com/users/adityaxxz/orgs",
+      "repos_url": "https://api.github.com/users/adityaxxz/repos",
+      "events_url": "https://api.github.com/users/adityaxxz/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/adityaxxz/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "repository_selection": "selected",
+    "access_tokens_url": "https://api.github.com/app/installations/188521576/access_tokens",
+    "repositories_url": "https://api.github.com/installation/repositories",
+    "html_url": "https://github.com/settings/installations/188521576",
+    "app_id": 6020265,
+    "app_slug": "warden-adra",
+    "target_id": 104155306,
+    "target_type": "User",
+    "permissions": {
+      "checks": "read",
+      "contents": "write",
+      "issues": "read",
+      "metadata": "read",
+      "pull_requests": "write"
+    },
+    "events": [
+      "check_suite",
+      "issue_comment",
+      "pull_request"
+    ],
+    "created_at": "2026-12-03T11:54:25.000+05:30",
+    "updated_at": "2026-12-03T11:54:26.000+05:30",
+    "single_file_name": null,
+    "has_multiple_single_files": false,
+    "single_file_paths": [],
+    "suspended_by": null,
+    "suspended_at": null
+  },
+  "repositories": [
+    {
+      "id": 1481711759,
+      "node_id": "R_kgDOWFEgjw",
+      "name": "warden-demo-express",
+      "full_name": "adityaxxz/warden-demo-express",
+      "private": false
+    },
+    {
+      "id": 1481712338,
+      "node_id": "R_kgDOWFEi0g",
+      "name": "warden-demo-zod",
+      "full_name": "adityaxxz/warden-demo-zod",
+      "private": false
+    },
+    {
+      "id": 1481713886,
+      "node_id": "R_kgDOWFEo3g",
+      "name": "warden-demo-lru-cache",
+      "full_name": "adityaxxz/warden-demo-lru-cache",
+      "private": false
+    }
+  ],
+  "requester": null,
+  "sender": {
+    "login": "adityaxxz",
+    "id": 104155306,
+    "node_id": "U_kgDOBjVIqg",
+    "avatar_url": "https://avatars.githubusercontent.com/u/104155306?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/adityaxxz",
+    "html_url": "https://github.com/adityaxxz",
+    "followers_url": "https://api.github.com/users/adityaxxz/followers",
+    "following_url": "https://api.github.com/users/adityaxxz/following{/other_user}",
+    "gists_url": "https://api.github.com/users/adityaxxz/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/adityaxxz/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/adityaxxz/subscriptions",
+    "organizations_url": "https://api.github.com/users/adityaxxz/orgs",
+    "repos_url": "https://api.github.com/users/adityaxxz/repos",
+    "events_url": "https://api.github.com/users/adityaxxz/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/adityaxxz/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  }
+}

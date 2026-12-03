@@ -20,6 +20,10 @@ from warden.db.sandbox import sandbox_usage
 from warden.llm import queue as llm_queue  # registers LLM workflows and queues
 from warden.llm.runtime import get_router
 from warden.observability.logging import bind_job_id, configure_logging
+from warden.tools.base import set_backend_factory
+from warden.upgrade.workflow import upgrade_backend
+from warden.webhooks.catchup import apply_catchup_schedule
+from warden.webhooks.github import router as github_webhooks
 from warden.workflows.hello import hello_workflow
 
 log = logging.getLogger(__name__)
@@ -38,10 +42,14 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
         "log_level": settings.log_level,
         "application_version": settings.workflow_version,
     }
+    # Before launch: recovery may resume upgrade jobs at once, and they need their backends.
+    set_backend_factory(upgrade_backend)
     DBOS(config=config)
     DBOS.launch()  # also recovers workflows left unfinished by a crash
     # register_queue refuses to run on the event loop; do it in a worker thread.
     await asyncio.to_thread(llm_queue.register_llm_queues, settings)
+    # D-24: redeliver webhooks GitHub could not deliver (production only; sync DBOS API).
+    await asyncio.to_thread(apply_catchup_schedule, settings)
     log.info(
         "warden started",
         extra={"env": settings.warden_env, "llm_queues": list(llm_queue.QUEUE_NAMES.values())},
@@ -51,6 +59,8 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
 
 
 app = FastAPI(title="Warden", lifespan=lifespan, **api_docs_config(get_settings()))
+# Signed by GitHub (HMAC) instead of the bearer key: the D-20 exception.
+app.include_router(github_webhooks)
 
 
 class CreateJobRequest(BaseModel):

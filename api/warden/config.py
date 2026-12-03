@@ -110,6 +110,27 @@ class Settings(BaseSettings):
     e2b_usd_per_gib_second: float = 0.0000045
     e2b_credit_usd: float = 100.0
 
+    # --- GitHub App (D-21, D-22, D-23; Checkpoint 3.3) ---------------------------------------
+    github_app_id: str | None = None
+    # Base64 of the app's .pem (production, D-23); locally a path to the .pem works too.
+    github_app_private_key_b64: str | None = None
+    github_app_private_key_path: str | None = None
+    github_webhook_secret: str | None = None
+    github_api_url: str = "https://api.github.com"
+    # Comma-separated owner/repo list. Webhooks for any other repo are ignored.
+    repo_allowlist: str = ""
+    # How long an upgrade job waits for CI on its own push before carrying on.
+    ci_wait_timeout_s: int = 1_800
+    # D-24: in production, redeliver webhooks GitHub failed to deliver (deploys, reboots).
+    webhook_catchup_cron: str = "*/5 * * * *"
+    # GitHub lets an app redeliver deliveries from the last 3 days.
+    webhook_catchup_lookback_s: int = 71 * 3_600
+    webhook_catchup_max_attempts: int = 4
+
+    @property
+    def allowed_repos(self) -> frozenset[str]:
+        return frozenset(r.strip().lower() for r in self.repo_allowlist.split(",") if r.strip())
+
     # Cassettes: "record" saves every real response; "replay" serves only recorded ones.
     llm_cassette_mode: Literal["off", "record", "replay"] = "record"
     cassette_dir: str = "../evals/cassettes"

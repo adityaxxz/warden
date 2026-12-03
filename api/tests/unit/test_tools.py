@@ -31,6 +31,7 @@ def test_the_planned_tools_exist_plus_finish() -> None:
         "git_push",
         "open_pr",
         "post_comment",
+        "wait_for_ci",  # 3.3: read-only; the workflow does the durable wait
         "finish",
     }
     assert {n for n, t in TOOLS.items() if t.side_effecting} == {

@@ -141,3 +141,35 @@ class WorkspaceFile(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class UpgradeJob(Base):
+    """What an upgrade job works on (3.3). Saved by the triage step; enough to rebuild the job's
+    tool backend in any process (recovery) without the original webhook."""
+
+    __tablename__ = "upgrade_jobs"
+
+    job_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    repo: Mapped[str] = mapped_column(String(255))  # owner/name
+    installation_id: Mapped[int] = mapped_column(BigInteger)
+    pr_number: Mapped[int] = mapped_column(Integer)
+    head_sha: Mapped[str] = mapped_column(String(40))
+    head_ref: Mapped[str] = mapped_column(String(255))
+    base_branch: Mapped[str] = mapped_column(String(255))
+    title: Mapped[str] = mapped_column(Text)
+    bump: Mapped[str] = mapped_column(String(8))
+    packages: Mapped[str] = mapped_column(Text)  # "zod 3.25.76 -> 4.6.7; ..."
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PushedCommit(Base):
+    """Commits Warden pushed, so the check_suite webhook for one finds the job waiting on it."""
+
+    __tablename__ = "pushed_commits"
+    __table_args__ = (Index("ix_pushed_commits_job_id", "job_id"),)
+
+    sha: Mapped[str] = mapped_column(String(40), primary_key=True)
+    job_id: Mapped[str] = mapped_column(String(64))
+    repo: Mapped[str] = mapped_column(String(255))
+    branch: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

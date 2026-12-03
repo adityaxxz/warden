@@ -49,6 +49,10 @@ class PostCommentArgs(_Args):
     body: str
 
 
+class WaitForCiArgs(_Args):
+    branch: str
+
+
 class FinishArgs(_Args):
     status: Literal["succeeded", "failed"]
     summary: str
@@ -77,6 +81,8 @@ def _s(description: str) -> dict[str, Any]:
 
 
 FINISH = "finish"
+# Handled by the workflow itself: a durable wait for the check_suite webhook (3.3).
+WAIT_FOR_CI = "wait_for_ci"
 
 TOOLS: dict[str, ToolDef] = {
     t.name: t
@@ -142,6 +148,13 @@ TOOLS: dict[str, ToolDef] = {
                 body=_s("Comment text."),
             ),
             side_effecting=True,
+        ),
+        ToolDef(
+            WAIT_FOR_CI,
+            "Wait for CI on the last commit pushed to a branch and report the result.",
+            WaitForCiArgs,
+            _obj(["branch"], branch=_s("Branch you pushed with git_push.")),
+            side_effecting=False,
         ),
         ToolDef(
             FINISH,

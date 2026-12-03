@@ -1,7 +1,7 @@
 """Tool plumbing shared by the fake tools (now) and the real sandbox/GitHub tools (Phase 3)."""
 
 from collections.abc import Callable
-from typing import Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
@@ -12,6 +12,8 @@ class ToolResult(BaseModel):
     # True when a side-effecting call with this idempotency key already ran and its earlier
     # result was returned instead of running it again.
     replayed: bool = False
+    # Set by wait_for_ci: the pushed commit whose CI result the workflow must wait for.
+    wait_for: str | None = None
 
 
 class ToolError(Exception):
@@ -39,6 +41,13 @@ class ToolBackend(Protocol):
 
 # Backend per job: registered explicitly (tests), or built on demand by a factory. A factory is
 # what a process recovering someone else's jobs needs (chaos worker now, real backends in Phase 3).
+@runtime_checkable
+class CiLookup(Protocol):
+    """A backend that can read a commit's CI result from the forge directly (D-24 fallback)."""
+
+    def ci_conclusion(self, sha: str) -> dict[str, Any] | None: ...
+
+
 _backends: dict[str, ToolBackend] = {}
 _factory: Callable[[str], ToolBackend] | None = None
 
