@@ -1,0 +1,61 @@
+"""The pull request body Warden opens (3.4). The agent writes only the "What changed" summary; the
+facts around it (files, test and CI evidence, job usage) come from Warden's own records, so a model
+cannot overstate them."""
+
+from dataclasses import dataclass
+
+from warden.tools.base import JobStats
+
+
+@dataclass(frozen=True)
+class PrFacts:
+    repo: str
+    renovate_pr: int
+    packages: str
+    job_id: str
+    files: list[str]
+    tests: str | None  # last run_tests audit result
+    ci: str | None  # last CI result the job received
+    stats: JobStats | None
+    sandbox_seconds: float
+    sandbox_usd: float
+
+
+def render_pr_body(agent_summary: str, f: PrFacts) -> str:
+    files = "\n".join(f"- `{p}`" for p in sorted(f.files)) or "- (none recorded)"
+    usage = (
+        f"{f.stats.steps} steps, {f.stats.llm_requests} LLM requests, {f.stats.tokens:,} tokens"
+        if f.stats
+        else "usage not recorded"
+    )
+    return "\n".join(
+        [
+            f"Fixes the breaking changes in #{f.renovate_pr} ({f.packages}). Merging this PR also "
+            f"merges the dependency update from #{f.renovate_pr}.",
+            "",
+            "## What changed",
+            agent_summary.strip() or "(no summary given)",
+            "",
+            f"## Files changed ({len(f.files)})",
+            files,
+            "",
+            "## Evidence",
+            f"- Visible tests in the sandbox: {_clean(f.tests) or 'not run'}",
+            f"- CI on this branch: {_clean(f.ci) or 'no result received'}",
+            "",
+            "## Job",
+            f"- Warden job `{f.job_id}`: every tool call, policy decision and approval is in its "
+            "audit trail.",
+            f"- {usage}; LLM cost $0 (free tier)",
+            f"- Sandbox: {f.sandbox_seconds / 60:.1f} min, ${f.sandbox_usd:.4f} of E2B credit",
+            "",
+            "<sub>Opened by Warden's upgrade agent. The code was written by an AI model and "
+            "checked by the tests above; review it before merging.</sub>",
+        ]
+    )
+
+
+def _clean(audit_result: str | None) -> str:
+    if not audit_result:
+        return ""
+    return audit_result.removeprefix("ok: ").replace("\n", " ").strip()[:200]

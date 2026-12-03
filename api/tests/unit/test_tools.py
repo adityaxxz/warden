@@ -32,6 +32,7 @@ def test_the_planned_tools_exist_plus_finish() -> None:
         "open_pr",
         "post_comment",
         "wait_for_ci",  # 3.3: read-only; the workflow does the durable wait
+        "read_release_notes",  # 3.4: from the Renovate PR body, paged
         "finish",
     }
     assert {n for n, t in TOOLS.items() if t.side_effecting} == {

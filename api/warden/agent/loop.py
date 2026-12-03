@@ -10,8 +10,9 @@ the side effect. The audit row uses the same key, so it is written once too.
 The policy gate (D-06) sits between parsing a tool call and executing it, inside `run_tool_step`.
 The policy is read once, from the default branch, when the job starts; its hash is stored on the
 job and its rules are fixed for the job's lifetime (also across recovery). A denial goes back to the
-agent as a tool result naming the rule, so it can choose another route. `ask` stops the job as
-`blocked` until Phase 3 adds the approval inbox.
+agent as a tool result naming the rule, so it can choose another route. `ask` opens an approval
+and the job waits durably for a person (D-25): approved runs the call, rejected or expired comes
+back to the agent as a tool result.
 
 What the model sees each turn comes from the context manager (2.3): full history, a summary of old
 turns, or a summary plus pinned rules and task state. The summarizer runs through `call_llm` too,
@@ -27,7 +28,13 @@ from pydantic import BaseModel, Field
 from warden.agent.prompt import NUDGE
 from warden.config import get_settings
 from warden.context.manager import CompactionRecord, ContextManager, ContextMode
-from warden.db.jobs import record_job_finished, record_job_started, record_policy_hash
+from warden.db import approvals as approvals_db
+from warden.db.jobs import (
+    record_job_finished,
+    record_job_started,
+    record_job_status,
+    record_policy_hash,
+)
 from warden.llm.queue import call_llm
 from warden.llm.router import Policy as RoutePolicy
 from warden.llm.tokens import heuristic_input_tokens
@@ -36,7 +43,14 @@ from warden.observability.audit import write_audit
 from warden.observability.logging import bind_job_id
 from warden.policy import Decision, GateContext, Policy, PolicyError, evaluate, load_policy
 from warden.policy.models import Bump
-from warden.tools.base import CiLookup, ToolResult, get_backend
+from warden.tools.base import (
+    CiLookup,
+    JobStats,
+    ToolBackend,
+    ToolResult,
+    get_backend,
+    job_stats,
+)
 from warden.tools.specs import FINISH, TOOLS, FinishArgs, ToolArgsError, parse_args, tool_specs
 from warden.upgrade.trigger import as_dict, ci_topic, describe_ci
 
@@ -90,6 +104,7 @@ class _Limits(BaseModel):
     summary_max_output_tokens: int
     # Default keeps jobs started before 3.3 replayable (their checkpointed limits lack it).
     ci_wait_timeout_s: int = 1_800
+    approval_timeout_s: int = 3 * 86_400
 
 
 def _tightest(*caps: int | None) -> int:
@@ -123,6 +138,7 @@ def start_job_step(task: dict[str, Any], kind: str = "agent") -> dict[str, Any]:
         ),
         summary_max_output_tokens=s.context_summary_max_output_tokens,
         ci_wait_timeout_s=s.ci_wait_timeout_s,
+        approval_timeout_s=s.approval_timeout_s,
     )
     return {"limits": limits.model_dump(), "policy": loaded.policy.model_dump(mode="json")}
 
@@ -140,6 +156,7 @@ def run_tool_step(
     output_chars: int,
     policy: dict[str, Any],
     bump: Bump | None,
+    stats: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Validate, gate and (if allowed) execute one tool call, then audit it.
 
@@ -172,9 +189,7 @@ def run_tool_step(
             elif tc.name == FINISH:
                 result = ToolResult(ok=True, output="job finished")
             else:
-                result = backend.execute(
-                    tc.name, args, key if TOOLS[tc.name].side_effecting else None
-                )
+                result = _execute(backend, tc.name, args, key, stats)
         if len(result.output) > output_chars:
             cut = len(result.output) - output_chars
             result.output = result.output[:output_chars] + f"\n... [truncated {cut} characters]"
@@ -214,6 +229,101 @@ def finish_job_step(result: dict[str, Any]) -> None:
         get_backend(job_id).close()
     except Exception:
         log.exception("could not release tool backend", extra={"job_id": job_id})
+
+
+def _execute(
+    backend: ToolBackend, name: str, args: BaseModel, key: str, stats: dict[str, Any] | None
+) -> ToolResult:
+    token = job_stats.set(JobStats.model_validate(stats) if stats else None)
+    try:
+        return backend.execute(name, args, key if TOOLS[name].side_effecting else None)
+    finally:
+        job_stats.reset(token)
+
+
+# --- approvals (D-25) ---------------------------------------------------------------------------
+
+
+def approval_topic(call_key: str) -> str:
+    return f"approval:{call_key}"
+
+
+class _Verdict(BaseModel):
+    status: str  # approved | rejected | expired
+    by: str | None = None
+    note: str | None = None
+
+
+@DBOS.step()
+def open_approval_step(
+    step: int, index: int, call: dict[str, Any], rule_id: str, reason: str
+) -> None:
+    job_id = DBOS.workflow_id or ""
+    tc = ToolCall.model_validate(call)
+    approvals_db.open_approval(
+        call_key=f"{job_id}:{step}:{index}",
+        job_id=job_id,
+        tool=tc.name,
+        rule_id=rule_id,
+        reason=reason,
+        request=approvals_db.request_json(tc.arguments),
+    )
+    record_job_status(job_id, "waiting_approval")
+    log.info("approval requested", extra={"job_id": job_id, "tool": tc.name, "rule_id": rule_id})
+
+
+@DBOS.step()
+def settle_approval_step(step: int, index: int) -> dict[str, Any]:
+    """Read the decision from the row (expiring it if nobody decided) and audit it."""
+    job_id = DBOS.workflow_id or ""
+    key = f"{job_id}:{step}:{index}"
+    row = approvals_db.settle(key)
+    record_job_status(job_id, "running")
+    who = row.decided_by or "timeout"
+    write_audit(
+        job_id=job_id,
+        step=step,
+        actor="human" if row.status in ("approved", "rejected") else "system",
+        action="approval",
+        args={"call_key": key},
+        decision="allow" if row.status == "approved" else "deny",
+        rule_id=row.rule_id,
+        result=f"{row.status} by {who}" + (f": {row.note}" if row.note else ""),
+        call_key=f"{key}:decision",
+    )
+    return _Verdict(status=row.status, by=row.decided_by, note=row.note).model_dump()
+
+
+@DBOS.step()
+def run_approved_tool_step(
+    step: int,
+    index: int,
+    call: dict[str, Any],
+    output_chars: int,
+    rule_id: str,
+    stats: dict[str, Any],
+) -> dict[str, Any]:
+    """Execute a call a person approved, with the same idempotency key as the original call."""
+    job_id = DBOS.workflow_id or ""
+    tc = ToolCall.model_validate(call)
+    key = f"{job_id}:{step}:{index}"
+    with bind_job_id(job_id):
+        args = parse_args(tc.name, tc.arguments)
+        result = _execute(get_backend(job_id), tc.name, args, key, stats)
+        if len(result.output) > output_chars:
+            result.output = result.output[:output_chars] + "\n... [truncated]"
+        write_audit(
+            job_id=job_id,
+            step=step,
+            actor="agent",
+            action=tc.name,
+            args=tc.arguments,
+            decision="allow",
+            rule_id=f"approved:{rule_id}"[:100],
+            result=("ok: " if result.ok else "error: ") + result.output[:200],
+            call_key=f"{key}:approved",
+        )
+    return result.model_dump()
 
 
 @DBOS.step()
@@ -286,6 +396,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
         summarizer_instruction=task.summarizer_instruction,
     )
     tokens = 0
+    requests = 0
     compactions: list[CompactionRecord] = []
 
     def end(
@@ -301,7 +412,8 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
         )
 
     def llm(request: LLMRequest) -> LLMResponse:
-        nonlocal tokens
+        nonlocal tokens, requests
+        requests += 1
         response = call_llm(
             request,
             purpose=task.purpose,
@@ -344,17 +456,39 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             ctx.append(Message(role="user", content=NUDGE))
             continue
         for index, call in enumerate(response.tool_calls):
+            stats = JobStats(steps=step, llm_requests=requests, tokens=tokens).model_dump()
+            call_json = call.model_dump(mode="json")
             step_out = _StepOut.model_validate(
                 run_tool_step(
-                    step,
-                    index,
-                    call.model_dump(mode="json"),
-                    limits.tool_output_chars,
-                    policy,
-                    task.bump,
+                    step, index, call_json, limits.tool_output_chars, policy, task.bump, stats
                 )
             )
             out, decision = step_out.result, step_out.decision
+            if decision is not None and decision.outcome == "ask":
+                # Durable wait for a person (D-25). The row decides; the message only wakes us.
+                open_approval_step(step, index, call_json, decision.rule_id, decision.reason)
+                topic = approval_topic(f"{DBOS.workflow_id}:{step}:{index}")
+                DBOS.recv(topic, limits.approval_timeout_s)
+                verdict = _Verdict.model_validate(settle_approval_step(step, index))
+                if verdict.status == "approved":
+                    out = ToolResult.model_validate(
+                        run_approved_tool_step(
+                            step,
+                            index,
+                            call_json,
+                            limits.tool_output_chars,
+                            decision.rule_id,
+                            stats,
+                        )
+                    )
+                else:
+                    who = verdict.by or "nobody (the approval timed out)"
+                    why = f": {verdict.note}" if verdict.note else ""
+                    out = ToolResult(
+                        ok=False,
+                        output=f"{call.name} was {verdict.status} by {who}{why}. "
+                        "It was not executed.",
+                    )
             if out.ok and out.wait_for:
                 # Durable wait for the check_suite webhook (3.3). Survives restarts; a result
                 # that arrived before this point is already buffered for the workflow.
@@ -369,12 +503,6 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                 )
                 record_ci_result_step(step, index, out.wait_for, text)
                 out = ToolResult(ok=True, output=text)
-            if decision is not None and decision.outcome == "ask":
-                return end(
-                    "blocked",
-                    step,
-                    f"approval required by rule '{decision.rule_id}': {decision.reason}",
-                )
             if call.name == FINISH and out.ok:
                 fin = FinishArgs.model_validate(call.arguments)
                 reason = None if fin.status == "succeeded" else f"agent gave up: {fin.summary}"

@@ -121,6 +121,8 @@ class Settings(BaseSettings):
     repo_allowlist: str = ""
     # How long an upgrade job waits for CI on its own push before carrying on.
     ci_wait_timeout_s: int = 1_800
+    # D-25: how long a job waits for a person to approve an `ask` before it counts as rejected.
+    approval_timeout_s: int = 3 * 86_400
     # D-24: in production, redeliver webhooks GitHub failed to deliver (deploys, reboots).
     webhook_catchup_cron: str = "*/5 * * * *"
     # GitHub lets an app redeliver deliveries from the last 3 days.

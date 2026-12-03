@@ -25,6 +25,14 @@ def record_job_finished(job_id: str, status: str, error: str | None = None) -> N
         )
 
 
+def record_job_status(job_id: str, status: str) -> None:
+    """Interim status of a running job (running | waiting_approval)."""
+    with new_session() as s, s.begin():
+        s.execute(
+            update(Job).where(Job.id == job_id, Job.finished_at.is_(None)).values(status=status)
+        )
+
+
 def record_policy_hash(job_id: str, policy_hash: str) -> None:
     with new_session() as s, s.begin():
         s.execute(update(Job).where(Job.id == job_id).values(policy_hash=policy_hash))

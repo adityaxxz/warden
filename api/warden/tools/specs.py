@@ -49,6 +49,10 @@ class PostCommentArgs(_Args):
     body: str
 
 
+class ReadReleaseNotesArgs(_Args):
+    page: int = 1
+
+
 class WaitForCiArgs(_Args):
     branch: str
 
@@ -148,6 +152,13 @@ TOOLS: dict[str, ToolDef] = {
                 body=_s("Comment text."),
             ),
             side_effecting=True,
+        ),
+        ToolDef(
+            "read_release_notes",
+            "Read the upgraded package's release notes from the Renovate PR, one page at a time.",
+            ReadReleaseNotesArgs,
+            _obj([], page={"type": "integer", "description": "Page number, from 1."}),
+            side_effecting=False,
         ),
         ToolDef(
             WAIT_FOR_CI,

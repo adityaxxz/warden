@@ -30,7 +30,7 @@ class Job(Base):
     # Same value as the DBOS workflow ID.
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     kind: Mapped[str] = mapped_column(String(32))
-    # running | succeeded | failed | blocked | budget_exhausted
+    # running | waiting_approval | succeeded | failed | skipped | budget_exhausted
     status: Mapped[str] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -159,6 +159,8 @@ class UpgradeJob(Base):
     title: Mapped[str] = mapped_column(Text)
     bump: Mapped[str] = mapped_column(String(8))
     packages: Mapped[str] = mapped_column(Text)  # "zod 3.25.76 -> 4.6.7; ..."
+    # The "Release Notes" section of the Renovate PR body (3.4); data for read_release_notes.
+    release_notes: Mapped[str] = mapped_column(Text, server_default="", default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -173,3 +175,26 @@ class PushedCommit(Base):
     repo: Mapped[str] = mapped_column(String(255))
     branch: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Approval(Base):
+    """A tool call the policy said to ask about (D-25). The row is the source of truth; the DBOS
+    message sent with a decision only wakes the waiting job."""
+
+    __tablename__ = "approvals"
+    __table_args__ = (
+        Index("ix_approvals_job_id", "job_id"),
+        Index("ix_approvals_status", "status"),
+    )
+
+    call_key: Mapped[str] = mapped_column(String(128), primary_key=True)  # <job>:<step>:<index>
+    job_id: Mapped[str] = mapped_column(String(64))
+    tool: Mapped[str] = mapped_column(String(64))
+    rule_id: Mapped[str] = mapped_column(String(100))
+    reason: Mapped[str] = mapped_column(Text, server_default="", default="")
+    request: Mapped[str] = mapped_column(Text)  # JSON of the call's arguments, long text cut
+    status: Mapped[str] = mapped_column(String(16))  # pending | approved | rejected | expired
+    decided_by: Mapped[str | None] = mapped_column(String(100))
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

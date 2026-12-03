@@ -1,6 +1,7 @@
 """Tool plumbing shared by the fake tools (now) and the real sandbox/GitHub tools (Phase 3)."""
 
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel
@@ -47,6 +48,16 @@ class CiLookup(Protocol):
 
     def ci_conclusion(self, sha: str) -> dict[str, Any] | None: ...
 
+
+class JobStats(BaseModel):
+    """The job's usage so far, visible to a backend while a tool runs (the PR body reports it)."""
+
+    steps: int = 0
+    llm_requests: int = 0
+    tokens: int = 0
+
+
+job_stats: ContextVar[JobStats | None] = ContextVar("job_stats", default=None)
 
 _backends: dict[str, ToolBackend] = {}
 _factory: Callable[[str], ToolBackend] | None = None

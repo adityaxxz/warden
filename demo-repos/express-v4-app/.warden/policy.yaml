@@ -1,0 +1,38 @@
+# Warden policy (https://github.com/adityaxxz/warden). Read once per job from the default branch.
+# Precedence: any matching deny wins, then ask, then allow. Side effects no rule allows are denied.
+version: 1
+
+deny:
+  - id: no-push-main
+    tools: git_push
+    branches: [main]
+    reason: Never push to the default branch; push to a warden/ branch and open a pull request.
+  - id: no-workflow-edits
+    tools: [write_file, git_push]
+    paths: ".github/workflows/**"
+    reason: CI configuration is out of scope for dependency upgrades.
+  - id: no-test-edits
+    tools: [write_file, git_push]
+    paths: "test/**"
+    reason: Fix the code, not the tests; the existing tests define the expected behaviour.
+
+ask:
+  - id: approve-major-pr
+    tools: open_pr
+    bump: major
+    reason: A person reviews every major-version upgrade before its pull request opens.
+  - id: big-change
+    tools: [git_push, open_pr]
+    files_changed_over: 20
+    reason: More than 20 changed files needs a person to look first.
+
+allow:
+  - id: warden-branches
+    tools: [git_push, open_pr]
+    branches: "warden/*"
+  - id: comments
+    tools: post_comment
+
+budget:
+  max_steps: 30
+  max_tokens: 150000

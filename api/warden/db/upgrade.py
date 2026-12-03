@@ -9,9 +9,9 @@ from warden.db.session import new_session
 
 def save_upgrade_job(job: UpgradeJob) -> None:
     """Insert once; a re-run triage step finds the row already there."""
-    values = {
-        c.name: getattr(job, c.name) for c in UpgradeJob.__table__.columns if c.name != "created_at"
-    }
+    # Unset attributes are None before a flush; leave those to the column's server default.
+    columns = [c.name for c in UpgradeJob.__table__.columns]
+    values = {name: v for name in columns if (v := getattr(job, name)) is not None}
     with new_session() as s, s.begin():
         s.execute(insert(UpgradeJob).values(**values).on_conflict_do_nothing())
 

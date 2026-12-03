@@ -1,6 +1,7 @@
 """FastAPI app with DBOS launched in-process."""
 
 import asyncio
+import json
 import logging
 import uuid
 from collections.abc import AsyncGenerator
@@ -10,12 +11,15 @@ from typing import Any, Literal
 
 from dbos import DBOS, DBOSConfig, SetWorkflowID
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from warden.agent import loop as _agent_loop  # noqa: F401  # pyright: ignore[reportUnusedImport]  (registers agent workflows)
+from warden.agent.loop import approval_topic
 from warden.api_auth import REQUIRE_KEY, api_docs_config, check_api_key_config
 from warden.config import get_settings
+from warden.db import approvals as approvals_db
 from warden.db.jobs import get_job
+from warden.db.models import Approval
 from warden.db.sandbox import sandbox_usage
 from warden.llm import queue as llm_queue  # registers LLM workflows and queues
 from warden.llm.runtime import get_router
@@ -153,3 +157,76 @@ def read_job(job_id: str) -> JobView:
         error=job.error if job else None,
         steps=steps,
     )
+
+
+# --- approvals (D-25; the 3.5 inbox builds on these) --------------------------------------------
+
+
+class ApprovalView(BaseModel):
+    call_key: str
+    job_id: str
+    tool: str
+    rule_id: str
+    reason: str
+    request: dict[str, Any]
+    status: str
+    decided_by: str | None
+    note: str | None
+    created_at: datetime | None
+    decided_at: datetime | None
+
+
+class DecisionRequest(BaseModel):
+    by: str = Field(default="owner", min_length=1, max_length=100)
+    note: str | None = Field(default=None, max_length=2_000)
+
+
+def _approval_view(row: Approval) -> ApprovalView:
+    return ApprovalView(
+        call_key=row.call_key,
+        job_id=row.job_id,
+        tool=row.tool,
+        rule_id=row.rule_id,
+        reason=row.reason,
+        request=json.loads(row.request),
+        status=row.status,
+        decided_by=row.decided_by,
+        note=row.note,
+        created_at=row.created_at,
+        decided_at=row.decided_at,
+    )
+
+
+@app.get("/approvals", dependencies=REQUIRE_KEY)
+def list_pending_approvals() -> list[ApprovalView]:
+    return [_approval_view(r) for r in approvals_db.pending()]
+
+
+@app.get("/jobs/{job_id}/approvals", dependencies=REQUIRE_KEY)
+def job_approvals(job_id: str) -> list[ApprovalView]:
+    return [_approval_view(r) for r in approvals_db.for_job(job_id)]
+
+
+def _decide(job_id: str, verdict: approvals_db.Verdict, req: DecisionRequest) -> ApprovalView:
+    row = approvals_db.decide(job_id, verdict, by=req.by, note=req.note)
+    if row is None:
+        raise HTTPException(404, "this job has no pending approval")
+    # The row is the decision; the message wakes the job (deduplicated per approval).
+    DBOS.send(
+        job_id,
+        {"status": verdict},
+        approval_topic(row.call_key),
+        idempotency_key=f"approval:{row.call_key}",
+    )
+    log.info("approval decided", extra={"job_id": job_id, "status": verdict, "by": req.by})
+    return _approval_view(row)
+
+
+@app.post("/jobs/{job_id}/approve", dependencies=REQUIRE_KEY)
+def approve(job_id: str, req: DecisionRequest | None = None) -> ApprovalView:
+    return _decide(job_id, "approved", req or DecisionRequest())
+
+
+@app.post("/jobs/{job_id}/reject", dependencies=REQUIRE_KEY)
+def reject(job_id: str, req: DecisionRequest | None = None) -> ApprovalView:
+    return _decide(job_id, "rejected", req or DecisionRequest())

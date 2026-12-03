@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import time
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -20,6 +21,7 @@ from tests.fake_sandbox import FakeProvider
 from tests.github_payloads import REPO, ci_result, failing_renovate_suite, renovate_pull, signed
 from warden.agent.loop import AgentTask
 from warden.config import get_settings
+from warden.db import approvals as approvals_db
 from warden.db import upgrade as upgrade_db
 from warden.db.jobs import get_job
 from warden.db.models import UpgradeJob
@@ -337,3 +339,76 @@ def test_catchup_schedule_exists_only_when_enabled(dbos_runtime: None) -> None:
     finally:
         apply_catchup_schedule(Settings.model_validate(base | {"warden_env": "dev"}))
     assert DBOS.get_schedule(SCHEDULE_NAME) is None
+
+
+DEMO_POLICY = (
+    Path(__file__).resolve().parents[3] / "demo-repos" / "zod-v3-app" / ".warden" / "policy.yaml"
+).read_text(encoding="utf-8")
+
+
+def test_demo_policy_flow_waits_for_ci_then_approval_then_opens_warden_pr(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("WARDEN_API_KEY", "k" * 40)
+    get_settings.cache_clear()
+    world.github.files["main"] = {".warden/policy.yaml": DEMO_POLICY}
+    _script(
+        [
+            tool_reply("read_release_notes", "c1"),
+            tool_reply("run_tests", "c2"),
+            tool_reply("write_file", "c3", path="test/errors.test.ts", content="cheat\n"),
+            tool_reply("write_file", "c4", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "c5"),
+            tool_reply("git_push", "c6", branch=BRANCH),
+            tool_reply("wait_for_ci", "c7", branch=BRANCH),
+            tool_reply(
+                "open_pr", "c8", branch=BRANCH, title="Fix zod v4", body="- `.errors` to `.issues`"
+            ),
+            tool_reply("post_comment", "c9", pr_number=1, body="Fixed in the Warden PR."),
+            tool_reply("finish", "c10", status="succeeded", summary="fixed zod v4 breaks"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    pushed = str(_wait_until(lambda: upgrade_db.latest_push(world.job_id, BRANCH)))
+    _post(ci_result(pushed, BRANCH, "success", suite_id=time.time_ns()), "check_suite")
+
+    _wait_until(lambda: approvals_db.pending(world.job_id))
+    assert approvals_db.pending(world.job_id)[0].rule_id == "approve-major-pr"
+    assert world.github.count("pulls") == 0  # nothing opens before a person says yes
+
+    async def approve() -> httpx.Response:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            unauthorised = await c.post(f"/jobs/{world.job_id}/approve")
+            assert unauthorised.status_code == 401
+            return await c.post(
+                f"/jobs/{world.job_id}/approve",
+                json={"by": "dev", "note": "looks right"},
+                headers={"Authorization": f"Bearer {'k' * 40}"},
+            )
+
+    r = asyncio.run(approve())
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+    assert _result(world.job_id)["status"] == "succeeded"
+
+    audit = list_audit(world.job_id)
+    decided = [(a.action, a.decision, a.rule_id) for a in audit]
+    assert ("write_file", "deny", "no-test-edits") in decided  # the gate stopped the test edit
+    assert ("open_pr", "ask", "approve-major-pr") in decided
+    assert ("open_pr", "allow", "approved:approve-major-pr") in decided
+    notes = next(a for a in audit if a.action == "read_release_notes")
+    assert notes.result is not None and "Release notes from Renovate PR #1 (data" in notes.result
+
+    gh = world.github
+    pr = gh.pulls[2]
+    assert pr["title"] == "Fix zod v4" and pr["head"]["ref"] == BRANCH
+    body = str(pr["body"])
+    assert body.startswith("Fixes the breaking changes in #1 (zod 3.25.76 -> 4.6.7).")
+    assert "## What changed\n- `.errors` to `.issues`" in body
+    assert "## Files changed (1)\n- `src/errors.ts`" in body
+    assert "- Visible tests in the sandbox: PASSED" in body
+    assert "- CI on this branch: CI success on" in body
+    assert "8 steps, 8 LLM requests" in body
+    assert f"Warden job `{world.job_id}`" in body
+    assert gh.count("comments") == 1 and gh.count("commits") == 1

@@ -1,16 +1,22 @@
 """The agent loop end to end: real DBOS on local Postgres, scripted FakeLLM, in-memory fake repo."""
 
+import json
 import time
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import pytest
 from dbos import DBOS, SetWorkflowID
+from fastapi import HTTPException
 
+from warden import main
 from warden.agent.loop import AgentResult, AgentTask, agent_workflow
 from warden.agent.prompt import NUDGE
+from warden.config import get_settings
 from warden.context.manager import SUMMARY_HEADER
+from warden.db import approvals as approvals_db
 from warden.db.jobs import get_job
+from warden.db.models import Approval
 from warden.llm.budget import ProviderLimits, QuotaCalendar
 from warden.llm.fake import FakeLLM, tool_reply
 from warden.llm.ledger import InMemoryLedger
@@ -279,31 +285,138 @@ def test_push_to_main_is_denied_then_push_to_warden_branch_is_allowed(
     assert (push_rows[0].result or "").startswith("error: denied by policy")
 
 
-def test_ask_rule_blocks_the_job_without_executing(
+# --- approvals (D-25): an `ask` waits durably for a person ---------------------------------------
+
+ASK_SCRIPT: Script = [
+    tool_reply("git_push", "c1", branch="warden/x"),
+    tool_reply("open_pr", "c2", branch="warden/x", title="Upgrade", body="major"),
+    tool_reply("finish", "c3", status="failed", summary="ended after the approval step"),
+]
+
+
+def _start_waiting(task: AgentTask, repo: FakeRepo) -> tuple[str, Callable[[], AgentResult]]:
+    """Start a job that will stop at an approval; return its ID and a function to collect it."""
+    job_id = f"agent-test-{time.time_ns()}"
+    set_backend(job_id, repo)
+    with SetWorkflowID(job_id):
+        handle = DBOS.start_workflow(agent_workflow, task.model_dump(mode="json"))
+
+    def result() -> AgentResult:
+        try:
+            return AgentResult.model_validate(handle.get_result(polling_interval_sec=0.1))
+        finally:
+            clear_backend(job_id)
+
+    return job_id, result
+
+
+def _pending(job_id: str, timeout_s: float = 30) -> Approval:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        rows = approvals_db.pending(job_id)
+        if rows:
+            return rows[0]
+        time.sleep(0.1)
+    raise AssertionError("no approval opened")
+
+
+def test_ask_waits_and_a_rejection_reaches_the_agent_without_executing(
     use_script: Callable[[Script], FakeLLM],
 ) -> None:
-    fake = use_script(
-        [
-            tool_reply("git_push", "c1", branch="warden/x"),
-            tool_reply("open_pr", "c2", branch="warden/x", title="Upgrade", body="major"),
-            tool_reply("finish", "c3", status="succeeded", summary="never reached"),
-        ]
-    )
+    fake = use_script(ASK_SCRIPT)
     repo = _repo()
-    job_id, result = _start(_task(bump="major"), repo)
+    job_id, collect = _start_waiting(_task(bump="major"), repo)
 
-    assert result.status == "blocked"
-    assert result.reason == (
-        "approval required by rule 'approve-major-pr': "
-        "Major upgrades need a human look before the PR opens."
+    pending = _pending(job_id)
+    assert (pending.tool, pending.rule_id, pending.call_key) == (
+        "open_pr",
+        "approve-major-pr",
+        f"{job_id}:2:0",
     )
-    assert repo.prs == {} and len(fake.requests) == 2
-    assert [(r.action, r.decision) for r in list_audit(job_id)] == [
-        ("git_push", "allow"),
-        ("open_pr", "ask"),
-    ]
+    assert json.loads(pending.request) == {
+        "branch": "warden/x",
+        "title": "Upgrade",
+        "body": "major",
+    }
     job = get_job(job_id)
-    assert job is not None and job.status == "blocked"
+    assert job is not None and job.status == "waiting_approval"
+    assert len(fake.requests) == 2  # waiting costs no LLM calls
+
+    decided = main.reject(job_id, main.DecisionRequest(by="dev", note="not this week"))
+    assert decided.status == "rejected"
+    result = collect()
+
+    assert result.status == "failed" and repo.prs == {}
+    tool_result = fake.requests[2].messages[-1].content
+    assert tool_result == "error: open_pr was rejected by dev: not this week. It was not executed."
+    assert [(r.action, r.actor, r.decision) for r in list_audit(job_id)] == [
+        ("git_push", "agent", "allow"),
+        ("open_pr", "agent", "ask"),
+        ("approval", "human", "deny"),
+        ("finish", "agent", "allow"),
+    ]
+    with pytest.raises(HTTPException) as e:  # nothing left to decide
+        main.approve(job_id)
+    assert e.value.status_code == 404
+
+
+def test_approval_runs_the_call_once_with_its_original_key(
+    use_script: Callable[[Script], FakeLLM],
+) -> None:
+    use_script(ASK_SCRIPT)
+    repo = _repo()
+    job_id, collect = _start_waiting(_task(bump="major"), repo)
+    _pending(job_id)
+    main.approve(job_id)
+    collect()
+
+    assert list(repo.prs) == [1]
+    assert [c.key for c in repo.effects if c.tool == "open_pr"] == [f"{job_id}:2:0"]
+    rows = [(r.action, r.decision, r.rule_id) for r in list_audit(job_id)]
+    assert ("approval", "allow", "approve-major-pr") in rows
+    assert ("open_pr", "allow", "approved:approve-major-pr") in rows
+    job = get_job(job_id)
+    assert job is not None and job.status == "failed"  # the script's finish; not left waiting
+
+
+def test_unanswered_approval_expires_into_a_tool_result(
+    use_script: Callable[[Script], FakeLLM], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("APPROVAL_TIMEOUT_S", "1")
+    get_settings.cache_clear()
+    try:
+        fake = use_script(ASK_SCRIPT)
+        repo = _repo()
+        job_id, collect = _start_waiting(_task(bump="major"), repo)
+        collect()
+    finally:
+        get_settings.cache_clear()
+    assert repo.prs == {}
+    assert approvals_db.for_job(job_id)[0].status == "expired"
+    assert "expired by nobody (the approval timed out)" in str(
+        fake.requests[2].messages[-1].content
+    )
+    decision = next(r for r in list_audit(job_id) if r.action == "approval")
+    assert (decision.actor, decision.result) == ("system", "expired by timeout")
+
+
+def test_a_decision_whose_wake_up_was_lost_still_counts(
+    use_script: Callable[[Script], FakeLLM], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The row is the truth: approve it without sending the message (as if the API crashed right
+    # after the update); when the wait ends the job reads the approval and opens the PR.
+    monkeypatch.setenv("APPROVAL_TIMEOUT_S", "2")
+    get_settings.cache_clear()
+    try:
+        use_script(ASK_SCRIPT)
+        repo = _repo()
+        job_id, collect = _start_waiting(_task(bump="major"), repo)
+        _pending(job_id)
+        assert approvals_db.decide(job_id, "approved", by="dev", note=None) is not None
+        collect()
+    finally:
+        get_settings.cache_clear()
+    assert list(repo.prs) == [1]
 
 
 def test_same_pr_on_a_minor_bump_is_allowed(use_script: Callable[[Script], FakeLLM]) -> None:

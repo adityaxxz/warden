@@ -18,12 +18,23 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from warden.config import get_settings
 from warden.db import sandbox as workspace_db
 from warden.db import upgrade as upgrade_db
+from warden.db.sandbox import sandbox_usage
 from warden.integrations.github_app import GitHubError, RepoClient
-from warden.tools.base import ToolError, ToolResult
+from warden.observability.audit import list_audit
+from warden.tools.base import ToolError, ToolResult, job_stats
 from warden.tools.sandbox import SandboxBackend
-from warden.tools.specs import GitPushArgs, OpenPrArgs, PostCommentArgs, WaitForCiArgs
+from warden.tools.specs import (
+    GitPushArgs,
+    OpenPrArgs,
+    PostCommentArgs,
+    ReadReleaseNotesArgs,
+    WaitForCiArgs,
+)
+from warden.upgrade.notes import render_page
+from warden.upgrade.pr_body import PrFacts, render_pr_body
 from warden.upgrade.trigger import CI_APP, as_dict
 
 log = logging.getLogger(__name__)
@@ -76,6 +87,8 @@ class UpgradeBackend:
                 )
             if name == "wait_for_ci":
                 return self._wait_for_ci(WaitForCiArgs.model_validate(raw))
+            if name == "read_release_notes":
+                return self._release_notes(ReadReleaseNotesArgs.model_validate(raw))
         except ToolError as e:
             return ToolResult(ok=False, output=str(e))
         except GitHubError as e:
@@ -160,7 +173,7 @@ class UpgradeBackend:
                 replayed=True,
             )
         pr = self.github.create_pull(
-            head=branch, base=self.target.base_branch, title=a.title, body=a.body
+            head=branch, base=self.target.base_branch, title=a.title, body=self._pr_body(a.body)
         )
         return ToolResult(ok=True, output=f"opened PR #{pr['number']}: {pr['html_url']}")
 
@@ -173,6 +186,31 @@ class UpgradeBackend:
                 )
         c = self.github.create_issue_comment(a.pr_number, f"{a.body}\n\n{marker}")
         return ToolResult(ok=True, output=f"commented on PR #{a.pr_number}: {c['html_url']}")
+
+    def _pr_body(self, agent_summary: str) -> str:
+        row = upgrade_db.get_upgrade_job(self.job_id)
+        audit = list_audit(self.job_id)
+        tests = next((r.result for r in reversed(audit) if r.action == "run_tests"), None)
+        ci = next((r.result for r in reversed(audit) if r.action == "ci_result"), None)
+        usage = sandbox_usage(get_settings(), self.job_id)
+        facts = PrFacts(
+            repo=self.github.full_name,
+            renovate_pr=self.target.pr_number,
+            packages=row.packages if row else "",
+            job_id=self.job_id,
+            files=list(workspace_db.workspace_files(self.job_id)),
+            tests=tests,
+            ci=ci,
+            stats=job_stats.get(),
+            sandbox_seconds=usage.seconds,
+            sandbox_usd=usage.cost_usd,
+        )
+        return render_pr_body(agent_summary, facts)
+
+    def _release_notes(self, a: ReadReleaseNotesArgs) -> ToolResult:
+        row = upgrade_db.get_upgrade_job(self.job_id)
+        notes = row.release_notes if row else ""
+        return ToolResult(ok=True, output=render_page(notes, a.page, self.target.pr_number))
 
     def _wait_for_ci(self, a: WaitForCiArgs) -> ToolResult:
         branch = _branch(a.branch)
