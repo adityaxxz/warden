@@ -16,6 +16,7 @@ from warden.agent import loop as _agent_loop  # noqa: F401  # pyright: ignore[re
 from warden.api_auth import REQUIRE_KEY, api_docs_config, check_api_key_config
 from warden.config import get_settings
 from warden.db.jobs import get_job
+from warden.db.sandbox import sandbox_usage
 from warden.llm import queue as llm_queue  # registers LLM workflows and queues
 from warden.llm.runtime import get_router
 from warden.observability.logging import bind_job_id, configure_logging
@@ -92,8 +93,18 @@ def health() -> dict[str, str]:
 
 @app.get("/budget", dependencies=REQUIRE_KEY)
 def budget() -> dict[str, Any]:
-    """Today's free-tier usage and remaining budget per provider and reservation pool."""
-    return {"providers": get_router().ledger.report()}
+    """Today's free-tier usage per LLM provider and pool, plus all-time sandbox credit (D-07)."""
+    settings = get_settings()
+    usage = sandbox_usage(settings)
+    return {
+        "providers": get_router().ledger.report(),
+        "sandbox": {
+            "sessions": usage.sessions,
+            "seconds": usage.seconds,
+            "cost_usd": usage.cost_usd,
+            "credit_remaining_usd": round(settings.e2b_credit_usd - usage.cost_usd, 4),
+        },
+    }
 
 
 @app.post("/jobs", status_code=202, dependencies=REQUIRE_KEY)

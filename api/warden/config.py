@@ -90,6 +90,26 @@ class Settings(BaseSettings):
     # Gemini has no local tokenizer: estimates are padded by this fraction.
     gemini_estimate_margin: float = 0.15
 
+    # --- Sandbox (D-07, Checkpoint 3.2) -------------------------------------------------------
+    e2b_api_key: str | None = None
+    sandbox_template: str = "base"
+    # The base template's size; used only to price usage (E2B bills provisioned CPU and RAM).
+    sandbox_vcpu: int = 2
+    sandbox_ram_mib: int = 512
+    # Every tool call pushes the sandbox's expiry this far out; an idle sandbox dies on its own.
+    sandbox_idle_timeout_s: int = 900
+    # E2B Hobby caps a session at one hour; past that the sandbox is recreated from durable state.
+    sandbox_max_session_s: int = 3_600
+    sandbox_clone_timeout_s: int = 180
+    # Node major installed when the repo's package.json has no engines.node (base image has 20).
+    sandbox_node_major: int = 22
+    sandbox_install_timeout_s: int = 600
+    sandbox_test_timeout_s: int = 300
+    # E2B list prices (pricing page, 2026-12-03) and the one-time Hobby credit.
+    e2b_usd_per_vcpu_second: float = 0.000014
+    e2b_usd_per_gib_second: float = 0.0000045
+    e2b_credit_usd: float = 100.0
+
     # Cassettes: "record" saves every real response; "replay" serves only recorded ones.
     llm_cassette_mode: Literal["off", "record", "replay"] = "record"
     cassette_dir: str = "../evals/cassettes"

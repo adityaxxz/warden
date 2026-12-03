@@ -202,7 +202,14 @@ def run_tool_step(
 @DBOS.step()
 def finish_job_step(result: dict[str, Any]) -> None:
     r = AgentResult.model_validate(result)
-    record_job_finished(DBOS.workflow_id or "", r.status, r.reason)
+    job_id = DBOS.workflow_id or ""
+    record_job_finished(job_id, r.status, r.reason)
+    # Release the job's sandbox (D-07). Inside this existing step, so the workflow's step list is
+    # unchanged (no WORKFLOW_VERSION bump). A failure here must not undo the recorded result.
+    try:
+        get_backend(job_id).close()
+    except Exception:
+        log.exception("could not release tool backend", extra={"job_id": job_id})
 
 
 @DBOS.workflow()

@@ -1,0 +1,333 @@
+"""Workspace tools backed by an E2B sandbox (D-07): read_file, write_file, search_code, run_tests.
+
+One sandbox per job holds a clone of the repo at the job's ref. Its ID lives in
+`sandbox_sessions`, so a process that recovers the job reconnects to it. When the sandbox is gone
+(idle timeout, the one-hour Hobby cap, a crash), the next call creates a new one: clone the same
+ref again, then replay every file the agent wrote from `workspace_files`. Nothing is lost, and
+nothing needs to be pushed to survive.
+
+Side-effecting tools (git_push, open_pr, post_comment) are not run here: Warden performs them
+through the GitHub API with the app token (Checkpoint 3.3), so no credential enters the sandbox.
+The policy file is read from GitHub, never from the sandbox, because the sandbox runs the repo's
+own npm scripts and so cannot be trusted to report its default branch honestly.
+"""
+
+import contextlib
+import logging
+import re
+import shlex
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TypeVar
+
+import httpx
+from pydantic import BaseModel
+
+from warden.config import Settings, get_settings
+from warden.db import sandbox as db
+from warden.integrations.e2b_sandbox import (
+    CommandTimeout,
+    SandboxGone,
+    SandboxHandle,
+    SandboxProvider,
+)
+from warden.tools.base import ToolError, ToolResult
+from warden.tools.specs import ReadFileArgs, SearchCodeArgs, WriteFileArgs
+
+log = logging.getLogger(__name__)
+T = TypeVar("T")
+
+REPO_DIR = "/home/user/repo"
+MAX_SEARCH_MATCHES = 20
+# Test output is cut from the front: the summary and failures are at the end.
+TEST_OUTPUT_TAIL_CHARS = 3_500
+_GITHUB_URL = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?$")
+_REF = re.compile(r"^[\w./-]{1,255}$")
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# The base image ships an older Node. Use the major version from the repo's `engines.node` (first
+# number only, so nothing from the repo reaches the shell but digits), else DEFAULT_MAJOR, and
+# install it with `n` (about 4 s) only when the image's Node is older.
+NODE_SETUP = r"""js='const e=(require("./package.json").engines||{}).node||"";'
+js="$js"'const m=String(e).match(/(\d+)/); console.log(m ? m[1] : "")'
+req=$(node -e "$js" 2>/dev/null)
+req=${req:-DEFAULT_MAJOR}
+cur=$(node -p 'process.versions.node.split(".")[0]')
+if [ "$cur" -lt "$req" ]; then
+  sudo -n npx -y n "$req" >/tmp/warden-node.log 2>&1 \
+    || { tail -5 /tmp/warden-node.log >&2; exit 1; }
+fi
+node -v"""
+
+
+@dataclass(frozen=True)
+class RepoSpec:
+    """What to clone. Public GitHub repos only; validated so nothing odd reaches a shell."""
+
+    clone_url: str
+    ref: str
+    default_branch: str
+
+    def __post_init__(self) -> None:
+        if not _GITHUB_URL.match(self.clone_url):
+            raise ValueError(f"not a GitHub repo URL: {self.clone_url}")
+        for name in ("ref", "default_branch"):
+            value = getattr(self, name)
+            if not _REF.match(value) or ".." in value or value.startswith(("-", "/")):
+                raise ValueError(f"invalid {name}: {value!r}")
+
+    @property
+    def owner_repo(self) -> tuple[str, str]:
+        m = _GITHUB_URL.match(self.clone_url)
+        if m is None:  # unreachable: validated in __post_init__
+            raise ValueError(self.clone_url)
+        return m.group(1), m.group(2)
+
+
+def safe_path(path: str) -> str:
+    """Repo-relative path, or ToolError. No absolute paths, no `..`, no escaping the repo."""
+    p = path.strip().replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    parts = p.split("/")
+    if not p or p.startswith("/") or any(part in ("", "..") for part in parts) or ":" in parts[0]:
+        raise ToolError(f"invalid path {path!r}: use a path relative to the repo root")
+    return p
+
+
+class SandboxBackend:
+    def __init__(
+        self,
+        job_id: str,
+        repo: RepoSpec,
+        provider: SandboxProvider,
+        *,
+        settings: Settings | None = None,
+        http: httpx.Client | None = None,
+    ) -> None:
+        self.job_id = job_id
+        self.repo = repo
+        self._provider = provider
+        self._settings = settings or get_settings()
+        self._http = http
+        self._handle: SandboxHandle | None = None
+        self._session_id: int | None = None
+
+    # --- ToolBackend ------------------------------------------------------------------------
+
+    def execute(self, name: str, args: BaseModel, idempotency_key: str | None) -> ToolResult:
+        handlers: dict[str, Callable[[], str]] = {
+            "read_file": lambda: self._read_file(ReadFileArgs.model_validate(args.model_dump())),
+            "write_file": lambda: self._write_file(WriteFileArgs.model_validate(args.model_dump())),
+            "search_code": lambda: self._search_code(
+                SearchCodeArgs.model_validate(args.model_dump())
+            ),
+            "run_tests": self._run_tests,
+        }
+        handler = handlers.get(name)
+        if handler is None:
+            return ToolResult(
+                ok=False, output=f"{name} is not available in the sandbox (handled by Warden)"
+            )
+        try:
+            return ToolResult(ok=True, output=handler())
+        except ToolError as e:
+            return ToolResult(ok=False, output=str(e))
+
+    def policy_text(self) -> str | None:
+        """`.warden/policy.yaml` on the default branch, fetched from GitHub (public repos)."""
+        owner, name = self.repo.owner_repo
+        url = (
+            f"https://raw.githubusercontent.com/{owner}/{name}/"
+            f"{self.repo.default_branch}/.warden/policy.yaml"
+        )
+        client = self._http or httpx.Client(timeout=15)
+        try:
+            r = client.get(url)
+        finally:
+            if self._http is None:
+                client.close()
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return r.text
+
+    def changed_files(self) -> list[str]:
+        return sorted(db.workspace_files(self.job_id))
+
+    def close(self) -> None:
+        """Kill the sandbox and close its session (job finished). Safe to call twice."""
+        session = db.active_session(self.job_id)
+        if session is None:
+            return
+        handle = self._handle
+        if handle is None:
+            try:
+                handle = self._provider.connect(session.sandbox_id, timeout_s=60)
+            except SandboxGone:
+                handle = None
+        if handle is not None:
+            handle.kill()
+        db.end_session(session.id, "finished", self._settings)
+        self._handle, self._session_id = None, None
+        log.info("sandbox closed", extra={"sandbox_id": session.sandbox_id})
+
+    # --- sandbox lifecycle ------------------------------------------------------------------
+
+    def _sandbox(self) -> SandboxHandle:
+        if self._handle is not None:
+            return self._handle
+        session = db.active_session(self.job_id)
+        if session is not None:
+            try:
+                self._handle = self._provider.connect(
+                    session.sandbox_id, timeout_s=self._settings.sandbox_idle_timeout_s
+                )
+                self._session_id = session.id
+                return self._handle
+            except SandboxGone:
+                db.end_session(session.id, "expired", self._settings)
+                log.info("sandbox expired", extra={"sandbox_id": session.sandbox_id})
+        return self._create()
+
+    def _create(self) -> SandboxHandle:
+        s = self._settings
+        handle = self._provider.create(
+            timeout_s=s.sandbox_idle_timeout_s, metadata={"job_id": self.job_id}
+        )
+        self._session_id = db.start_session(
+            job_id=self.job_id,
+            sandbox_id=handle.sandbox_id,
+            repo_url=self.repo.clone_url,
+            ref=self.repo.ref,
+            default_branch=self.repo.default_branch,
+            vcpu=s.sandbox_vcpu,
+            ram_mib=s.sandbox_ram_mib,
+        )
+        url, ref = shlex.quote(self.repo.clone_url), shlex.quote(self.repo.ref)
+        out = handle.run(
+            f"git clone --quiet --filter=blob:none --no-checkout {url} {REPO_DIR}"
+            f" && git -C {REPO_DIR} checkout --quiet {ref}",
+            timeout_s=s.sandbox_clone_timeout_s,
+        )
+        if out.exit_code != 0:
+            self._abandon(handle)
+            raise ToolError(f"could not clone {self.repo.clone_url}@{self.repo.ref}: {out.stderr}")
+        node = handle.run(
+            NODE_SETUP.replace("DEFAULT_MAJOR", str(s.sandbox_node_major)),
+            cwd=REPO_DIR,
+            timeout_s=s.sandbox_clone_timeout_s,
+        )
+        if node.exit_code != 0:
+            self._abandon(handle)
+            raise ToolError(f"could not set up Node.js: {node.stderr or node.stdout}")
+        replayed = db.workspace_files(self.job_id)
+        for path, content in replayed.items():
+            handle.write(f"{REPO_DIR}/{path}", content)
+        self._handle = handle
+        log.info(
+            "sandbox created",
+            extra={"sandbox_id": handle.sandbox_id, "replayed_files": len(replayed)},
+        )
+        return handle
+
+    def _abandon(self, handle: SandboxHandle) -> None:
+        handle.kill()
+        if self._session_id is not None:
+            db.end_session(self._session_id, "failed", self._settings)
+        self._handle, self._session_id = None, None
+
+    def _call(self, fn: Callable[[SandboxHandle], T]) -> T:
+        """Run against the sandbox; if it turns out to be gone, recreate it once and retry."""
+        for attempt in (1, 2):
+            handle = self._sandbox()
+            try:
+                result = fn(handle)
+            except SandboxGone:
+                if self._session_id is not None:
+                    db.end_session(self._session_id, "expired", self._settings)
+                self._handle, self._session_id = None, None
+                if attempt == 2:
+                    raise
+                continue
+            self._after_call(handle)
+            return result
+        raise AssertionError("unreachable")
+
+    def _after_call(self, handle: SandboxHandle) -> None:
+        if self._session_id is not None:
+            db.touch_session(self._session_id)
+        with contextlib.suppress(SandboxGone):  # noticed and handled on the next call
+            handle.keep_alive(self._settings.sandbox_idle_timeout_s)
+
+    # --- tools ------------------------------------------------------------------------------
+
+    def _read_file(self, a: ReadFileArgs) -> str:
+        path = safe_path(a.path)
+
+        def read(h: SandboxHandle) -> str:
+            try:
+                return h.read(f"{REPO_DIR}/{path}")
+            except FileNotFoundError:
+                raise ToolError(f"no such file: {path}") from None
+
+        return self._call(read)
+
+    def _write_file(self, a: WriteFileArgs) -> str:
+        path = safe_path(a.path)
+        self._call(lambda h: h.write(f"{REPO_DIR}/{path}", a.content))
+        db.save_workspace_file(self.job_id, path, a.content)
+        return f"wrote {len(a.content)} characters to {path}"
+
+    def _search_code(self, a: SearchCodeArgs) -> str:
+        if not a.query.strip():
+            raise ToolError("query must not be empty")
+        # Tracked files only (so node_modules is skipped); fixed string, not a regex.
+        cmd = f"git grep -n -I -F -e {shlex.quote(a.query)} -- . | head -n 200"
+        out = self._call(lambda h: h.run(cmd, cwd=REPO_DIR, timeout_s=30))
+        hits = [line for line in out.stdout.splitlines() if line.strip()]
+        if not hits:
+            return "no matches"
+        shown = hits[:MAX_SEARCH_MATCHES]
+        more = "\n... more matches" if len(hits) > MAX_SEARCH_MATCHES else ""
+        return "\n".join(shown) + more
+
+    def _run_tests(self) -> str:
+        s = self._settings
+        # Install once per lockfile version: the marker holds the lockfile's hash.
+        install = (
+            "h=$(sha1sum package-lock.json | cut -c1-40); "
+            '[ "$(cat node_modules/.warden-lock 2>/dev/null)" = "$h" ] || '
+            '{ npm ci --no-audit --no-fund && echo "$h" > node_modules/.warden-lock; }'
+        )
+
+        def run(h: SandboxHandle) -> str:
+            try:
+                dep = h.run(install, cwd=REPO_DIR, timeout_s=s.sandbox_install_timeout_s)
+                if dep.exit_code != 0:
+                    return "FAILED: npm ci failed\n" + output_tail(dep.stdout + "\n" + dep.stderr)
+                test = h.run("npm test", cwd=REPO_DIR, timeout_s=s.sandbox_test_timeout_s)
+            except CommandTimeout as e:
+                return f"FAILED: {e}"
+            status = "PASSED" if test.exit_code == 0 else f"FAILED (exit code {test.exit_code})"
+            return status + "\n" + output_tail(test.stdout + "\n" + test.stderr)
+
+        return self._call(run)
+
+
+def output_tail(text: str) -> str:
+    text = _ANSI.sub("", text).strip()
+    if len(text) <= TEST_OUTPUT_TAIL_CHARS:
+        return text
+    return (
+        f"[... {len(text) - TEST_OUTPUT_TAIL_CHARS} earlier characters cut]\n"
+        + text[-TEST_OUTPUT_TAIL_CHARS:]
+    )
+
+
+def backend_from_last_session(job_id: str, provider: SandboxProvider) -> SandboxBackend | None:
+    """Rebuild a job's backend in a process that did not create it (recovery after a restart)."""
+    session = db.latest_session(job_id)
+    if session is None:
+        return None
+    repo = RepoSpec(session.repo_url, session.ref, session.default_branch)
+    return SandboxBackend(job_id, repo, provider)

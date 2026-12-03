@@ -130,6 +130,9 @@ class FakeRepo:
             p for p in base.keys() | self.files.keys() if base.get(p) != self.files.get(p)
         )
 
+    def close(self) -> None:
+        pass  # nothing to release
+
     @staticmethod
     def _run(handler: Callable[[Any], str], args: BaseModel) -> ToolResult:
         try:

@@ -102,3 +102,42 @@ class LLMProviderState(Base):
     blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_rate_limits: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SandboxSession(Base):
+    """One E2B sandbox lifetime for a job (D-07). A job can have several: a sandbox that expires
+    (idle timeout or the one-hour Hobby cap) is replaced by a new one. Rows also price usage,
+    because the E2B credit is one-time."""
+
+    __tablename__ = "sandbox_sessions"
+    __table_args__ = (Index("ix_sandbox_sessions_job_id", "job_id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    job_id: Mapped[str] = mapped_column(String(64))
+    sandbox_id: Mapped[str] = mapped_column(String(128))
+    repo_url: Mapped[str] = mapped_column(String(512))
+    ref: Mapped[str] = mapped_column(String(255))
+    default_branch: Mapped[str] = mapped_column(String(255))
+    vcpu: Mapped[int] = mapped_column(Integer)
+    ram_mib: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Null while the sandbox may still be running.
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # finished | expired | failed
+    end_reason: Mapped[str | None] = mapped_column(String(32))
+
+
+class WorkspaceFile(Base):
+    """Latest content of every file the agent wrote in a job. The durable source for replaying
+    edits into a recreated sandbox, and Warden's own record of which files changed (trusted,
+    unlike `git diff` inside a sandbox that has run the repo's npm scripts)."""
+
+    __tablename__ = "workspace_files"
+
+    job_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    path: Mapped[str] = mapped_column(String(1024), primary_key=True)
+    content: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

@@ -32,6 +32,10 @@ class ToolBackend(Protocol):
         """Working-tree paths that differ from the default branch (added, edited, removed)."""
         ...
 
+    def close(self) -> None:
+        """Release resources when the job finishes (kill the sandbox). Safe to call twice."""
+        ...
+
 
 # Backend per job: registered explicitly (tests), or built on demand by a factory. A factory is
 # what a process recovering someone else's jobs needs (chaos worker now, real backends in Phase 3).

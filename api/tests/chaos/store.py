@@ -130,3 +130,6 @@ class DurableRepo:
 
     def changed_files(self) -> list[str]:
         return self.store.load(self.job_id).changed_files()
+
+    def close(self) -> None:
+        pass  # state lives in the SQLite store; nothing to release

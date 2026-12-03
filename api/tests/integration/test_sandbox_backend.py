@@ -1,0 +1,254 @@
+"""Sandbox-backed workspace tools (D-07) against an in-memory E2B fake and local Postgres.
+
+The real E2B path is covered by tests/live/test_e2b_live.py (opt-in, spends credit).
+"""
+
+import time
+from collections.abc import Callable, Iterator
+from datetime import timedelta
+
+import httpx
+import pytest
+from dbos import DBOS, SetWorkflowID
+
+from tests.fake_sandbox import FakeProvider
+from warden.agent.loop import AgentResult, AgentTask, agent_workflow
+from warden.config import get_settings
+from warden.db import sandbox as db
+from warden.llm.budget import ProviderLimits, QuotaCalendar
+from warden.llm.fake import FakeLLM, tool_reply
+from warden.llm.ledger import InMemoryLedger
+from warden.llm.router import LLMRouter
+from warden.llm.runtime import set_router
+from warden.llm.types import LLMResponse
+from warden.observability.audit import list_audit
+from warden.tools.base import ToolResult, clear_backend, set_backend
+from warden.tools.sandbox import REPO_DIR, RepoSpec, SandboxBackend, backend_from_last_session
+from warden.tools.specs import parse_args
+
+pytestmark = pytest.mark.integration
+
+Make = Callable[..., tuple[SandboxBackend, FakeProvider]]
+REPO = RepoSpec("https://github.com/adityaxxz/warden-demo-zod.git", "renovate/zod-4.x", "main")
+FILES = {
+    "package.json": '{"name": "demo"}',
+    "package-lock.json": '{"lockfileVersion": 3}',
+    "src/errors.ts": "for (const issue of err.errors) {}\n",
+    "src/import.ts": "summary.problems += result.error.errors.length;\n",
+}
+EXPECT = {"src/errors.ts": "err.issues", "src/import.ts": "error.issues"}
+
+
+def _no_policy() -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(404)))
+
+
+@pytest.fixture
+def make() -> Iterator[Make]:
+    def build(**provider_kwargs: object) -> tuple[SandboxBackend, FakeProvider]:
+        provider = FakeProvider(dict(FILES), dict(EXPECT), **provider_kwargs)  # type: ignore[arg-type]
+        job_id = f"sbx-test-{time.time_ns()}"
+        return SandboxBackend(job_id, REPO, provider, http=_no_policy()), provider
+
+    yield build
+
+
+def call(backend: SandboxBackend, tool: str, **args: object) -> ToolResult:
+    return backend.execute(tool, parse_args(tool, args), None)
+
+
+def test_tools_share_one_sandbox_and_install_once(make: Make) -> None:
+    backend, provider = make()
+    assert call(backend, "read_file", path="src/errors.ts").output == FILES["src/errors.ts"]
+    first = call(backend, "run_tests")
+    assert first.ok and first.output.startswith("FAILED (exit code 1)")
+    assert first.output.rstrip().endswith("FAIL src/errors.ts, src/import.ts")  # tail kept
+    assert "earlier characters cut" in first.output
+
+    call(backend, "write_file", path="src/errors.ts", content="for (const i of err.issues) {}\n")
+    call(backend, "write_file", path="./src/import.ts", content="p += r.error.issues.length;\n")
+    hits = call(backend, "search_code", query="issues").output
+    assert hits.splitlines() == [
+        "src/errors.ts:1:for (const i of err.issues) {}",
+        "src/import.ts:1:p += r.error.issues.length;",
+    ]
+    assert call(backend, "search_code", query="no-such-text").output == "no matches"
+    assert call(backend, "run_tests").output.startswith("PASSED")
+
+    assert provider.created == 1 and provider.installs == 1
+    assert provider.create_metadata == [{"job_id": backend.job_id}]
+    assert backend.changed_files() == ["src/errors.ts", "src/import.ts"]
+    assert set(provider.only().keep_alive_calls) == {get_settings().sandbox_idle_timeout_s}
+    session = db.active_session(backend.job_id)
+    assert session is not None and session.ref == REPO.ref and session.vcpu == 2
+
+
+@pytest.mark.parametrize("path", ["../etc/passwd", "/etc/passwd", "src/../../x", "C:/x", ""])
+def test_paths_outside_the_repo_are_rejected_before_any_sandbox(make: Make, path: str) -> None:
+    backend, provider = make()
+    r = call(backend, "read_file", path=path)
+    assert not r.ok and "invalid path" in r.output
+    assert not call(backend, "write_file", path=path, content="x").ok
+    assert provider.created == 0
+
+
+def test_missing_file_is_a_tool_error(make: Make) -> None:
+    backend, _ = make()
+    r = call(backend, "read_file", path="src/nope.ts")
+    assert not r.ok and r.output == "no such file: src/nope.ts"
+
+
+def test_expired_sandbox_is_recreated_with_edits_replayed(make: Make) -> None:
+    backend, provider = make()
+    edited = "for (const i of err.issues) {}\n"
+    call(backend, "write_file", path="src/errors.ts", content=edited)
+    first = provider.only()
+    first.kill()  # idle timeout, the one-hour cap, or E2B losing it: all look like this
+
+    assert call(backend, "read_file", path="src/errors.ts").output == edited
+    assert provider.created == 2 and provider.node_setups == 2  # Node set up per sandbox
+    second = provider.only()
+    assert second.files[f"{REPO_DIR}/src/errors.ts"] == edited  # replayed from workspace_files
+    assert any("git clone" in c for c in second.commands)
+
+    usage = db.sandbox_usage(get_settings(), backend.job_id)
+    assert usage.sessions == 2
+    old = db.latest_session(backend.job_id)
+    assert old is not None and old.sandbox_id == second.sandbox_id
+
+
+def test_expired_session_is_billed_until_its_idle_timeout(make: Make) -> None:
+    backend, provider = make()
+    call(backend, "read_file", path="package.json")
+    session = db.active_session(backend.job_id)
+    assert session is not None
+    provider.only().kill()
+    call(backend, "read_file", path="package.json")
+    s = get_settings()
+    with db.new_session() as dbs:
+        ended = dbs.get(db.SandboxSession, session.id)
+    assert ended is not None and ended.end_reason == "expired" and ended.ended_at is not None
+    assert ended.ended_at <= ended.last_used_at + timedelta(seconds=s.sandbox_idle_timeout_s)
+
+
+def test_a_new_process_reconnects_instead_of_creating(make: Make) -> None:
+    backend, provider = make()
+    call(backend, "write_file", path="src/errors.ts", content="x = err.issues\n")
+    recovered = backend_from_last_session(backend.job_id, provider)
+    assert recovered is not None and recovered.repo == REPO
+    assert call(recovered, "read_file", path="src/errors.ts").output == "x = err.issues\n"
+    assert provider.created == 1
+
+
+def test_close_kills_the_sandbox_and_prices_the_session(make: Make) -> None:
+    backend, provider = make()
+    call(backend, "read_file", path="package.json")
+    sandbox = provider.only()
+    backend.close()
+    backend.close()  # idempotent
+    assert not sandbox.alive
+    assert db.active_session(backend.job_id) is None
+    last = db.latest_session(backend.job_id)
+    assert last is not None and last.end_reason == "finished"
+    usage = db.sandbox_usage(get_settings(), backend.job_id)
+    assert usage.sessions == 1 and usage.cost_usd >= 0
+
+
+def test_clone_failure_is_reported_and_the_session_closed(make: Make) -> None:
+    backend, provider = make(clone_fails=True)
+    r = call(backend, "read_file", path="package.json")
+    assert not r.ok and "could not clone" in r.output
+    last = db.latest_session(backend.job_id)
+    assert last is not None and last.end_reason == "failed"
+    assert not any(s.alive for s in provider.sandboxes.values())
+
+
+def test_node_setup_failure_is_reported_and_the_session_closed(make: Make) -> None:
+    backend, provider = make(node_fails=True)
+    r = call(backend, "run_tests")
+    assert not r.ok and "could not set up Node.js" in r.output
+    assert provider.node_setups == 1
+    last = db.latest_session(backend.job_id)
+    assert last is not None and last.end_reason == "failed"
+
+
+def test_side_effecting_tools_never_run_in_the_sandbox(make: Make) -> None:
+    backend, provider = make()
+    r = call(backend, "git_push", branch="warden/zod-4")
+    assert not r.ok and "not available in the sandbox" in r.output
+    assert provider.created == 0
+
+
+def test_policy_comes_from_github_not_the_sandbox() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, text="deny: []\n")
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = FakeProvider(dict(FILES))
+    backend = SandboxBackend("sbx-policy", REPO, provider, http=http)
+    assert backend.policy_text() == "deny: []\n"
+    assert seen == [
+        "https://raw.githubusercontent.com/adityaxxz/warden-demo-zod/main/.warden/policy.yaml"
+    ]
+    assert provider.created == 0
+    no_policy = SandboxBackend("sbx-policy", REPO, provider, http=_no_policy())
+    assert no_policy.policy_text() is None
+
+
+# --- through the agent loop ------------------------------------------------------------------
+
+
+@pytest.fixture
+def scripted(dbos_runtime: None) -> Iterator[Callable[[list[LLMResponse]], None]]:
+    def install(script: list[LLMResponse]) -> None:
+        limits = {
+            "fake": ProviderLimits(
+                provider="fake",
+                rpm=1000,
+                rpd=1000,
+                pool_daily_requests={"demo": 1000, "eval_dev": 1000},
+            )
+        }
+        fake = FakeLLM(script, name="fake")
+        set_router(LLMRouter({"fake": fake}, InMemoryLedger(limits, QuotaCalendar())))
+
+    yield install
+    set_router(None)
+
+
+def test_agent_job_fixes_code_in_the_sandbox_and_releases_it(
+    scripted: Callable[[list[LLMResponse]], None],
+) -> None:
+    scripted(
+        [
+            tool_reply("read_file", "c1", path="src/errors.ts"),
+            tool_reply("write_file", "c2", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("write_file", "c3", path="src/import.ts", content="y = error.issues\n"),
+            tool_reply("run_tests", "c4"),
+            tool_reply("finish", "c5", status="succeeded", summary="migrated .errors"),
+        ]
+    )
+    provider = FakeProvider(dict(FILES), dict(EXPECT))
+    job_id = f"sbx-agent-{time.time_ns()}"
+    set_backend(job_id, SandboxBackend(job_id, REPO, provider, http=_no_policy()))
+    task = AgentTask.model_validate(
+        {"goal": "Upgrade zod.", "rules": [], "llm_policy": "pinned_model", "pinned": "fake"}
+    )
+    try:
+        with SetWorkflowID(job_id):
+            handle = DBOS.start_workflow(agent_workflow, task.model_dump(mode="json"))
+        result = AgentResult.model_validate(handle.get_result())
+    finally:
+        clear_backend(job_id)
+
+    assert result.status == "succeeded", result
+    audit = list_audit(job_id)
+    run_tests = next(r for r in audit if r.action == "run_tests")
+    assert run_tests.result is not None and run_tests.result.startswith("ok: PASSED")
+    # finish_job_step released the sandbox
+    assert not any(s.alive for s in provider.sandboxes.values())
+    last = db.latest_session(job_id)
+    assert last is not None and last.end_reason == "finished"

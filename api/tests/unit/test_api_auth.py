@@ -9,6 +9,7 @@ import pytest
 
 from warden.api_auth import InsecureConfig, api_docs_config, check_api_key_config
 from warden.config import Settings, get_settings
+from warden.db.sandbox import SandboxUsage
 from warden.llm.budget import ProviderLimits
 from warden.llm.fake import FakeLLM
 from warden.llm.ledger import InMemoryLedger
@@ -41,6 +42,12 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[Client]:
     get_settings.cache_clear()
     limits = {"gemini": ProviderLimits(provider="gemini", rpm=15, rpd=500)}
     set_router(LLMRouter({"gemini": FakeLLM(name="gemini")}, InMemoryLedger(limits)))
+
+    # /budget also reports sandbox credit from Postgres; this module runs without a database.
+    def no_sandbox_usage(_settings: Settings) -> SandboxUsage:
+        return SandboxUsage(0, 0.0, 0.0)
+
+    monkeypatch.setattr("warden.main.sandbox_usage", no_sandbox_usage)
     yield Client()
     set_router(None)
     get_settings.cache_clear()
@@ -81,6 +88,7 @@ def test_correct_key_is_accepted(client: Client) -> None:
     r = client.get("/budget", headers={"Authorization": f"Bearer {KEY}"})
     assert r.status_code == 200
     assert "gemini" in r.json()["providers"]
+    assert r.json()["sandbox"]["credit_remaining_usd"] == 100.0
 
 
 def test_prod_refuses_to_start_without_a_strong_key() -> None:

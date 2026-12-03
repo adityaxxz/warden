@@ -7,6 +7,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20.1",
     "dbos>=3.7.0",
+    "e2b>=2.67,<3",
     "fastapi>=0.165.0",
     "httpx>=0.29.0",
     "psycopg[binary]>=3.3.9",
@@ -60,4 +61,5 @@ markers = [
     "integration: needs local Postgres",
     "chaos: crash-injection tests",
     "live: spends real LLM quota (opt-in via WARDEN_LIVE_SMOKE=1)",
+    "sandbox_live: spends E2B credit (opt-in via WARDEN_LIVE_E2B=1)",
 ]
