@@ -49,6 +49,12 @@ class PostCommentArgs(_Args):
     body: str
 
 
+class ReplaceInFileArgs(_Args):
+    path: str
+    old_text: str
+    new_text: str
+
+
 class ReadReleaseNotesArgs(_Args):
     page: int = 1
 
@@ -95,17 +101,29 @@ TOOLS: dict[str, ToolDef] = {
             "read_file",
             "Read a file from the repository.",
             ReadFileArgs,
-            _obj(["path"], path=_s("Repository-relative path.")),
+            _obj(["path"], path=_s("Path in the repo.")),
             side_effecting=False,
         ),
         ToolDef(
             "write_file",
-            "Create or overwrite a file in the working tree with the full new content.",
+            "Create or overwrite a file with its full content.",
             WriteFileArgs,
             _obj(
                 ["path", "content"],
-                path=_s("Repository-relative path."),
-                content=_s("Complete new file content."),
+                path=_s("Path in the repo."),
+                content=_s("Full file content."),
+            ),
+            side_effecting=False,
+        ),
+        ToolDef(
+            "replace_in_file",
+            "Replace one unique piece of text in a file. Prefer this for edits.",
+            ReplaceInFileArgs,
+            _obj(
+                ["path", "old_text", "new_text"],
+                path=_s("Path in the repo."),
+                old_text=_s("Exact text; must be unique in the file."),
+                new_text=_s("Replacement text."),
             ),
             side_effecting=False,
         ),
@@ -113,12 +131,12 @@ TOOLS: dict[str, ToolDef] = {
             "search_code",
             "Find lines containing a text query across the repository.",
             SearchCodeArgs,
-            _obj(["query"], query=_s("Plain text to search for (case-sensitive).")),
+            _obj(["query"], query=_s("Exact text (case-sensitive).")),
             side_effecting=False,
         ),
         ToolDef(
             "run_tests",
-            "Run the project's test suite on the working tree and report the result.",
+            "Run the test suite (typecheck plus tests).",
             RunTestsArgs,
             _obj([]),
             side_effecting=False,
@@ -127,18 +145,18 @@ TOOLS: dict[str, ToolDef] = {
             "git_push",
             "Commit the working tree and push it to a branch.",
             GitPushArgs,
-            _obj(["branch"], branch=_s("Branch name to push to.")),
+            _obj(["branch"], branch=_s("Branch to push to.")),
             side_effecting=True,
         ),
         ToolDef(
             "open_pr",
-            "Open a pull request from a pushed branch into the default branch.",
+            "Open a pull request from a pushed branch.",
             OpenPrArgs,
             _obj(
                 ["branch", "title", "body"],
-                branch=_s("Pushed branch to merge from."),
+                branch=_s("Pushed branch."),
                 title=_s("Pull request title."),
-                body=_s("Pull request description."),
+                body=_s("Description."),
             ),
             side_effecting=True,
         ),
@@ -155,26 +173,26 @@ TOOLS: dict[str, ToolDef] = {
         ),
         ToolDef(
             "read_release_notes",
-            "Read the upgraded package's release notes from the Renovate PR, one page at a time.",
+            "Read the upgrade's release notes, one page at a time.",
             ReadReleaseNotesArgs,
             _obj([], page={"type": "integer", "description": "Page number, from 1."}),
             side_effecting=False,
         ),
         ToolDef(
             WAIT_FOR_CI,
-            "Wait for CI on the last commit pushed to a branch and report the result.",
+            "Wait for CI on your last push to a branch.",
             WaitForCiArgs,
-            _obj(["branch"], branch=_s("Branch you pushed with git_push.")),
+            _obj(["branch"], branch=_s("Branch you pushed.")),
             side_effecting=False,
         ),
         ToolDef(
             FINISH,
-            "End the job. Call once the task is done, or when it cannot be done.",
+            "End the job: when done, or when it cannot be done.",
             FinishArgs,
             _obj(
                 ["status", "summary"],
                 status={"type": "string", "enum": ["succeeded", "failed"]},
-                summary=_s("What was done, or why it could not be done."),
+                summary=_s("What was done, or why not."),
             ),
             side_effecting=False,
         ),

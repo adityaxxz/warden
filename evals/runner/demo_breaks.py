@@ -1,6 +1,6 @@
 """Verify a demo repo's planted breaks, and optionally score a codemod against them.
 
-    python evals/runner/demo_breaks.py express-v4-app [--codemod] [--keep]
+    python evals/runner/demo_breaks.py express-v4-app [--codemod] [--reference] [--candidate DIR]... [--keep]
 
 Works on a temporary copy of `demo-repos/<repo>` (the source folder is never touched):
 1. `npm ci`, copy `evals/hidden-tests/<repo>/` in as `hidden-tests/`, run `tsc --noEmit` and the
@@ -8,6 +8,8 @@ Works on a temporary copy of `demo-repos/<repo>` (the source folder is never tou
 2. Bump the packages listed in `breaks.json` (what Renovate's grouped PR does) and rerun: the
    visible run (typecheck + visible tests) and the hidden tests must both fail.
 3. With `--codemod`: run the codemod from `breaks.json`, rerun, and count fixed breaks.
+4. With `--candidate DIR` (repeatable): overlay DIR (for example an agent job's written files,
+   exported with evals/runner/export_job.py) on the bumped repo and score it the same way.
 
 A break counts as fixed only when every test tagged with its ID ([E1], [Z3], ...) passes, visible
 and hidden. No LLM involved, so this costs nothing but npm downloads.
@@ -102,6 +104,12 @@ def main() -> None:
         action="store_true",
         help="overlay hidden-tests/<repo>/reference/ on the bumped repo: must be all green",
     )
+    parser.add_argument(
+        "--candidate",
+        action="append",
+        default=[],
+        help="directory of files to overlay on the bumped repo and score (repeatable)",
+    )
     parser.add_argument("--keep", action="store_true", help="keep the temp checkout")
     args = parser.parse_args()
 
@@ -138,6 +146,11 @@ def main() -> None:
         shutil.copytree(hidden / "reference", work, dirs_exist_ok=True)
         reference = run_phase("reference", work, expected)
         phases.append(reference)
+    for cand in map(Path, args.candidate):
+        shutil.rmtree(work / "src")
+        shutil.copytree(pristine, work / "src")
+        shutil.copytree(cand, work, dirs_exist_ok=True)
+        phases.append(run_phase(cand.name, work, expected))
     shutil.rmtree(pristine, ignore_errors=True)
 
     print(f"\n## {manifest['repo']}: {manifest['upgrade']}\n")

@@ -252,3 +252,52 @@ def test_agent_job_fixes_code_in_the_sandbox_and_releases_it(
     assert not any(s.alive for s in provider.sandboxes.values())
     last = db.latest_session(job_id)
     assert last is not None and last.end_reason == "finished"
+
+
+# --- D-27: replace_in_file and codemods -------------------------------------------------------
+
+
+def test_replace_in_file_needs_one_exact_match_and_is_recorded(make: Make) -> None:
+    backend, _ = make()
+    missing = call(backend, "replace_in_file", path="src/errors.ts", old_text="nope", new_text="x")
+    assert not missing.ok and "not found" in missing.output
+    backend.execute(
+        "write_file", parse_args("write_file", {"path": "src/twice.ts", "content": "a a"}), None
+    )
+    twice = call(backend, "replace_in_file", path="src/twice.ts", old_text="a", new_text="b")
+    assert not twice.ok and "appears 2 times" in twice.output
+    ok = call(
+        backend,
+        "replace_in_file",
+        path="src/errors.ts",
+        old_text="err.errors",
+        new_text="err.issues",
+    )
+    assert ok.ok, ok.output
+    assert (
+        call(backend, "read_file", path="src/errors.ts").output
+        == "for (const issue of err.issues) {}\n"
+    )
+    assert db.workspace_files(backend.job_id)["src/errors.ts"].startswith(
+        "for (const issue of err.issues)"
+    )
+
+
+def test_codemod_keeps_src_changes_and_reverts_the_rest(make: Make) -> None:
+    backend, provider = make()
+    provider.codemod_edits = {
+        "src/errors.ts": "for (const issue of err.issues) {}\n",  # kept
+        "src/new.ts": "export {};\n",  # new under src/: kept
+        "package.json": '{"name": "changed"}',  # outside src/: put back
+        "test/cheat.test.ts": "it.skip()",  # new outside src/: removed
+    }
+    run = backend.run_codemod(("npx", "--yes", "zod-v3-to-v4@1.22.5", "tsconfig.json", "-y"))
+    assert run.exit_code == 0
+    assert sorted(run.files) == ["src/errors.ts", "src/new.ts"]
+    assert sorted(run.reverted) == ["package.json", "test/cheat.test.ts"]
+    assert provider.codemods == ["npx --yes zod-v3-to-v4@1.22.5 tsconfig.json -y"]
+    sbx = provider.only()
+    assert sbx.files[f"{REPO_DIR}/package.json"] == FILES["package.json"]
+    assert f"{REPO_DIR}/test/cheat.test.ts" not in sbx.files
+    assert sorted(db.workspace_files(backend.job_id)) == ["src/errors.ts", "src/new.ts"]
+    assert provider.installs == 1  # dependencies installed first, once

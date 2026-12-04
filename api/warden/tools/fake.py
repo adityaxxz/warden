@@ -20,6 +20,7 @@ from warden.tools.specs import (
     OpenPrArgs,
     PostCommentArgs,
     ReadFileArgs,
+    ReplaceInFileArgs,
     SearchCodeArgs,
     WriteFileArgs,
 )
@@ -69,6 +70,7 @@ class FakeRepo:
         self._handlers: dict[str, Callable[[Any], str]] = {
             "read_file": self._read_file,
             "write_file": self._write_file,
+            "replace_in_file": self._replace_in_file,
             "search_code": self._search_code,
             "run_tests": self._run_tests,
             "git_push": self._git_push,
@@ -150,6 +152,16 @@ class FakeRepo:
     def _write_file(self, a: WriteFileArgs) -> str:
         self.files[a.path] = a.content
         return f"wrote {len(a.content)} characters to {a.path}"
+
+    def _replace_in_file(self, a: ReplaceInFileArgs) -> str:
+        current = self.files.get(a.path)
+        if current is None:
+            raise ToolError(f"no such file: {a.path}")
+        count = current.count(a.old_text) if a.old_text else 0
+        if count != 1:
+            raise ToolError(f"old_text must appear exactly once in {a.path} (found {count})")
+        self.files[a.path] = current.replace(a.old_text, a.new_text, 1)
+        return f"replaced 1 occurrence in {a.path}"
 
     def _search_code(self, a: SearchCodeArgs) -> str:
         if not a.query:

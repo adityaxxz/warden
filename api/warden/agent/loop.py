@@ -43,6 +43,7 @@ from warden.llm.types import LLMRequest, LLMResponse, Message, ProviderName, Pur
 from warden.observability.audit import write_audit
 from warden.observability.logging import bind_job_id
 from warden.policy import Decision, GateContext, Policy, PolicyError, evaluate, load_policy
+from warden.policy.evaluator import FILE_WRITE_TOOLS
 from warden.policy.models import Bump
 from warden.tools.base import (
     CiLookup,
@@ -544,7 +545,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                 record_ci_result_step(step, index, out.wait_for, text)
                 out = ToolResult(ok=True, output=text)
             if task.progress_guard:
-                if call.name == "write_file" and out.ok:
+                if call.name in FILE_WRITE_TOOLS and out.ok:
                     wrote = True
                     seen.clear()  # the files changed: every earlier result may differ now
                 elif sig is not None:

@@ -51,6 +51,29 @@ class FakeSandbox:
                 self.provider.installs += 1
                 self._installed_lock = lock
             return CommandOutput(0, "added 40 packages", "")
+        if cmd.startswith("npx "):  # an allowlisted codemod (D-27)
+            self.provider.codemods.append(cmd)
+            for path, content in self.provider.codemod_edits.items():
+                self.files[f"{REPO_DIR}/{path}"] = content
+            return CommandOutput(0, "codemod done", "")
+        if cmd.startswith("git status --porcelain"):
+            lines: list[str] = []
+            for full, content in sorted(self.files.items()):
+                path = full.removeprefix(REPO_DIR + "/")
+                original = self.provider.repo_files.get(path)
+                if original is None:
+                    lines.append(f"?? {path}")
+                elif original != content:
+                    lines.append(f" M {path}")
+            return CommandOutput(0, "\n".join(lines), "")
+        if cmd.startswith("git checkout -- "):
+            for path in shlex.split(cmd)[3:]:
+                self.files[f"{REPO_DIR}/{path}"] = self.provider.repo_files[path]
+            return CommandOutput(0, "", "")
+        if cmd.startswith("rm -f -- "):
+            for path in shlex.split(cmd)[3:]:
+                self.files.pop(f"{REPO_DIR}/{path}", None)
+            return CommandOutput(0, "", "")
         if cmd == "npm test":
             failing = [
                 p
@@ -100,6 +123,9 @@ class FakeProvider:
     installs: int = 0
     created: int = 0
     create_metadata: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
+    # What a codemod run changes (D-27), and the codemod commands that ran.
+    codemod_edits: dict[str, str] = field(default_factory=dict[str, str])
+    codemods: list[str] = field(default_factory=list[str])
 
     def create(self, *, timeout_s: int, metadata: dict[str, str]) -> FakeSandbox:
         self.created += 1

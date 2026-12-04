@@ -26,6 +26,7 @@ def test_the_planned_tools_exist_plus_finish() -> None:
     assert set(TOOLS) == {
         "read_file",
         "write_file",
+        "replace_in_file",  # 3.4 (D-27): exact, unique edits
         "search_code",
         "run_tests",
         "git_push",

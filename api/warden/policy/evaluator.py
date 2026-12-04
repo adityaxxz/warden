@@ -73,13 +73,24 @@ def _target_paths(tool: str, args: Mapping[str, Any], ctx: GateContext) -> list[
 def _files_changed(tool: str, args: Mapping[str, Any], ctx: GateContext) -> int:
     changed = set(ctx.changed_files)
     path = args.get("path")
-    if tool == "write_file" and isinstance(path, str):
+    if tool in FILE_WRITE_TOOLS and isinstance(path, str):
         changed.add(path)  # count the change this call would make
     return len(changed)
 
 
+# Tools that write one file. A rule (or Warden's own protection) naming `write_file` covers all
+# of them, so policies written before `replace_in_file` existed (D-27) still apply to it.
+FILE_WRITE_TOOLS = frozenset({"write_file", "replace_in_file"})
+
+
+def _names_tool(rule: Rule, tool: str) -> bool:
+    if "*" in rule.tools or tool in rule.tools:
+        return True
+    return tool in FILE_WRITE_TOOLS and "write_file" in rule.tools
+
+
 def rule_matches(rule: Rule, tool: str, args: Mapping[str, Any], ctx: GateContext) -> bool:
-    if "*" not in rule.tools and tool not in rule.tools:
+    if not _names_tool(rule, tool):
         return False
     if rule.branches is not None:
         branch = args.get("branch")
@@ -99,7 +110,7 @@ def evaluate(policy: Policy, tool: str, args: Mapping[str, Any], ctx: GateContex
     if tool == FINISH:
         return Decision(outcome="allow", rule_id="builtin:finish", reason="ending the job")
     path = args.get("path")
-    if tool == "write_file" and isinstance(path, str) and path.startswith(PROTECTED_PREFIX):
+    if tool in FILE_WRITE_TOOLS and isinstance(path, str) and path.startswith(PROTECTED_PREFIX):
         return Decision(
             outcome="deny",
             rule_id="builtin:protect-policy",

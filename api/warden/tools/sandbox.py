@@ -26,13 +26,19 @@ from pydantic import BaseModel
 from warden.config import Settings, get_settings
 from warden.db import sandbox as db
 from warden.integrations.e2b_sandbox import (
+    CommandOutput,
     CommandTimeout,
     SandboxGone,
     SandboxHandle,
     SandboxProvider,
 )
 from warden.tools.base import ToolError, ToolResult
-from warden.tools.specs import ReadFileArgs, SearchCodeArgs, WriteFileArgs
+from warden.tools.specs import (
+    ReadFileArgs,
+    ReplaceInFileArgs,
+    SearchCodeArgs,
+    WriteFileArgs,
+)
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -94,6 +100,14 @@ def safe_path(path: str) -> str:
     return p
 
 
+@dataclass(frozen=True)
+class CodemodRun:
+    exit_code: int
+    output: str
+    files: dict[str, str]  # kept changes: path -> new content
+    reverted: list[str]  # changed outside src/, put back
+
+
 class SandboxBackend:
     def __init__(
         self,
@@ -118,6 +132,9 @@ class SandboxBackend:
         handlers: dict[str, Callable[[], str]] = {
             "read_file": lambda: self._read_file(ReadFileArgs.model_validate(args.model_dump())),
             "write_file": lambda: self._write_file(WriteFileArgs.model_validate(args.model_dump())),
+            "replace_in_file": lambda: self._replace_in_file(
+                ReplaceInFileArgs.model_validate(args.model_dump())
+            ),
             "search_code": lambda: self._search_code(
                 SearchCodeArgs.model_validate(args.model_dump())
             ),
@@ -278,6 +295,26 @@ class SandboxBackend:
         db.save_workspace_file(self.job_id, path, a.content)
         return f"wrote {len(a.content)} characters to {path}"
 
+    def _replace_in_file(self, a: ReplaceInFileArgs) -> str:
+        path = safe_path(a.path)
+        if not a.old_text:
+            raise ToolError("old_text must not be empty")
+        current = self._read_file(ReadFileArgs(path=path))
+        count = current.count(a.old_text)
+        if count == 0:
+            raise ToolError(
+                f"old_text not found in {path}; read the file and copy the exact text to replace"
+            )
+        if count > 1:
+            raise ToolError(
+                f"old_text appears {count} times in {path}; include more surrounding lines so it "
+                "is unique"
+            )
+        updated = current.replace(a.old_text, a.new_text, 1)
+        self._call(lambda h: h.write(f"{REPO_DIR}/{path}", updated))
+        db.save_workspace_file(self.job_id, path, updated)
+        return f"replaced 1 occurrence in {path} ({len(current)} -> {len(updated)} characters)"
+
     def _search_code(self, a: SearchCodeArgs) -> str:
         if not a.query.strip():
             raise ToolError("query must not be empty")
@@ -291,27 +328,115 @@ class SandboxBackend:
         more = "\n... more matches" if len(hits) > MAX_SEARCH_MATCHES else ""
         return "\n".join(shown) + more
 
-    def _run_tests(self) -> str:
-        s = self._settings
+    def _install(self, h: SandboxHandle) -> CommandOutput:
         # Install once per lockfile version: the marker holds the lockfile's hash.
         install = (
             "h=$(sha1sum package-lock.json | cut -c1-40); "
             '[ "$(cat node_modules/.warden-lock 2>/dev/null)" = "$h" ] || '
             '{ npm ci --no-audit --no-fund && echo "$h" > node_modules/.warden-lock; }'
         )
+        return h.run(install, cwd=REPO_DIR, timeout_s=self._settings.sandbox_install_timeout_s)
+
+    def _run_tests(self) -> str:
+        s = self._settings
 
         def run(h: SandboxHandle) -> str:
             try:
-                dep = h.run(install, cwd=REPO_DIR, timeout_s=s.sandbox_install_timeout_s)
+                dep = self._install(h)
                 if dep.exit_code != 0:
                     return "FAILED: npm ci failed\n" + output_tail(dep.stdout + "\n" + dep.stderr)
                 test = h.run("npm test", cwd=REPO_DIR, timeout_s=s.sandbox_test_timeout_s)
             except CommandTimeout as e:
                 return f"FAILED: {e}"
-            status = "PASSED" if test.exit_code == 0 else f"FAILED (exit code {test.exit_code})"
-            return status + "\n" + output_tail(test.stdout + "\n" + test.stderr)
+            if test.exit_code == 0:
+                return "PASSED\n" + output_tail(test.stdout + "\n" + test.stderr)
+            return f"FAILED (exit code {test.exit_code})\n" + failure_report(
+                test.stdout + "\n" + test.stderr
+            )
 
         return self._call(run)
+
+    def run_codemod(self, command: tuple[str, ...], keep_prefix: str = "src/") -> CodemodRun:
+        """Run an allowlisted codemod (D-27) in the sandbox. Changes outside `keep_prefix` are
+        reverted; kept files are recorded like agent writes (pushed; replayed if the sandbox is
+        lost)."""
+
+        def run(h: SandboxHandle) -> CodemodRun:
+            dep = self._install(h)
+            if dep.exit_code != 0:
+                return CodemodRun(
+                    dep.exit_code, "npm ci failed: " + output_tail(dep.stderr), {}, []
+                )
+            try:
+                out = h.run(
+                    shlex.join(command),
+                    cwd=REPO_DIR,
+                    timeout_s=self._settings.sandbox_install_timeout_s,
+                )
+            except CommandTimeout as e:
+                out = CommandOutput(124, "", str(e))
+            status = h.run(
+                "git status --porcelain --untracked-files=all", cwd=REPO_DIR, timeout_s=30
+            )
+            changed = _porcelain_paths(status.stdout)
+            keep = sorted(p for p in changed if p.startswith(keep_prefix))
+            drop = sorted((p, untracked) for p, untracked in changed.items() if p not in keep)
+            tracked = [p for p, untracked in drop if not untracked]
+            new = [p for p, untracked in drop if untracked]
+            if tracked:
+                h.run("git checkout -- " + shlex.join(tracked), cwd=REPO_DIR, timeout_s=30)
+            if new:
+                h.run("rm -f -- " + shlex.join(new), cwd=REPO_DIR, timeout_s=30)
+            files = {p: h.read(f"{REPO_DIR}/{p}") for p in keep}
+            tail = output_tail(out.stdout + "\n" + out.stderr)[-600:]
+            return CodemodRun(out.exit_code, tail, files, [p for p, _ in drop])
+
+        result = self._call(run)
+        for path, content in result.files.items():
+            db.save_workspace_file(self.job_id, path, content)
+        return result
+
+
+def _porcelain_paths(status: str) -> dict[str, bool]:
+    """`git status --porcelain` -> {path: is_untracked}. Renames count as their new path."""
+    out: dict[str, bool] = {}
+    for line in status.splitlines():
+        if len(line) < 4:
+            continue
+        path = line[3:].split(" -> ")[-1].strip().strip('"')
+        if path.startswith("node_modules/"):
+            continue
+        out[path] = line.startswith("??")
+    return out
+
+
+_TSC = re.compile(r"^(?P<file>[^\s(]+)\((?P<line>\d+),\d+\): error (?P<code>TS\d+): (?P<msg>.*)$")
+_PASSING = re.compile(r"^\s*(\u2713|\u221a|ok\b)")
+
+
+def failure_report(text: str, limit: int = 3_000) -> str:
+    """A failing test run, compact: TypeScript errors grouped by file, or the failing vitest lines.
+    Smaller tool results leave more of the job's token budget for fixing (D-27)."""
+    text = _ANSI.sub("", text)
+    errors: dict[str, list[str]] = {}
+    for line in text.splitlines():
+        m = _TSC.match(line.strip())
+        if m:
+            errors.setdefault(m["file"], []).append(
+                f"  line {m['line']}: {m['code']} {m['msg'][:220]}"
+            )
+    if errors:
+        total = sum(len(v) for v in errors.values())
+        out = [f"TypeScript errors: {total} in {len(errors)} files (tests did not run):"]
+        for file in sorted(errors):
+            out.append(file)
+            out.extend(errors[file])
+        report = "\n".join(out)
+        if len(report) > limit:
+            report = report[:limit].rsplit("\n", 1)[0] + "\n[... more errors cut]"
+        return report
+    kept = [ln for ln in text.splitlines() if ln.strip() and not _PASSING.match(ln)]
+    return output_tail("\n".join(kept))
 
 
 def output_tail(text: str) -> str:

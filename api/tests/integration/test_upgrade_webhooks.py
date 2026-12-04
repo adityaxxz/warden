@@ -116,7 +116,7 @@ def world(dbos_runtime: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[World
     get_settings.cache_clear()
 
 
-def _script(replies: list[LLMResponse]) -> None:
+def _script(replies: list[LLMResponse]) -> FakeLLM:
     limits = {
         "fake": ProviderLimits(
             provider="fake",
@@ -125,9 +125,9 @@ def _script(replies: list[LLMResponse]) -> None:
             pool_daily_requests={"demo": 1000, "eval_dev": 1000},
         )
     }
-    set_router(
-        LLMRouter({"fake": FakeLLM(replies, name="fake")}, InMemoryLedger(limits, QuotaCalendar()))
-    )
+    fake = FakeLLM(replies, name="fake")
+    set_router(LLMRouter({"fake": fake}, InMemoryLedger(limits, QuotaCalendar())))
+    return fake
 
 
 def _wait_until(check: Callable[[], object], timeout_s: float = 30) -> object:
@@ -438,3 +438,38 @@ def test_repo_without_branch_ci_is_reported_after_the_start_grace(
     ci = next(r for r in list_audit(world.job_id) if r.action == "ci_result")
     assert ci.result is not None and "runs CI on pull requests only" in ci.result
     assert world.github.count("pulls") == 1
+
+
+def test_codemod_runs_before_the_agent_and_its_fix_is_pushed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CI_START_GRACE_S", "1")
+    get_settings.cache_clear()
+    world.sandbox.codemod_edits = {
+        "src/errors.ts": "x = err.issues\n",  # the codemod fixes the break
+        "test/errors.test.ts": "cheat",  # outside src/: reverted, never pushed
+    }
+    fake = _script(
+        [
+            tool_reply("run_tests", "c1"),
+            tool_reply("git_push", "c2", branch=BRANCH),
+            tool_reply("wait_for_ci", "c3", branch=BRANCH),
+            tool_reply("open_pr", "c4", branch=BRANCH, title="Fix zod v4", body="codemod"),
+            tool_reply("finish", "c5", status="succeeded", summary="codemod did it"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "succeeded"
+
+    assert world.sandbox.codemods == ["npx --yes zod-v3-to-v4@1.22.5 tsconfig.json -y"]
+    audit = list_audit(world.job_id)
+    assert audit[0].action == "codemod" and audit[0].actor == "system"
+    assert audit[0].result is not None and "src/errors.ts" in audit[0].result
+    assert "reverted changes outside src/: test/errors.test.ts" in audit[0].result
+    goal = str(fake.requests[0].messages[0].content) + str(fake.requests[0].messages[1].content)
+    assert "Warden already ran the codemod zod-v3-to-v4" in goal
+    run_tests = next(a for a in audit if a.action == "run_tests")
+    assert run_tests.result is not None and run_tests.result.startswith("ok: PASSED")
+    tree = world.github.trees[world.github.commits[world.github.refs[BRANCH]]["tree"]]
+    assert tree["src/errors.ts"] == "x = err.issues\n"
+    assert "cheat" not in tree.values()

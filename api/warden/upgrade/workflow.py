@@ -23,10 +23,12 @@ from warden.db.jobs import record_job_finished, record_job_started
 from warden.db.models import UpgradeJob
 from warden.integrations.e2b_sandbox import E2BProvider, SandboxProvider
 from warden.integrations.github_app import GitHubApp
+from warden.observability.audit import write_audit
 from warden.observability.logging import bind_job_id
 from warden.tools.base import ToolBackend
 from warden.tools.github import BRANCH_PREFIX, UpgradeBackend, UpgradeTarget
-from warden.tools.sandbox import RepoSpec, SandboxBackend
+from warden.tools.sandbox import CodemodRun, RepoSpec, SandboxBackend
+from warden.upgrade.codemods import codemod_for
 from warden.upgrade.notes import extract_release_notes
 from warden.upgrade.trigger import parse_renovate_pr
 
@@ -134,9 +136,9 @@ a new major version, and CI fails on it. Make the existing tests pass on the new
 
 Plan:
 1. run_tests. Its output lists each error with file and line (it installs dependencies first).
-2. Fix the errors file by file: read_file, then write_file the complete fixed file. Fix every error
-in a file in one write. Use read_release_notes or search_code only when an error does not make the
-fix clear.
+2. Fix the errors file by file: read_file, then replace_in_file for each change (exact, unique
+text). Use write_file only for a new file. Use read_release_notes or search_code only when an error
+does not make the fix clear.
 3. run_tests again; repeat step 2 until it passes.
 4. git_push to branch {branch}, then wait_for_ci with that branch. If CI fails, fix and push again.
 5. When CI passes, open_pr from {branch} into {row.base_branch}. Title: "Fix breaking changes from \
@@ -188,6 +190,50 @@ def triage_step(trigger_json: dict[str, Any]) -> dict[str, Any]:
 
 
 @DBOS.step()
+def codemod_step() -> dict[str, Any]:
+    """Run the upgrade's allowlisted codemod, if any (D-27), before the agent's first turn."""
+    job_id = DBOS.workflow_id or ""
+    row = upgrade_db.get_upgrade_job(job_id)
+    cm = codemod_for(row.packages) if row else None
+    if cm is None:
+        return {}
+    backend = upgrade_backend(job_id)
+    if not isinstance(backend, UpgradeBackend):
+        raise TypeError(f"job {job_id} has no upgrade backend")
+    try:
+        run = backend.workspace.run_codemod(cm.command)
+    except Exception as e:  # a codemod failure must not stop the agent from trying
+        log.exception("codemod failed", extra={"codemod": cm.name})
+        run = CodemodRun(1, f"{type(e).__name__}: {e}"[:300], {}, [])
+    summary = f"exit {run.exit_code}; changed {len(run.files)} files under src/: " + (
+        ", ".join(sorted(run.files)) or "none"
+    )
+    if run.reverted:
+        summary += f"; reverted changes outside src/: {', '.join(run.reverted)}"
+    write_audit(
+        job_id=job_id,
+        step=0,
+        actor="system",
+        action="codemod",
+        args={"codemod": cm.name, "command": " ".join(cm.command)},
+        result=summary[:500],
+        call_key=f"{job_id}:0:codemod",
+    )
+    log.info("codemod ran", extra={"codemod": cm.name, "files": len(run.files)})
+    return {"name": cm.name, "files": sorted(run.files), "exit_code": run.exit_code}
+
+
+def codemod_note(cm: dict[str, Any]) -> str:
+    if not cm:
+        return ""
+    files = ", ".join(cm["files"]) or "no files"
+    return (
+        f"\n\nWarden already ran the codemod {cm['name']} on src/; it changed {files}. Those "
+        "changes are in your working tree. Fix what is still broken, and check its edits too."
+    )
+
+
+@DBOS.step()
 def skip_job_step(reason: str) -> None:
     job_id = DBOS.workflow_id or ""
     record_job_started(job_id, "upgrade")
@@ -202,4 +248,6 @@ def upgrade_workflow(trigger_json: dict[str, Any]) -> dict[str, Any]:
             log.info("upgrade skipped", extra={"reason": triage["skip"]})
             skip_job_step(str(triage["skip"]))
             return {"status": "skipped", "reason": triage["skip"]}
-    return run_agent_job(triage["task"], kind="upgrade")
+    task = dict(triage["task"])
+    task["goal"] = str(task["goal"]) + codemod_note(codemod_step())
+    return run_agent_job(task, kind="upgrade")

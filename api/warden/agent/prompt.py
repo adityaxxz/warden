@@ -18,7 +18,7 @@ NUDGE = "Reply with a tool call. When the task is done or cannot be done, call f
 STALL_NUDGE = (
     "You have spent {turns} turns reading and searching without changing any file. "
     "The failing test output names the files and lines to fix: read one of those files, then "
-    "write_file its complete fixed content. Search only for what an error does not explain."
+    "fix it with replace_in_file. Search only for what an error does not explain."
 )
 
 
