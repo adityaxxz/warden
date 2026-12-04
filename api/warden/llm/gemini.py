@@ -153,3 +153,9 @@ def _rate_limited(body: dict[str, Any]) -> RateLimited:
             if parsed is not None:
                 retry_s = parsed
     return RateLimited("gemini", "day" if is_day else "minute", retry_s)
+
+
+class AdvisorProvider(GeminiProvider):
+    """The same Gemini API under its own name (D-28): its own ledger row, queue and cassettes."""
+
+    provider_name: ProviderName = "advisor"

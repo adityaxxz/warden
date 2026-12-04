@@ -4,7 +4,7 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
-ProviderName = Literal["gemini", "groq", "fake"]
+ProviderName = Literal["gemini", "groq", "advisor", "fake"]
 Purpose = Literal["demo", "eval", "dev"]
 Role = Literal["system", "user", "assistant", "tool"]
 

@@ -10,6 +10,7 @@ re-runs the step (the "gap" the chaos test targets):
 - wait_for_ci only names the commit to wait for; the workflow does the durable wait.
 """
 
+import difflib
 import logging
 import re
 from collections.abc import Callable
@@ -122,6 +123,21 @@ class UpgradeBackend:
         if pending:
             return {"sha": sha, "pending": True, "repo": self.github.full_name}
         return None
+
+    def review_diff(self) -> str:
+        """Unified diff of every file the job changed (codemod and agent) against the PR head."""
+        parts: list[str] = []
+        for path, new in sorted(workspace_db.workspace_files(self.job_id).items()):
+            old = self.github.file_text(path, self.target.head_sha) or ""
+            parts.extend(
+                difflib.unified_diff(
+                    old.splitlines(keepends=True),
+                    new.splitlines(keepends=True),
+                    fromfile=f"a/{path}",
+                    tofile=f"b/{path}",
+                )
+            )
+        return "".join(parts)
 
     def close(self) -> None:
         self.workspace.close()

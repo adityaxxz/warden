@@ -49,6 +49,13 @@ class CiLookup(Protocol):
     def ci_conclusion(self, sha: str) -> dict[str, Any] | None: ...
 
 
+@runtime_checkable
+class DiffSource(Protocol):
+    """A backend that can show the job's whole change as a diff (D-28 review)."""
+
+    def review_diff(self) -> str: ...
+
+
 class JobStats(BaseModel):
     """The job's usage so far, visible to a backend while a tool runs (the PR body reports it)."""
 

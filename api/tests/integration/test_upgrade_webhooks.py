@@ -30,7 +30,7 @@ from warden.llm.fake import FakeLLM, tool_reply
 from warden.llm.ledger import InMemoryLedger
 from warden.llm.router import LLMRouter
 from warden.llm.runtime import set_router
-from warden.llm.types import LLMResponse
+from warden.llm.types import LLMError, LLMProvider, LLMResponse
 from warden.main import app
 from warden.observability.audit import list_audit
 from warden.tools.base import ToolResult, set_backend_factory
@@ -116,17 +116,21 @@ def world(dbos_runtime: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[World
     get_settings.cache_clear()
 
 
-def _script(replies: list[LLMResponse]) -> FakeLLM:
+def _script(replies: list[LLMResponse], advisor: FakeLLM | None = None) -> FakeLLM:
     limits = {
         "fake": ProviderLimits(
             provider="fake",
             rpm=1000,
             rpd=1000,
             pool_daily_requests={"demo": 1000, "eval_dev": 1000},
-        )
+        ),
+        "advisor": ProviderLimits(provider="advisor", rpm=1000, rpd=20),
     }
     fake = FakeLLM(replies, name="fake")
-    set_router(LLMRouter({"fake": fake}, InMemoryLedger(limits, QuotaCalendar())))
+    providers: dict[str, LLMProvider] = {"fake": fake}
+    if advisor is not None:
+        providers["advisor"] = advisor
+    set_router(LLMRouter(providers, InMemoryLedger(limits, QuotaCalendar())))
     return fake
 
 
@@ -473,3 +477,99 @@ def test_codemod_runs_before_the_agent_and_its_fix_is_pushed(
     tree = world.github.trees[world.github.commits[world.github.refs[BRANCH]]["tree"]]
     assert tree["src/errors.ts"] == "x = err.issues\n"
     assert "cheat" not in tree.values()
+
+
+# --- D-28: advisor --------------------------------------------------------------------------------
+
+
+def _advisor_world(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ADVISOR_MODEL", "gemini-3.8-flash")
+    monkeypatch.setenv("CI_START_GRACE_S", "1")
+    get_settings.cache_clear()
+
+
+def test_advisor_plans_then_its_review_sends_the_first_open_pr_back(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _advisor_world(monkeypatch)
+    advisor = FakeLLM(
+        [
+            "- errors.ts: use err.issues instead of err.errors",
+            "PROBLEMS\n- src/errors.ts: keep the empty-input check",
+        ],
+        name="advisor",
+    )
+    fake = _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("git_push", "c2", branch=BRANCH),
+            tool_reply("wait_for_ci", "c3", branch=BRANCH),
+            tool_reply("open_pr", "c4", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("open_pr", "c5", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c6", status="succeeded", summary="fixed"),
+        ],
+        advisor=advisor,
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "succeeded"
+
+    assert len(advisor.requests) == 2  # one plan, one review: never more per job
+    plan_input = str(advisor.requests[0].messages[1].content)
+    assert "Current test output" in plan_input
+    review_input = str(advisor.requests[1].messages[1].content)
+    assert "+x = err.issues" in review_input and "Rules the change must follow" in review_input
+    brief = str(fake.requests[0].messages[0].content) + str(fake.requests[0].messages[1].content)
+    assert "Advisor's fix plan" in brief and "use err.issues" in brief
+    feedback = [
+        str(m.content)
+        for m in fake.requests[4].messages
+        if m.role == "tool" and m.name == "open_pr"
+    ]
+    assert feedback and "reviewer found problems" in feedback[-1]
+    assert "keep the empty-input check" in feedback[-1]
+
+    audit = list_audit(world.job_id)
+    actions = [r.action for r in audit]
+    assert actions.count("advisor_plan") == 1 and actions.count("advisor_review") == 1
+    review = next(r for r in audit if r.action == "advisor_review")
+    assert review.actor == "system" and review.result is not None
+    assert review.result.startswith("PROBLEMS")
+    assert actions.count("open_pr") == 1  # the sent-back call never reached the gate
+    assert world.github.count("pulls") == 1
+
+
+def test_advisor_failure_never_blocks_the_job(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _advisor_world(monkeypatch)
+    advisor = FakeLLM([LLMError("advisor down"), LLMError("advisor down")], name="advisor")
+    _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("git_push", "c2", branch=BRANCH),
+            tool_reply("open_pr", "c3", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c4", status="succeeded", summary="fixed"),
+        ],
+        advisor=advisor,
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "succeeded"
+    actions = [r.action for r in list_audit(world.job_id)]
+    assert "advisor_plan" not in actions and "advisor_review" not in actions
+    assert world.github.count("pulls") == 1
+
+
+def test_advisor_stays_off_without_a_model(world: World) -> None:
+    advisor = FakeLLM(["should not be called"], name="advisor")
+    _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("git_push", "c2", branch=BRANCH),
+            tool_reply("open_pr", "c3", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c4", status="succeeded", summary="fixed"),
+        ],
+        advisor=advisor,
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "succeeded"
+    assert advisor.requests == []

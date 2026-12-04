@@ -47,6 +47,7 @@ from warden.policy.evaluator import FILE_WRITE_TOOLS
 from warden.policy.models import Bump
 from warden.tools.base import (
     CiLookup,
+    DiffSource,
     JobStats,
     ToolBackend,
     ToolResult,
@@ -54,6 +55,7 @@ from warden.tools.base import (
     job_stats,
 )
 from warden.tools.specs import FINISH, TOOLS, FinishArgs, ToolArgsError, parse_args, tool_specs
+from warden.upgrade.advisor import review_feedback, review_request, review_verdict
 from warden.upgrade.trigger import as_dict, ci_topic, describe_ci
 
 log = logging.getLogger(__name__)
@@ -91,6 +93,8 @@ class AgentTask(BaseModel):
     # Upgrade jobs (3.4): skip exact repeats of read-only calls while nothing changed, and nudge
     # once after STALL_TURNS turns without a file write. Off by default (evals, other jobs).
     progress_guard: bool = False
+    # Advisor (D-28): provider for the review before the first open_pr; None means off.
+    advisor: ProviderName | None = None
 
 
 class AgentResult(BaseModel):
@@ -343,6 +347,52 @@ def run_approved_tool_step(
     return result.model_dump()
 
 
+# --- advisor (D-28) ------------------------------------------------------------------------------
+
+
+@DBOS.step()
+def review_diff_step() -> str:
+    backend = get_backend(DBOS.workflow_id or "")
+    return backend.review_diff() if isinstance(backend, DiffSource) else ""
+
+
+@DBOS.step()
+def record_advisor_step(step: int, key: str, kind: str, text: str) -> None:
+    job_id = DBOS.workflow_id or ""
+    write_audit(
+        job_id=job_id,
+        step=step,
+        actor="system",
+        action=kind,
+        args={},
+        result=text[:500],
+        call_key=f"{job_id}:{key}:{kind}",
+    )
+
+
+def _advisor_review(task: AgentTask, step: int, index: int) -> str | None:
+    """Review feedback for the agent, or None to let open_pr continue (OK, no diff, or the
+    advisor failed: it is a helper, never a gate)."""
+    diff = review_diff_step()
+    if not diff or task.advisor is None:
+        return None
+    try:
+        response = call_llm(
+            review_request(task.rules, diff),
+            purpose=task.purpose,
+            policy="pinned_model",
+            pinned=task.advisor,
+        )
+    except Exception as e:  # LLM layer errors arrive re-raised from the child workflow
+        log.warning("advisor review failed", extra={"error": f"{type(e).__name__}: {e}"[:200]})
+        return None
+    ok, details = review_verdict(response.text)
+    record_advisor_step(
+        step, f"{step}:{index}", "advisor_review", ("OK" if ok else "PROBLEMS\n") + details
+    )
+    return None if ok else review_feedback(details)
+
+
 @DBOS.step()
 def ci_lookup_step(sha: str) -> dict[str, Any] | None:
     """After a CI wait times out, read the commit's CI result from the forge, if the backend can."""
@@ -415,6 +465,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
     tokens = 0
     requests = 0
     seen: dict[str, int] = {}  # progress guard: read-only call signature -> step it ran at
+    reviewed = False  # advisor review (D-28): once per job, on the first open_pr
     idle_turns = 0  # progress guard: turns since the last successful write_file
     nudged = False
     compactions: list[CompactionRecord] = []
@@ -489,6 +540,19 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                     )
                 )
                 continue
+            if task.advisor and call.name == "open_pr" and not reviewed:
+                reviewed = True
+                feedback = _advisor_review(task, step, index)
+                if feedback is not None:
+                    ctx.append(
+                        Message(
+                            role="tool",
+                            content=f"error: {feedback}",
+                            tool_call_id=call.id,
+                            name=call.name,
+                        )
+                    )
+                    continue
             stats = JobStats(steps=step, llm_requests=requests, tokens=tokens).model_dump()
             call_json = call.model_dump(mode="json")
             step_out = _StepOut.model_validate(

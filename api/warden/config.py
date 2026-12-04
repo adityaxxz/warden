@@ -49,6 +49,12 @@ class Settings(BaseSettings):
     llm_transient_retry_base_s: float = 10.0
 
     # Free-tier limits. Re-check the provider dashboards; these are the ONLY place limits live.
+    # Advisor (D-28): a stronger Gemini model for one plan and one review per upgrade job.
+    # Empty means off. Free tier for e.g. gemini-3.8-flash: 5 RPM, 250K TPM, 20 RPD.
+    advisor_model: str = ""
+    advisor_rpm: int = 5
+    advisor_tpm: int = 250_000
+    advisor_rpd: int = 20
     gemini_rpm: int = 15
     gemini_tpm: int = 250_000
     gemini_rpd: int = 500

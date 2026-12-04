@@ -172,6 +172,15 @@ def limits_from_settings(s: Settings) -> dict[str, ProviderLimits]:
             reset_tz=s.groq_reset_tz,
             rpm_headroom=s.rpm_headroom,
         ),
+        # Advisor (D-28): its own model, so its own free-tier quota, separate from "gemini".
+        "advisor": ProviderLimits(
+            provider="advisor",
+            rpm=s.advisor_rpm,
+            tpm=s.advisor_tpm,
+            rpd=s.advisor_rpd,
+            reset_tz=s.gemini_reset_tz,
+            rpm_headroom=s.rpm_headroom,
+        ),
         # FakeLLM: effectively unlimited, but still flows through the ledger in tests.
         "fake": ProviderLimits(provider="fake", rpm=10_000, rpd=10_000_000),
     }

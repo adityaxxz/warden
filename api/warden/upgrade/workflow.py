@@ -16,18 +16,21 @@ from typing import Any
 from dbos import DBOS
 from pydantic import BaseModel
 
-from warden.agent.loop import AgentTask, run_agent_job
+from warden.agent.loop import AgentTask, record_advisor_step, run_agent_job
 from warden.config import get_settings
 from warden.db import upgrade as upgrade_db
 from warden.db.jobs import record_job_finished, record_job_started
 from warden.db.models import UpgradeJob
 from warden.integrations.e2b_sandbox import E2BProvider, SandboxProvider
 from warden.integrations.github_app import GitHubApp
+from warden.llm.queue import call_llm
 from warden.observability.audit import write_audit
 from warden.observability.logging import bind_job_id
 from warden.tools.base import ToolBackend
 from warden.tools.github import BRANCH_PREFIX, UpgradeBackend, UpgradeTarget
 from warden.tools.sandbox import CodemodRun, RepoSpec, SandboxBackend
+from warden.tools.specs import parse_args
+from warden.upgrade.advisor import plan_note, plan_request
 from warden.upgrade.codemods import codemod_for
 from warden.upgrade.notes import extract_release_notes
 from warden.upgrade.trigger import parse_renovate_pr
@@ -152,6 +155,9 @@ Call several tools in one reply when they do not depend on each other."""
         purpose="demo",
         bump="major",
         progress_guard=True,
+        # D-28: the advisor is on only when configured; decided here, in the triage step, so a
+        # config change cannot change a running job.
+        advisor="advisor" if get_settings().advisor_model else None,
         # Smaller turns fit about 30 steps in the 150K-token job cap (first live run: 23).
         compaction_threshold=6_000,
     )
@@ -250,4 +256,31 @@ def upgrade_workflow(trigger_json: dict[str, Any]) -> dict[str, Any]:
             return {"status": "skipped", "reason": triage["skip"]}
     task = dict(triage["task"])
     task["goal"] = str(task["goal"]) + codemod_note(codemod_step())
+    if task.get("advisor"):
+        task["goal"] = str(task["goal"]) + _advisor_plan(task)
     return run_agent_job(task, kind="upgrade")
+
+
+@DBOS.step()
+def advisor_context_step() -> dict[str, str]:
+    """What the advisor plans from (D-28): the test output after the codemod, and the notes."""
+    backend = upgrade_backend(DBOS.workflow_id or "")
+    tests = backend.execute("run_tests", parse_args("run_tests", {}), None).output
+    notes = backend.execute("read_release_notes", parse_args("read_release_notes", {}), None)
+    return {"tests": tests, "notes": notes.output}
+
+
+def _advisor_plan(task: dict[str, Any]) -> str:
+    context = advisor_context_step()
+    try:
+        response = call_llm(
+            plan_request(str(task["goal"]), context["tests"], context["notes"]),
+            purpose="demo",
+            policy="pinned_model",
+            pinned=task["advisor"],
+        )
+    except Exception as e:  # a helper, never a blocker
+        log.warning("advisor plan failed", extra={"error": f"{type(e).__name__}: {e}"[:200]})
+        return ""
+    record_advisor_step(0, "0:0", "advisor_plan", response.text)
+    return plan_note(response.text)

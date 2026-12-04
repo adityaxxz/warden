@@ -9,7 +9,7 @@ from pathlib import Path
 from warden.config import Settings, get_settings
 from warden.llm.budget import limits_from_settings
 from warden.llm.cassettes import CassetteStore
-from warden.llm.gemini import GeminiProvider
+from warden.llm.gemini import AdvisorProvider, GeminiProvider
 from warden.llm.groq import GroqProvider
 from warden.llm.http_base import HttpProviderOptions
 from warden.llm.ledger import PostgresLedger
@@ -39,6 +39,11 @@ def build_router(settings: Settings) -> LLMRouter:
             **{**common, "api_key": settings.groq_api_key, "model": settings.groq_model},
         ),
     }
+    if settings.advisor_model:  # D-28, off unless configured
+        providers["advisor"] = AdvisorProvider(
+            estimate_margin=settings.gemini_estimate_margin,
+            **{**common, "api_key": settings.gemini_api_key, "model": settings.advisor_model},
+        )
     return LLMRouter(
         providers,
         PostgresLedger(limits_from_settings(settings)),
