@@ -107,7 +107,18 @@ class RequestTooLarge(LLMError):
 
 
 class ProviderError(LLMError):
-    """Any other provider failure (HTTP error, malformed response)."""
+    """Any other provider failure (HTTP error, malformed response).
+
+    `transient` marks failures worth retrying unchanged: network errors, timeouts, HTTP 408/5xx.
+    """
+
+    def __init__(self, message: str, *, transient: bool = False) -> None:
+        super().__init__(message)
+        self.transient = transient
+
+
+def is_transient_status(status: int) -> bool:
+    return status == 408 or status >= 500
 
 
 class CassetteMiss(LLMError):

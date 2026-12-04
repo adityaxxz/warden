@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     # gpt-oss is a reasoning model; reasoning tokens count toward Groq's daily token budget.
     groq_reasoning_effort: Literal["low", "medium", "high"] = "low"
     llm_http_timeout_s: float = 60.0
+    # Transient provider failures (timeouts, 5xx) are retried this many times per call, after
+    # durable waits of base, 3x base, 9x base seconds.
+    llm_transient_retries: int = 3
+    llm_transient_retry_base_s: float = 10.0
 
     # Free-tier limits. Re-check the provider dashboards; these are the ONLY place limits live.
     gemini_rpm: int = 15

@@ -137,7 +137,9 @@ class HttpLLMProvider(ABC):
                 with httpx.Client(timeout=self._timeout_s) as client:
                     r = client.post(self.endpoint(), json=body, headers=headers)
         except httpx.HTTPError as exc:
-            raise ProviderError(f"{self.provider_name}: transport error: {exc!r}") from exc
+            raise ProviderError(
+                f"{self.provider_name}: transport error: {exc!r}", transient=True
+            ) from exc
         try:
             parsed: Any = r.json()
         except ValueError:

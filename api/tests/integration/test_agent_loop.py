@@ -22,7 +22,7 @@ from warden.llm.fake import FakeLLM, tool_reply
 from warden.llm.ledger import InMemoryLedger
 from warden.llm.router import LLMRouter
 from warden.llm.runtime import set_router
-from warden.llm.types import LLMError, LLMRequest, LLMResponse, Usage
+from warden.llm.types import LLMError, LLMRequest, LLMResponse, ProviderError, Usage
 from warden.observability.audit import list_audit
 from warden.policy.loader import NO_POLICY_HASH, policy_hash
 from warden.tools.base import clear_backend, set_backend
@@ -626,3 +626,43 @@ def test_without_the_guard_repeats_still_run(use_script: Callable[[Script], Fake
     use_script([search, search, tool_reply("finish", "c3", status="failed", summary="x")])
     job_id, _ = _start(_task(), _repo())
     assert [r.action for r in list_audit(job_id)] == ["search_code", "search_code", "finish"]
+
+
+# --- transient provider failures are retried durably (3.4 live run 2: one Gemini ReadTimeout) ----
+
+
+def test_transient_provider_errors_are_retried_then_the_job_continues(
+    use_script: Callable[[Script], FakeLLM], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LLM_TRANSIENT_RETRY_BASE_S", "0.05")
+    get_settings.cache_clear()
+    try:
+        timeout = ProviderError("gemini: transport error: ReadTimeout()", transient=True)
+        fake = use_script(
+            [timeout, timeout, tool_reply("finish", "c1", status="succeeded", summary="done")]
+        )
+        _, result = _start(_task(), _repo())
+    finally:
+        get_settings.cache_clear()
+    assert result.status == "succeeded" and len(fake.requests) == 3
+
+
+def test_transient_errors_give_up_after_the_retry_budget(
+    use_script: Callable[[Script], FakeLLM], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LLM_TRANSIENT_RETRY_BASE_S", "0.05")
+    get_settings.cache_clear()
+    try:
+        timeout = ProviderError("gemini HTTP 503: overloaded", transient=True)
+        fake = use_script([timeout] * 5)
+        _, result = _start(_task(), _repo())
+    finally:
+        get_settings.cache_clear()
+    assert result.status == "failed" and "HTTP 503" in (result.reason or "")
+    assert len(fake.requests) == 4  # first try plus 3 retries
+
+
+def test_permanent_provider_errors_fail_at_once(use_script: Callable[[Script], FakeLLM]) -> None:
+    fake = use_script([ProviderError("gemini HTTP 400: bad request")])
+    _, result = _start(_task(), _repo())
+    assert result.status == "failed" and len(fake.requests) == 1

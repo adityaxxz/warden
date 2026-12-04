@@ -15,6 +15,7 @@ from warden.llm.types import (
     CassetteMiss,
     LLMRequest,
     Message,
+    ProviderError,
     RateLimited,
     RequestTooLarge,
     ToolCall,
@@ -268,3 +269,29 @@ def test_cassette_write_failure_still_returns_response(tmp_path: Path) -> None:
         client=client(200, GROQ_OK),
     )
     assert p.generate(simple_request()).text == "hello"
+
+
+@pytest.mark.parametrize(
+    ("status", "transient"), [(503, True), (500, True), (408, True), (400, False), (403, False)]
+)
+def test_http_errors_say_whether_a_retry_can_help(status: int, transient: bool) -> None:
+    err = {"error": {"message": "overloaded" if transient else "bad request"}}
+    for p in (
+        GeminiProvider(api_key="g", model="m", client=client(status, err)),
+        GroqProvider(api_key="q", model="m", client=client(status, err)),
+    ):
+        with pytest.raises(ProviderError) as exc:
+            p.generate(simple_request())
+        assert exc.value.transient is transient, (p.provider_name, status)
+
+
+def test_network_timeouts_are_transient() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("The read operation timed out", request=request)
+
+    p = GeminiProvider(
+        api_key="g", model="m", client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    with pytest.raises(ProviderError, match="transport error: ReadTimeout") as exc:
+        p.generate(simple_request())
+    assert exc.value.transient

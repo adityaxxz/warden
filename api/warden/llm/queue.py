@@ -14,7 +14,7 @@ from typing import Any
 
 from dbos import DBOS, Queue
 
-from warden.config import Settings
+from warden.config import Settings, get_settings
 from warden.llm.ledger import Reservation
 from warden.llm.router import Policy, RouteWait
 from warden.llm.runtime import get_router
@@ -22,6 +22,7 @@ from warden.llm.types import (
     LLMError,
     LLMRequest,
     LLMResponse,
+    ProviderError,
     ProviderName,
     Purpose,
     RateLimited,
@@ -100,6 +101,8 @@ def generate_step(provider: ProviderName, req: dict[str, Any]) -> dict[str, Any]
                 "retry_after_s": e.retry_after_s,
             }
         }
+    except ProviderError as e:
+        return {"error": f"{type(e).__name__}: {e}", "transient": e.transient}
     except LLMError as e:
         return {"error": f"{type(e).__name__}: {e}"}
     return {"ok": resp.model_dump(mode="json")}
@@ -144,6 +147,8 @@ def llm_call(
     max_context_tokens: int | None = None,
 ) -> dict[str, Any]:
     rate_limited = 0
+    transient = 0
+    settings = get_settings()
     while True:
         plan = plan_step(req, purpose, policy, pinned, max_context_tokens)
         if plan["kind"] == "wait":
@@ -163,6 +168,20 @@ def llm_call(
             rate_limited += 1
             if rate_limited > MAX_RATE_LIMITED_RETRIES:
                 raise LLMError(f"gave up after {rate_limited} provider rate limits")
+            continue
+        if outcome.get("transient") and transient < settings.llm_transient_retries:
+            wait_s = settings.llm_transient_retry_base_s * 3**transient
+            transient += 1
+            log.warning(
+                "llm transient error, retrying",
+                extra={
+                    "provider": provider,
+                    "attempt": transient,
+                    "wait_s": wait_s,
+                    "error": outcome["error"][:200],
+                },
+            )
+            DBOS.sleep(wait_s)
             continue
         raise LLMError(outcome["error"])
 

@@ -16,6 +16,7 @@ from warden.llm.types import (
     RequestTooLarge,
     ToolCall,
     Usage,
+    is_transient_status,
 )
 
 ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
@@ -115,7 +116,9 @@ class GroqProvider(HttpLLMProvider):
             retry = parse_duration_s(headers.get("retry-after")) or 60.0
             raise RateLimited("groq", scope, retry)
         if status != 200:
-            raise ProviderError(f"groq HTTP {status}: {message[:300]}")
+            raise ProviderError(
+                f"groq HTTP {status}: {message[:300]}", transient=is_transient_status(status)
+            )
 
         choices = objs(body.get("choices"))
         if not choices:

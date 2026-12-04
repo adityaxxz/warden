@@ -14,6 +14,7 @@ from warden.llm.types import (
     RateLimited,
     ToolCall,
     Usage,
+    is_transient_status,
 )
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -95,7 +96,9 @@ class GeminiProvider(HttpLLMProvider):
             raise _rate_limited(body)
         if status != 200:
             msg = text(obj(body.get("error")).get("message"))
-            raise ProviderError(f"gemini HTTP {status}: {msg[:300]}")
+            raise ProviderError(
+                f"gemini HTTP {status}: {msg[:300]}", transient=is_transient_status(status)
+            )
 
         candidates = objs(body.get("candidates"))
         if not candidates:
