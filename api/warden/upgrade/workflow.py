@@ -129,17 +129,26 @@ def build_task(row: UpgradeJob, slug: str) -> AgentTask:
 a new major version, and CI fails on it. Make the existing tests pass on the new version.
 
 Plan:
-1. run_tests to see what fails (it installs dependencies first).
-2. read_release_notes for the breaking changes; search_code for every affected API.
-3. read_file before editing; write_file with the complete new content; fix every call site.
-4. run_tests again; repeat steps 2 to 4 until it passes.
-5. git_push to branch {branch}, then wait_for_ci with that branch. If CI fails, fix and push again.
-6. When CI passes, open_pr from {branch} into {row.base_branch}. Title: "Fix breaking changes from \
+1. run_tests. Its output lists each error with file and line (it installs dependencies first).
+2. Fix the errors file by file: read_file, then write_file the complete fixed file. Fix every error
+in a file in one write. Use read_release_notes or search_code only when an error does not make the
+fix clear.
+3. run_tests again; repeat step 2 until it passes.
+4. git_push to branch {branch}, then wait_for_ci with that branch. If CI fails, fix and push again.
+5. When CI passes, open_pr from {branch} into {row.base_branch}. Title: "Fix breaking changes from \
 {row.title}". Body: one short bullet per breaking change you handled and how.
-7. post_comment on PR #{row.pr_number} with one sentence linking the new pull request.
-8. finish with a short summary.
+6. post_comment on PR #{row.pr_number} with one sentence linking the new pull request.
+7. finish with a short summary.
 Call several tools in one reply when they do not depend on each other."""
-    return AgentTask(goal=goal, rules=RULES, purpose="demo", bump="major")
+    return AgentTask(
+        goal=goal,
+        rules=RULES,
+        purpose="demo",
+        bump="major",
+        progress_guard=True,
+        # Smaller turns fit about 30 steps in the 150K-token job cap (first live run: 23).
+        compaction_threshold=6_000,
+    )
 
 
 @DBOS.step()

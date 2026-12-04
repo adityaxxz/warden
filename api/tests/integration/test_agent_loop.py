@@ -573,3 +573,56 @@ def test_none_mode_never_summarizes(use_script: Callable[[Script], FakeLLM]) -> 
     _, result = _start(task, _big_repo())
     assert result.status == "succeeded"
     assert result.compactions == [] and all(r.tools for r in fake.requests)
+
+
+# --- progress guard (3.4, upgrade jobs): no repeated reads, one nudge when stuck ----------------
+
+
+def _tool_messages(req: LLMRequest) -> list[str]:
+    return [str(m.content) for m in req.messages if m.role == "tool"]
+
+
+def test_progress_guard_skips_repeats_and_nudges_once_when_stuck(
+    use_script: Callable[[Script], FakeLLM],
+) -> None:
+    search = tool_reply("search_code", "s", query="_.pluck")
+    fake = use_script(
+        [
+            tool_reply("run_tests", "c1"),  # step 1
+            search,  # step 2: runs
+            search,  # step 3: repeat, not run
+            tool_reply("read_file", "c4", path="src/names.ts"),  # step 4
+            tool_reply("read_file", "c5", path="src/names.ts"),  # step 5: repeat; stall nudge after
+            tool_reply("write_file", "c6", path="src/names.ts", content=FIXED),  # step 6
+            tool_reply("run_tests", "c7"),  # step 7: files changed, so it runs again
+            tool_reply("finish", "c8", status="succeeded", summary="fixed"),
+        ]
+    )
+    repo = _repo()
+    job_id, result = _start(_task(progress_guard=True), repo)
+
+    assert result.status == "succeeded"
+    ran = [r.action for r in list_audit(job_id)]
+    assert ran == ["run_tests", "search_code", "read_file", "write_file", "run_tests", "finish"]
+    step3 = _tool_messages(fake.requests[3])[-1]
+    assert step3.startswith("error: not run again: you already called search_code")
+    assert "at step 2" in step3
+    nudges = [
+        i
+        for i, req in enumerate(fake.requests)
+        if any(
+            "turns reading and searching without changing any file" in str(m.content)
+            for m in req.messages
+            if m.role == "user"
+        )
+    ]
+    assert nudges and nudges[0] == 5  # sent after the 5th idle turn, and only once
+    later = fake.requests[-1]
+    assert sum("without changing any file" in str(m.content) for m in later.messages) == 1
+
+
+def test_without_the_guard_repeats_still_run(use_script: Callable[[Script], FakeLLM]) -> None:
+    search = tool_reply("search_code", "s", query="_.pluck")
+    use_script([search, search, tool_reply("finish", "c3", status="failed", summary="x")])
+    job_id, _ = _start(_task(), _repo())
+    assert [r.action for r in list_audit(job_id)] == ["search_code", "search_code", "finish"]

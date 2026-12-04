@@ -19,13 +19,14 @@ turns, or a summary plus pinned rules and task state. The summarizer runs throug
 and its tokens count toward the job's token cap.
 """
 
+import json
 import logging
 from typing import Any, Literal
 
 from dbos import DBOS
 from pydantic import BaseModel, Field
 
-from warden.agent.prompt import NUDGE
+from warden.agent.prompt import NUDGE, STALL_NUDGE, repeat_notice
 from warden.config import get_settings
 from warden.context.manager import CompactionRecord, ContextManager, ContextMode
 from warden.db import approvals as approvals_db
@@ -58,6 +59,16 @@ log = logging.getLogger(__name__)
 
 JobStatus = Literal["succeeded", "failed", "blocked", "budget_exhausted"]
 
+STALL_TURNS = 5
+_REPEATABLE = frozenset({"read_file", "search_code", "run_tests", "read_release_notes"})
+
+
+def _signature(call: ToolCall) -> str | None:
+    """Identity of a read-only call whose result only changes when a file changes."""
+    if call.name not in _REPEATABLE:
+        return None
+    return call.name + json.dumps(call.arguments, sort_keys=True, default=str)
+
 
 class AgentTask(BaseModel):
     """Input of one agent job. Optional caps fall back to config."""
@@ -76,6 +87,9 @@ class AgentTask(BaseModel):
     compaction_threshold: int | None = None
     keep_raw_turns: int | None = None
     summarizer_instruction: str | None = None
+    # Upgrade jobs (3.4): skip exact repeats of read-only calls while nothing changed, and nudge
+    # once after STALL_TURNS turns without a file write. Off by default (evals, other jobs).
+    progress_guard: bool = False
 
 
 class AgentResult(BaseModel):
@@ -397,6 +411,9 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
     )
     tokens = 0
     requests = 0
+    seen: dict[str, int] = {}  # progress guard: read-only call signature -> step it ran at
+    idle_turns = 0  # progress guard: turns since the last successful write_file
+    nudged = False
     compactions: list[CompactionRecord] = []
 
     def end(
@@ -455,7 +472,20 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
         if not response.tool_calls:
             ctx.append(Message(role="user", content=NUDGE))
             continue
+        wrote = False
         for index, call in enumerate(response.tool_calls):
+            sig = _signature(call) if task.progress_guard else None
+            if sig is not None and sig in seen:
+                log.info("repeat call not run", extra={"step": step, "tool": call.name})
+                ctx.append(
+                    Message(
+                        role="tool",
+                        content=f"error: {repeat_notice(call.name, seen[sig])}",
+                        tool_call_id=call.id,
+                        name=call.name,
+                    )
+                )
+                continue
             stats = JobStats(steps=step, llm_requests=requests, tokens=tokens).model_dump()
             call_json = call.model_dump(mode="json")
             step_out = _StepOut.model_validate(
@@ -503,6 +533,12 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                 )
                 record_ci_result_step(step, index, out.wait_for, text)
                 out = ToolResult(ok=True, output=text)
+            if task.progress_guard:
+                if call.name == "write_file" and out.ok:
+                    wrote = True
+                    seen.clear()  # the files changed: every earlier result may differ now
+                elif sig is not None:
+                    seen[sig] = step
             if call.name == FINISH and out.ok:
                 fin = FinishArgs.model_validate(call.arguments)
                 reason = None if fin.status == "succeeded" else f"agent gave up: {fin.summary}"
@@ -515,4 +551,10 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                     name=call.name,
                 )
             )
+        if task.progress_guard:
+            idle_turns = 0 if wrote else idle_turns + 1
+            nudged = nudged and not wrote
+            if idle_turns >= STALL_TURNS and not nudged:
+                ctx.append(Message(role="user", content=STALL_NUDGE.format(turns=idle_turns)))
+                nudged = True
     return end("failed", limits.max_steps, f"step cap of {limits.max_steps} reached")
