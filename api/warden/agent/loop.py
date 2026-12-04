@@ -118,6 +118,7 @@ class _Limits(BaseModel):
     summary_max_output_tokens: int
     # Default keeps jobs started before 3.3 replayable (their checkpointed limits lack it).
     ci_wait_timeout_s: int = 1_800
+    ci_start_grace_s: int = 180
     approval_timeout_s: int = 3 * 86_400
 
 
@@ -152,6 +153,7 @@ def start_job_step(task: dict[str, Any], kind: str = "agent") -> dict[str, Any]:
         ),
         summary_max_output_tokens=s.context_summary_max_output_tokens,
         ci_wait_timeout_s=s.ci_wait_timeout_s,
+        ci_start_grace_s=s.ci_start_grace_s,
         approval_timeout_s=s.approval_timeout_s,
     )
     return {"limits": limits.model_dump(), "policy": loaded.policy.model_dump(mode="json")}
@@ -522,9 +524,17 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             if out.ok and out.wait_for:
                 # Durable wait for the check_suite webhook (3.3). Survives restarts; a result
                 # that arrived before this point is already buffered for the workflow.
-                message = DBOS.recv(ci_topic(out.wait_for), limits.ci_wait_timeout_s)
-                if message is None:  # the webhook may have been lost (D-24): ask the API once
+                topic = ci_topic(out.wait_for)
+                grace = min(limits.ci_start_grace_s, limits.ci_wait_timeout_s)
+                message = DBOS.recv(topic, grace)
+                if message is None:  # no result yet: does a CI run exist at all? (3.4)
                     message = ci_lookup_step(out.wait_for)
+                    if message is None:
+                        message = {"no_ci": True, "sha": out.wait_for}
+                    elif message.get("pending"):
+                        message = DBOS.recv(topic, limits.ci_wait_timeout_s - grace)
+                        if message is None:  # the webhook may have been lost (D-24)
+                            message = ci_lookup_step(out.wait_for)
                 text = describe_ci(
                     out.wait_for,
                     str(as_dict(message).get("repo", "")),

@@ -49,6 +49,8 @@ class FakeGitHub:
     fail_next_with_401: bool = False
     # CI conclusion the check-suites API reports for commits Warden created (None: no suite yet).
     ci_for_pushes: str | None = None
+    # A GitHub Actions suite exists for Warden's commits but never completes.
+    ci_pending_for_pushes: bool = False
     deliveries: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])  # newest first
     redelivered: list[int] = field(default_factory=list[int])
     clock: Callable[[], float] = time.time  # token expiry follows the client's clock in tests
@@ -158,7 +160,8 @@ class FakeGitHub:
         if m := re.fullmatch(r"/commits/([0-9a-f]+)/check-suites", rest):
             commit = self.commits.get(m.group(1))
             suites: list[dict[str, Any]] = []
-            if commit and commit["parent"] is not None and self.ci_for_pushes:
+            ours = commit is not None and commit["parent"] is not None
+            if ours and self.ci_for_pushes:
                 suites.append(
                     {
                         "app": {"slug": "github-actions"},
@@ -166,6 +169,10 @@ class FakeGitHub:
                         "conclusion": self.ci_for_pushes,
                     }
                 )
+            elif ours and self.ci_pending_for_pushes:
+                suites.append({"app": {"slug": "github-actions"}, "status": "in_progress"})
+            if ours:
+                suites.append({"app": {"slug": "vercel"}, "status": "queued"})  # other apps' noise
             return ok(200, json={"total_count": len(suites), "check_suites": suites})
         if m := re.fullmatch(r"/contents/(.+)", rest):
             text = self.files.get(params.get("ref", ""), {}).get(m.group(1))

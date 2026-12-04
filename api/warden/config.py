@@ -125,6 +125,9 @@ class Settings(BaseSettings):
     repo_allowlist: str = ""
     # How long an upgrade job waits for CI on its own push before carrying on.
     ci_wait_timeout_s: int = 1_800
+    # 3.4: if no GitHub Actions run exists for a push after this long, the repo runs no CI
+    # for branch pushes; the agent is told at once instead of waiting out the timeout.
+    ci_start_grace_s: int = 180
     # D-25: how long a job waits for a person to approve an `ask` before it counts as rejected.
     approval_timeout_s: int = 3 * 86_400
     # D-24: in production, redeliver webhooks GitHub failed to deliver (deploys, reboots).

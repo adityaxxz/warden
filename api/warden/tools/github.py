@@ -103,17 +103,24 @@ class UpgradeBackend:
         return self.workspace.changed_files()
 
     def ci_conclusion(self, sha: str) -> dict[str, Any] | None:
-        """CI result of a commit read from the API, for when its webhook never arrived (D-24)."""
+        """CI state of a commit read from the API (D-24 fallback, 3.4 start check): the result if
+        a GitHub Actions suite completed, `pending` if one exists but is still running, None if
+        no Actions suite exists for this commit (the repo runs no CI for such pushes)."""
+        pending = False
         for suite in self.github.check_suites(sha):
-            app = str(as_dict(suite.get("app")).get("slug", ""))
-            if app == CI_APP and suite.get("status") == "completed":
+            if str(as_dict(suite.get("app")).get("slug", "")) != CI_APP:
+                continue
+            if suite.get("status") == "completed":
                 return {
                     "sha": sha,
                     "conclusion": suite.get("conclusion"),
                     "repo": self.github.full_name,
-                    "app": app,
+                    "app": CI_APP,
                     "source": "api",
                 }
+            pending = True
+        if pending:
+            return {"sha": sha, "pending": True, "repo": self.github.full_name}
         return None
 
     def close(self) -> None:

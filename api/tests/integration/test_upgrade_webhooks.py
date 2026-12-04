@@ -282,8 +282,10 @@ def test_branch_names_outside_warden_are_refused(world: World) -> None:
 def test_ci_that_never_reports_times_out_into_a_tool_result(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("CI_WAIT_TIMEOUT_S", "1")
+    monkeypatch.setenv("CI_WAIT_TIMEOUT_S", "2")
+    monkeypatch.setenv("CI_START_GRACE_S", "1")
     get_settings.cache_clear()
+    world.github.ci_pending_for_pushes = True  # a CI run exists but never finishes
     _script(
         [
             tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
@@ -412,3 +414,27 @@ def test_demo_policy_flow_waits_for_ci_then_approval_then_opens_warden_pr(
     assert "8 steps, 8 LLM requests" in body
     assert f"Warden job `{world.job_id}`" in body
     assert gh.count("comments") == 1 and gh.count("commits") == 1
+
+
+def test_repo_without_branch_ci_is_reported_after_the_start_grace(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Demo repos once ran CI on main and pull requests only: a push to warden/* starts nothing.
+    monkeypatch.setenv("CI_START_GRACE_S", "1")  # the 30-minute timeout stays as configured
+    get_settings.cache_clear()
+    _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("git_push", "c2", branch=BRANCH),
+            tool_reply("wait_for_ci", "c3", branch=BRANCH),
+            tool_reply("open_pr", "c4", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c5", status="succeeded", summary="fixed"),
+        ]
+    )
+    started = time.monotonic()
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "succeeded"
+    assert time.monotonic() - started < 60  # not the 1800 s CI timeout
+    ci = next(r for r in list_audit(world.job_id) if r.action == "ci_result")
+    assert ci.result is not None and "runs CI on pull requests only" in ci.result
+    assert world.github.count("pulls") == 1

@@ -92,10 +92,16 @@ def ci_topic(sha: str) -> str:
 
 def describe_ci(sha: str, repo: str, message: dict[str, Any] | None, timeout_s: int) -> str:
     """Tool result text for wait_for_ci."""
-    if message is None:
+    if message is None or message.get("pending"):
         return (
             f"no CI result for {sha[:12]} after {timeout_s} s. CI may still be running; "
             "you can call wait_for_ci again or finish with what you know."
+        )
+    if message.get("no_ci"):
+        return (
+            f"no GitHub Actions run started for {sha[:12]}: this repository runs CI on pull "
+            "requests only, so CI will run when the pull request opens. Your passing run_tests "
+            "result is the evidence for now; you may open the pull request."
         )
     conclusion = message.get("conclusion")
     via = "; read from the API, no webhook arrived" if message.get("source") == "api" else ""
