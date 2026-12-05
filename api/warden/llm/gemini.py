@@ -65,6 +65,8 @@ class GeminiProvider(HttpLLMProvider):
                             **tc.provider_meta,
                         }
                     )
+            if role == "model":
+                _sign_foreign_calls(parts)
             # Gemini wants alternating turns: merge consecutive same-role messages.
             if contents and contents[-1]["role"] == role:
                 contents[-1]["parts"].extend(parts)
@@ -159,3 +161,15 @@ class AdvisorProvider(GeminiProvider):
     """The same Gemini API under its own name (D-28): its own ledger row, queue and cassettes."""
 
     provider_name: ProviderName = "advisor"
+
+
+# Gemini 3 rejects a request whose history holds a function call without a thought signature
+# (HTTP 400). Calls made by another model (a Groq fallback turn, D-15) or written by Warden have
+# none, so the first call of such a turn gets the placeholder Google documents for this case.
+FOREIGN_CALL_SIGNATURE = "skip_thought_signature_validator"
+
+
+def _sign_foreign_calls(parts: list[dict[str, Any]]) -> None:
+    calls = [p for p in parts if "functionCall" in p]
+    if calls and not any("thoughtSignature" in p for p in calls):
+        calls[0]["thoughtSignature"] = FOREIGN_CALL_SIGNATURE

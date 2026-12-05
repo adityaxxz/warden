@@ -148,6 +148,31 @@ def test_groq_429_scope(message: str, scope: str) -> None:
     assert exc.value.retry_after_s == 12
 
 
+def test_gemini_signs_tool_calls_another_model_made() -> None:
+    # Live run 2026-12-05: a Groq fallback turn's call had no signature, so Gemini answered 400.
+    p = GeminiProvider(api_key="g", model="gemini-3.5-flash-lite")
+    groq_calls = [
+        ToolCall(id="a", name="read_file", arguments={"path": "a.ts"}),
+        ToolCall(id="b", name="read_file", arguments={"path": "b.ts"}),
+    ]
+    gemini_call = ToolCall(id="c", name="run_tests", provider_meta={"thoughtSignature": "real"})
+    body = p.build_body(
+        LLMRequest(
+            messages=[
+                Message(role="user", content="fix it"),
+                Message(role="assistant", tool_calls=groq_calls),
+                Message(role="tool", name="read_file", tool_call_id="a", content="x"),
+                Message(role="assistant", tool_calls=[gemini_call]),
+                Message(role="tool", name="run_tests", tool_call_id="c", content="ok"),
+            ]
+        )
+    )
+    foreign, own = body["contents"][1]["parts"], body["contents"][3]["parts"]
+    assert foreign[0]["thoughtSignature"] == "skip_thought_signature_validator"
+    assert "thoughtSignature" not in foreign[1]  # only the first call of a turn needs one
+    assert own[0]["thoughtSignature"] == "real"  # Gemini's own signature is never replaced
+
+
 def test_gemini_body_parse_and_thought_signature() -> None:
     c = client(200, GEMINI_OK)
     p = GeminiProvider(api_key="g", model="gemini-3.5-flash-lite", client=c)
