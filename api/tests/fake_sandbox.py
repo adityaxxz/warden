@@ -5,6 +5,7 @@ version, `npm test` passes when every expectation (path -> required text) holds,
 searches the in-memory files. A killed sandbox raises `SandboxGone` like the real wrapper does.
 """
 
+import re
 import shlex
 from dataclasses import dataclass, field
 
@@ -83,14 +84,48 @@ class FakeSandbox:
             if failing:
                 return CommandOutput(1, "noise\n" * 2000 + f"FAIL {', '.join(failing)}", "")
             return CommandOutput(0, "Tests  3 passed (3)", "")
+        if "@@WARDEN-LINE@@" in cmd or cmd.startswith("{ sed"):  # source_lines (D-30)
+            out: list[str] = []
+            for line_no, path in re.findall(r"sed -n '(\d+)p' (\S+?);", cmd + ";"):
+                text = self.files.get(f"{REPO_DIR}/{shlex.split(path)[0]}", "")
+                lines = text.splitlines()
+                n = int(line_no)
+                out.append(lines[n - 1] if 0 < n <= len(lines) else "")
+            return CommandOutput(0, "\n@@WARDEN-LINE@@\n".join(out), "")
+        if cmd.startswith("cd node_modules && grep -rnE"):  # api_lookup (D-30)
+            parts = shlex.split(cmd.split("&&", 1)[1].split("2>/dev/null")[0])
+            rx = re.compile(_posix_to_python(parts[parts.index("-e") + 1]))
+            dirs = parts[parts.index("--") + 1 :]
+            found: list[str] = []
+            for full, text in sorted(self.files.items()):
+                rel = full.removeprefix(f"{REPO_DIR}/node_modules/")
+                if rel == full or not rel.endswith(".d.ts"):
+                    continue
+                if not any(rel.startswith(d + "/") for d in dirs):
+                    continue
+                lines = text.splitlines()
+                for n, ln in enumerate(lines, 1):
+                    if rx.search(ln):  # like grep -B2: two lines of context, marked with "-"
+                        found += [f"{rel}-{k}-{lines[k - 1]}" for k in range(max(1, n - 2), n)]
+                        found.append(f"{rel}:{n}:{ln}")
+            return CommandOutput(0 if found else 1, "\n".join(found), "")
         if cmd.startswith("git grep"):
-            query = shlex.split(cmd)[shlex.split(cmd).index("-e") + 1]
-            hits = [
-                f"{path.removeprefix(REPO_DIR + '/')}:{n}:{line}"
-                for path, text in sorted(self.files.items())
-                for n, line in enumerate(text.splitlines(), start=1)
-                if query in line and "/node_modules/" not in path
-            ]
+            parts = shlex.split(cmd.split(" | head")[0])  # the regex may contain |
+            query = parts[parts.index("-e") + 1]
+            regex = re.compile(query) if "-E" in parts else None
+            code_only = "':(exclude)test/**'" in cmd
+            hits: list[str] = []
+            for path, text in sorted(self.files.items()):
+                rel = path.removeprefix(REPO_DIR + "/")
+                if "/node_modules/" in path:
+                    continue
+                if code_only and (
+                    rel.startswith("test/") or not re.search(r"\.[cm]?[jt]sx?$", rel)
+                ):
+                    continue
+                for n, line in enumerate(text.splitlines(), start=1):
+                    if regex.search(line) if regex else query in line:
+                        hits.append(f"{rel}:{n}:{line}")
             return CommandOutput(0 if hits else 1, "\n".join(hits), "")
         return CommandOutput(127, "", f"fake sandbox: unknown command {cmd!r}")
 
@@ -143,3 +178,8 @@ class FakeProvider:
     def only(self) -> FakeSandbox:
         (sbx,) = [s for s in self.sandboxes.values() if s.alive]
         return sbx
+
+
+def _posix_to_python(rx: str) -> str:
+    """The fake runs grep's POSIX classes through Python's re."""
+    return rx.replace("[:alnum:]", "A-Za-z0-9").replace("[[:space:]]", "\\s")

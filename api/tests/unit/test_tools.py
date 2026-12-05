@@ -34,6 +34,8 @@ def test_the_planned_tools_exist_plus_finish() -> None:
         "post_comment",
         "wait_for_ci",  # 3.3: read-only; the workflow does the durable wait
         "read_release_notes",  # 3.4: from the Renovate PR body, paged
+        "read_guide",  # D-30: official migration guide, by section
+        "api_lookup",  # D-30: the new version's type definitions
         "finish",
     }
     assert {n for n, t in TOOLS.items() if t.side_effecting} == {
@@ -56,7 +58,8 @@ def test_schema_matches_argument_model(name: str) -> None:
 def test_specs_are_compact() -> None:
     # Every tool spec goes into every prompt, so keep them small (context budget D-04).
     total_chars = sum(len(str(s.model_dump())) for s in tool_specs())
-    assert total_chars < 3_000, total_chars
+    # 3,600 since D-30 added read_guide and api_lookup (about 500 characters together).
+    assert total_chars < 3_600, total_chars
 
 
 def test_unknown_tool_and_bad_arguments_give_readable_errors() -> None:

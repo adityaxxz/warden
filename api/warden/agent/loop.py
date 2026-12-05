@@ -63,7 +63,9 @@ log = logging.getLogger(__name__)
 JobStatus = Literal["succeeded", "failed", "blocked", "budget_exhausted"]
 
 STALL_TURNS = 5
-_REPEATABLE = frozenset({"read_file", "search_code", "run_tests", "read_release_notes"})
+_REPEATABLE = frozenset(
+    {"read_file", "search_code", "run_tests", "read_release_notes", "read_guide", "api_lookup"}
+)
 
 
 def _signature(call: ToolCall) -> str | None:

@@ -45,6 +45,26 @@ T = TypeVar("T")
 
 REPO_DIR = "/home/user/repo"
 MAX_SEARCH_MATCHES = 20
+API_LOOKUP_CHARS = 3_500
+_SEP = "@@WARDEN-LINE@@"
+_IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]{0,80}")
+_PACKAGE = re.compile(r"(@[a-z0-9][\w.-]*/)?[a-z0-9][\w.-]*")
+# Source files only: tests are evidence the agent may not edit, so they are never work items.
+CODE_PATHSPEC = (
+    "'*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.jsx' '*.mjs' '*.cjs' "
+    "':(exclude)test/**' ':(exclude)tests/**' ':(exclude)**/__tests__/**' "
+    "':(exclude)**/*.test.*' ':(exclude)**/*.spec.*' ':(exclude)node_modules/**'"
+)
+
+
+def _type_dirs(package: str) -> list[str]:
+    """Where a package's types live: its own folder and its DefinitelyTyped @types package."""
+    if package.startswith("@types/"):
+        return [package]
+    types = "@types/" + package.lstrip("@").replace("/", "__")
+    return [package, types]
+
+
 # Test output is cut from the front: the summary and failures are at the end.
 TEST_OUTPUT_TAIL_CHARS = 3_500
 _GITHUB_URL = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?$")
@@ -355,6 +375,67 @@ class SandboxBackend:
             )
 
         return self._call(run)
+
+    # --- D-30: read-only views for the work order and api_lookup ------------------------------
+
+    def source_lines(self, refs: list[tuple[str, int]]) -> list[str]:
+        """The text of each (path, line), "" where a path is unsafe or the line does not exist."""
+        parts: list[str] = []
+        for path, line in refs:
+            try:
+                parts.append(f"sed -n '{int(line)}p' {shlex.quote(safe_path(path))}")
+            except ToolError:
+                parts.append("true")
+        if not parts:
+            return []
+        cmd = f"; echo {_SEP}; ".join(f"{{ {p}; }} 2>/dev/null" for p in parts)
+        out = self._call(lambda h: h.run(cmd, cwd=REPO_DIR, timeout_s=30)).stdout
+        chunks = [c.strip("\n") for c in out.split(_SEP)]
+        return [(chunks[i] if i < len(chunks) else "").split("\n")[0] for i in range(len(refs))]
+
+    def grep_code(self, pattern: str) -> list[str]:
+        """`path:line:text` for tracked source lines matching an extended regex (tests excluded)."""
+        cmd = f"git grep -n -I -E -e {shlex.quote(pattern)} -- {CODE_PATHSPEC} | head -n 400"
+        out = self._call(lambda h: h.run(cmd, cwd=REPO_DIR, timeout_s=30))
+        return [ln for ln in out.stdout.splitlines() if ln.strip()]
+
+    def api_lookup(self, name: str, packages: list[str]) -> str:
+        """Declarations of `name` in the installed type definitions of the upgraded packages."""
+        if not _IDENTIFIER.fullmatch(name):
+            raise ToolError("name must be one identifier, such as deepPartial or ZodObject")
+        dirs = [d for p in packages if _PACKAGE.fullmatch(p) for d in _type_dirs(p)]
+        if not dirs:
+            raise ToolError("no upgraded package to look in")
+        n = re.escape(name)
+        rx = (
+            f"(^|[^[:alnum:]_$]){n}[[:space:]]*[(<:?]|"
+            f"(function|class|interface|type|const|let|var|declare|enum|namespace)[[:space:]]+"
+            f"{n}([^[:alnum:]_$]|$)"
+        )
+        cmd = (
+            f"cd node_modules && grep -rnE -B2 --include='*.d.ts' -e {shlex.quote(rx)} -- "
+            f"{' '.join(shlex.quote(d) for d in dirs)} 2>/dev/null | head -n 80"
+        )
+
+        def run(h: SandboxHandle) -> str:
+            dep = self._install(h)
+            if dep.exit_code != 0:
+                return "dependencies did not install: " + output_tail(dep.stderr)
+            return h.run(cmd, cwd=REPO_DIR, timeout_s=60).stdout
+
+        found = [ln[:220] for ln in self._call(run).splitlines() if ln.strip()]
+        if not found:
+            return (
+                f"no declaration of {name} in the type definitions of {', '.join(packages)}: it "
+                "may be removed in this version. Check read_guide, or search for the new name."
+            )
+        text = "\n".join(found)
+        if len(text) > API_LOOKUP_CHARS:
+            text = text[:API_LOOKUP_CHARS].rsplit("\n", 1)[0] + "\n[... more matches cut]"
+        return (
+            f"Declarations of {name} in the installed type definitions (node_modules; lines with "
+            f"'-' are context above a match):\n{text}"
+        )
 
     def run_codemod(self, command: tuple[str, ...], keep_prefix: str = "src/") -> CodemodRun:
         """Run an allowlisted codemod (D-27) in the sandbox. Changes outside `keep_prefix` are

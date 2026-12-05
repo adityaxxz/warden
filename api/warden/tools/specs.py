@@ -59,6 +59,14 @@ class ReadReleaseNotesArgs(_Args):
     page: int = 1
 
 
+class ReadGuideArgs(_Args):
+    section: int = 0
+
+
+class ApiLookupArgs(_Args):
+    name: str
+
+
 class WaitForCiArgs(_Args):
     branch: str
 
@@ -176,6 +184,20 @@ TOOLS: dict[str, ToolDef] = {
             "Read the upgrade's release notes, one page at a time.",
             ReadReleaseNotesArgs,
             _obj([], page={"type": "integer", "description": "Page number, from 1."}),
+            side_effecting=False,
+        ),
+        ToolDef(
+            "read_guide",
+            "Read a section of the package's official migration guide (0 lists sections).",
+            ReadGuideArgs,
+            _obj([], section={"type": "integer", "description": "Section number."}),
+            side_effecting=False,
+        ),
+        ToolDef(
+            "api_lookup",
+            "Find a name's declarations in the new version's type definitions.",
+            ApiLookupArgs,
+            _obj(["name"], name=_s("One identifier, e.g. partial.")),
             side_effecting=False,
         ),
         ToolDef(

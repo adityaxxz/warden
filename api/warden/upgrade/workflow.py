@@ -21,6 +21,7 @@ from warden.config import get_settings
 from warden.db import upgrade as upgrade_db
 from warden.db.jobs import record_job_finished, record_job_started
 from warden.db.models import UpgradeJob
+from warden.integrations.docs_source import DocsFetcher, HttpDocsFetcher
 from warden.integrations.e2b_sandbox import E2BProvider, SandboxProvider
 from warden.integrations.github_app import GitHubApp
 from warden.llm.queue import call_llm
@@ -32,8 +33,10 @@ from warden.tools.sandbox import CodemodRun, RepoSpec, SandboxBackend
 from warden.tools.specs import parse_args
 from warden.upgrade.advisor import plan_note, plan_request
 from warden.upgrade.codemods import codemod_for
+from warden.upgrade.guides import load_guides, parse_changes
 from warden.upgrade.notes import extract_release_notes
 from warden.upgrade.trigger import parse_renovate_pr
+from warden.upgrade.workorder import build_work_order
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +56,7 @@ class UpgradeTrigger(BaseModel):
 _lock = threading.Lock()
 _github: GitHubApp | None = None
 _sandbox: SandboxProvider | None = None
+_docs: DocsFetcher | None = None
 _backends: dict[str, UpgradeBackend] = {}
 
 
@@ -75,6 +79,21 @@ def sandbox_provider() -> SandboxProvider:
         return _sandbox
 
 
+def docs_fetcher() -> DocsFetcher:
+    global _docs
+    with _lock:
+        if _docs is None:
+            _docs = HttpDocsFetcher()
+        return _docs
+
+
+def set_docs_fetcher(fetcher: DocsFetcher | None) -> None:
+    """Tests: serve guides from memory (None restores the real fetcher lazily)."""
+    global _docs
+    with _lock:
+        _docs = fetcher
+
+
 def set_collaborators(github: GitHubApp | None, sandbox: SandboxProvider | None) -> None:
     """Tests: swap in a fake GitHub and a fake sandbox (None restores the real ones lazily)."""
     global _github, _sandbox
@@ -92,7 +111,14 @@ def upgrade_backend(job_id: str) -> ToolBackend:
     row = upgrade_db.get_upgrade_job(job_id)
     if row is None:
         raise RuntimeError(f"no tool backend for job {job_id}: not an upgrade job")
-    target = UpgradeTarget(row.repo, row.pr_number, row.head_sha, row.base_branch)
+    changes = parse_changes(row.packages)
+    target = UpgradeTarget(
+        row.repo,
+        row.pr_number,
+        row.head_sha,
+        row.base_branch,
+        packages=tuple(c.name for c in changes),
+    )
     workspace = SandboxBackend(
         job_id,
         RepoSpec(f"https://github.com/{row.repo}.git", row.head_sha, row.base_branch),
@@ -104,6 +130,7 @@ def upgrade_backend(job_id: str) -> ToolBackend:
         github_app().repo(row.repo, row.installation_id),
         target,
         on_close=_forget,
+        guide_loader=lambda: load_guides(changes, docs_fetcher()),
     )
     with _lock:
         return _backends.setdefault(job_id, backend)
@@ -138,10 +165,13 @@ def build_task(row: UpgradeJob, slug: str) -> AgentTask:
 a new major version, and CI fails on it. Make the existing tests pass on the new version.
 
 Plan:
-1. run_tests. Its output lists each error with file and line (it installs dependencies first).
-2. Fix the errors file by file: read_file, then replace_in_file for each change (exact, unique
-text). Use write_file only for a new file. Use read_release_notes or search_code only when an error
-does not make the fix clear.
+1. Start from the work order at the end of this brief, if there is one: Warden ran the tests after
+the codemod and matched each error and changed API to the official migration guide. Without a work
+order, run_tests first.
+2. Fix item by item: read_file, then replace_in_file for each change (exact, unique text). Use
+write_file only for a new file. If an item has no guide section, use read_guide (the official
+migration guide) or api_lookup (the new version's type definitions); search_code is for your own
+code only.
 3. run_tests again; repeat step 2 until it passes.
 4. git_push to branch {branch}, then wait_for_ci with that branch. If CI fails, fix and push again.
 5. When CI passes, open_pr from {branch} into {row.base_branch}. Title: "Fix breaking changes from \
@@ -256,9 +286,70 @@ def upgrade_workflow(trigger_json: dict[str, Any]) -> dict[str, Any]:
             return {"status": "skipped", "reason": triage["skip"]}
     task = dict(triage["task"])
     task["goal"] = str(task["goal"]) + codemod_note(codemod_step())
+    task["goal"] = str(task["goal"]) + work_order_note(knowledge_step())
     if task.get("advisor"):
         task["goal"] = str(task["goal"]) + _advisor_plan(task)
     return run_agent_job(task, kind="upgrade")
+
+
+@DBOS.step()
+def knowledge_step() -> dict[str, Any]:
+    """D-30: fetch the official migration guide, run the tests after the codemod, and match both
+    to a per-line work order. Never blocks the job: on any failure the agent starts without one."""
+    job_id = DBOS.workflow_id or ""
+    backend = upgrade_backend(job_id)
+    if not isinstance(backend, UpgradeBackend):
+        raise TypeError(f"job {job_id} has no upgrade backend")
+    try:
+        guides = backend.guides()
+    except Exception as e:
+        log.warning(
+            "migration guide fetch failed", extra={"error": f"{type(e).__name__}: {e}"[:200]}
+        )
+        guides = []
+    try:
+        report = backend.execute("run_tests", parse_args("run_tests", {}), None).output
+        order = build_work_order(guides, report.removeprefix("ok: "), backend.workspace)
+    except Exception as e:
+        log.exception("work order failed")
+        write_audit(
+            job_id=job_id,
+            step=0,
+            actor="system",
+            action="knowledge",
+            args={"sources": [g.source_url for g in guides]},
+            result=f"failed: {type(e).__name__}: {e}"[:500],
+            call_key=f"{job_id}:0:knowledge",
+        )
+        return {}
+    sources = ", ".join(f"{g.source_url} sha256:{g.sha256[:16]}" for g in guides) or "none found"
+    summary = (
+        f"{len(guides)} guide(s), {sum(len(g.sections) for g in guides)} sections; "
+        f"{order.errors} errors ({order.matched} matched to a section), {order.checks} lines to "
+        f"check; sections {order.sections}; sources: {sources}"
+    )
+    write_audit(
+        job_id=job_id,
+        step=0,
+        actor="system",
+        action="knowledge",
+        args={
+            "sources": [g.source_url for g in guides],
+            "sha256": [g.sha256 for g in guides],
+        },
+        result=summary[:500],
+        call_key=f"{job_id}:0:knowledge",
+    )
+    log.info("work order built", extra={"errors": order.errors, "matched": order.matched})
+    return {"text": order.text, "passed": report.startswith("ok: PASSED")}
+
+
+def work_order_note(knowledge: dict[str, Any]) -> str:
+    if not knowledge:
+        return ""
+    if knowledge.get("passed"):
+        return "\n\nThe tests already pass after the codemod.\n\n" + str(knowledge["text"])
+    return "\n\n" + str(knowledge["text"])
 
 
 @DBOS.step()

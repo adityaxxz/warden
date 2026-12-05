@@ -30,13 +30,14 @@ from warden.llm.fake import FakeLLM, tool_reply
 from warden.llm.ledger import InMemoryLedger
 from warden.llm.router import LLMRouter
 from warden.llm.runtime import set_router
-from warden.llm.types import LLMError, LLMProvider, LLMResponse
+from warden.llm.types import LLMError, LLMProvider, LLMResponse, ToolCall
 from warden.main import app
 from warden.observability.audit import list_audit
 from warden.tools.base import ToolResult, set_backend_factory
 from warden.tools.github import UpgradeBackend
 from warden.tools.specs import parse_args
 from warden.upgrade import workflow as upgrade
+from warden.upgrade.guides import GUIDE_OVERRIDES
 from warden.upgrade.trigger import upgrade_job_id
 
 pytestmark = pytest.mark.integration
@@ -82,6 +83,16 @@ def _fresh_sha() -> str:
     return hashlib.sha1(str(time.time_ns()).encode()).hexdigest()  # noqa: S324
 
 
+class MemoryDocs:
+    def __init__(self, pages: dict[str, str]) -> None:
+        self.pages = pages
+        self.asked: list[str] = []
+
+    def get_text(self, url: str) -> str | None:
+        self.asked.append(url)
+        return self.pages.get(url)
+
+
 class World:
     def __init__(self, sha: str) -> None:
         self.sha = sha
@@ -91,6 +102,7 @@ class World:
         self.github.pulls[1] = renovate_pull(head={"ref": "renovate/zod-4.x", "sha": sha})
         self.sandbox = FakeProvider(dict(FILES), dict(EXPECT))
         self.job_id = upgrade_job_id(REPO, 1, sha)
+        self.docs = MemoryDocs({})  # D-30: tests never fetch real docs
 
 
 @pytest.fixture
@@ -108,10 +120,12 @@ def world(dbos_runtime: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[World
     monkeypatch.setattr(upgrade, "build_task", pinned_to_fake)
     w = World(_fresh_sha())
     upgrade.set_collaborators(w.github.app(make_private_key()), w.sandbox)
+    upgrade.set_docs_fetcher(w.docs)
     set_backend_factory(upgrade.upgrade_backend)
     yield w
     set_backend_factory(None)
     upgrade.set_collaborators(None, None)
+    upgrade.set_docs_fetcher(None)
     set_router(None)
     get_settings.cache_clear()
 
@@ -573,3 +587,94 @@ def test_advisor_stays_off_without_a_model(world: World) -> None:
     _post(failing_renovate_suite(sha=world.sha), "check_suite")
     assert _result(world.job_id)["status"] == "succeeded"
     assert advisor.requests == []
+
+
+# --- D-30: official migration guide and work order -----------------------------------------------
+
+
+def _api_lookup(call_id: str, symbol: str) -> LLMResponse:
+    # tool_reply's own first parameter is called name, like api_lookup's argument
+    call = ToolCall(id=call_id, name="api_lookup", arguments={"name": symbol})
+    return LLMResponse(provider="fake", model="fake-model", tool_calls=[call])
+
+
+ZOD_GUIDE = """# Migration guide
+
+## `ZodError`
+
+### drops `.errors`
+
+This API was an alias for `.issues` in Zod v3 but has been removed. Use `.issues` instead.
+
+## `z.object()`
+
+### drops `.deepPartial()`
+
+There is no direct alternative to this API.
+"""
+
+
+def test_work_order_from_the_official_guide_reaches_the_agent_and_its_tools(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CI_START_GRACE_S", "1")
+    get_settings.cache_clear()
+    url = GUIDE_OVERRIDES[("zod", 4)].url
+    world.docs.pages[url] = ZOD_GUIDE
+    world.sandbox.repo_files["node_modules/zod/index.d.ts"] = (
+        "/** All issues. */\n  issues: ZodIssue[];\n"
+    )
+    fake = _script(
+        [
+            tool_reply("read_guide", "c1", section=2),
+            _api_lookup("c2", "issues"),
+            tool_reply("read_guide", "c3", section=99),
+            tool_reply("write_file", "c4", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("git_push", "c5", branch=BRANCH),
+            tool_reply("wait_for_ci", "c6", branch=BRANCH),
+            tool_reply("open_pr", "c7", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c8", status="succeeded", summary="fixed"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "succeeded"
+
+    assert world.docs.asked == [url]  # fetched once: the knowledge step and read_guide share it
+    audit = list_audit(world.job_id)
+    knowledge = next(r for r in audit if r.action == "knowledge")
+    assert knowledge.actor == "system" and knowledge.result is not None
+    assert "1 guide(s), 4 sections" in knowledge.result
+    assert f"sources: {url} sha256:" in knowledge.result  # what the agent was told, and from where
+
+    brief = str(fake.requests[0].messages[0].content) + str(fake.requests[0].messages[1].content)
+    assert "Work order. Warden matched the errors and your code" in brief
+    assert "src/errors.ts:1 code: for (const issue of err.errors) {}" in brief  # a check item
+    assert "[2] `ZodError` > drops `.errors`" in brief
+    assert "Use `.issues` instead." in brief  # the section, verbatim
+
+    tool_text = [str(m.content) for m in fake.requests[3].messages if m.role == "tool"]
+    assert any(
+        "Official migration guide section [2]" in t and "Use `.issues`" in t for t in tool_text
+    )
+    assert any("zod/index.d.ts:2:  issues: ZodIssue[];" in t for t in tool_text)
+    assert any("/** All issues. */" in t for t in tool_text)  # context above the declaration
+    assert any("no section 99" in t for t in tool_text)
+
+
+def test_no_guide_still_gives_a_work_order_and_api_lookup_reports_a_missing_name(
+    world: World,
+) -> None:
+    fake = _script(
+        [
+            _api_lookup("c1", "deepPartial"),
+            tool_reply("read_guide", "c2", section=0),
+            tool_reply("finish", "c3", status="failed", summary="stopped"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "failed"
+    brief = str(fake.requests[0].messages[0].content) + str(fake.requests[0].messages[1].content)
+    assert "No official migration guide was found for this upgrade" in brief
+    tool_text = [str(m.content) for m in fake.requests[2].messages if m.role == "tool"]
+    assert any("no declaration of deepPartial" in t for t in tool_text)
+    assert any("No official migration guide was found" in t for t in tool_text)
