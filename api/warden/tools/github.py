@@ -184,6 +184,17 @@ class UpgradeBackend:
             )
         return "".join(parts)
 
+    def unchanged_lines(self, flagged: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        """The (file, code) lines from the work order that are still in the job's files as they
+        were. Read from Warden's own record of written files: a file nobody wrote is unchanged."""
+        files = workspace_db.workspace_files(self.job_id)
+        left: list[tuple[str, str]] = []
+        for path, code in flagged:
+            content = files.get(path)
+            if content is None or code.strip() in {ln.strip() for ln in content.splitlines()}:
+                left.append((path, code))
+        return left
+
     def close(self) -> None:
         self.workspace.close()
         if self._on_close:

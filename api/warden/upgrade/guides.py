@@ -10,12 +10,13 @@ exact identifiers (keyed lookup), which is deterministic and auditable.
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from warden.integrations.docs_source import DocsFetcher, github_repo, npm_metadata_url, raw_url
 
 SECTION_CHARS = 2_500
+EXAMPLE_LINES = 5
 MAX_GUIDES = 2
 
 
@@ -24,6 +25,9 @@ class GuideSource:
     title: str
     url: str  # raw Markdown, pinned to a commit
     page: str  # the human-readable page, for citations
+    # (heading text, regex) for sections that name no API in their heading, so the matcher can
+    # still find the old usage in code. Reviewed by hand against the pinned guide text.
+    search: tuple[tuple[str, str], ...] = ()
 
 
 # (package, new major) -> pinned guide, for packages whose guide is not in their repo.
@@ -39,6 +43,14 @@ GUIDE_OVERRIDES: dict[tuple[str, int], GuideSource] = {
         "https://raw.githubusercontent.com/expressjs/expressjs.com/"
         "472119366bbffc206e0deba32277d607cf9f6e13/src/content/pages/en/guide/migrating-5.mdx",
         "https://expressjs.com/en/guide/migrating-5.html",
+        # The guide's "Path route matching syntax": an unnamed `*`, an optional `:name?` and a
+        # regexp `:name(...)` in a route string are no longer valid.
+        search=(
+            (
+                "Path route matching syntax",
+                r"""["'][^"']*(/\*["'/]|:[A-Za-z_$][A-Za-z0-9_$]*(\?|\())""",
+            ),
+        ),
     ),
 }
 
@@ -141,6 +153,7 @@ _FENCE = re.compile(r"^\s*(```|~~~)")
 _JSX_LINE = re.compile(r"^\s*</?[A-Z][\w.]*(\s[^>]*)?/?>\s*$")
 _IMPORT_LINE = re.compile(r"^\s*(import|export)\s.+\sfrom\s+['\"].+['\"];?\s*$")
 _SPAN = re.compile(r"`([^`]+)`")
+_LITERAL = re.compile(r"'[^']*'|\"[^\"]*\"")
 _IDENT = re.compile(r"[A-Za-z_$][\w$]*")
 _API_NAME = re.compile(
     r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+(?:\([^)]*\))?|[A-Za-z_$][\w$]*\([^)]*\)"
@@ -332,6 +345,9 @@ def load_guides(changes: list[PackageChange], fetch: DocsFetcher) -> list[Guide]
             continue
         url, text, title, page = found
         start = 1 + sum(len(g.sections) for g in guides)
+        sections = split_sections(text, start=start)
+        if override is not None and url == override.url:
+            sections = pin_searches(sections, override.search)
         guides.append(
             Guide(
                 package=change.name,
@@ -339,10 +355,59 @@ def load_guides(changes: list[PackageChange], fetch: DocsFetcher) -> list[Guide]
                 source_url=url,
                 page=page,
                 sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
-                sections=tuple(split_sections(text, start=start)),
+                sections=tuple(sections),
             )
         )
     return guides
+
+
+def pin_searches(sections: list[Section], pins: tuple[tuple[str, str], ...]) -> list[Section]:
+    """Give the sections named in `pins` (by heading text) a pinned code search pattern."""
+    out: list[Section] = []
+    for s in sections:
+        pattern = next((rx for heading, rx in pins if s.title.endswith(heading)), None)
+        out.append(replace(s, search=pattern) if pattern and not s.search else s)
+    return out
+
+
+def section_example(text: str, code: str = "") -> str:
+    """The guide's own code example from a section: the fenced block whose removed lines share
+    the most with `code` (the first block on a tie). Empty when the section has none."""
+    return scored_example(text, code)[1]
+
+
+def scored_example(text: str, code: str = "") -> tuple[int, str]:
+    """(how much the example shares with `code`, the example); (0, "") when there is none."""
+    blocks: list[list[str]] = []
+    current: list[str] | None = None
+    for ln in text.splitlines():
+        if _FENCE.match(ln):
+            if current is None:
+                current = []
+            else:
+                blocks.append(current)
+                current = None
+        elif current is not None:
+            current.append(ln)
+    blocks = [b for b in blocks if b and not b[0].lstrip().startswith("$ ")]  # not shell sessions
+    if not blocks:
+        return 0, ""
+    width = min((len(ln) - len(ln.lstrip()) for b in blocks for ln in b if ln.strip()), default=0)
+
+    def score(block: list[str]) -> int:
+        removed = " ".join(ln for ln in block if ln.lstrip().startswith("-")) or " ".join(block)
+        literals = "".join(_LITERAL.findall(removed))
+        code_literals = "".join(_LITERAL.findall(code))
+        shared_marks = {c for c in "?*()[]{}|+!" if c in literals and c in code_literals}
+        shared_names = set(_IDENT.findall(removed)) & set(_IDENT.findall(code))
+        return 10 * len(shared_marks) + len(shared_names)
+
+    best = max(blocks, key=score) if code else blocks[0]
+    points = score(best) if code else 1
+    if points == 0:
+        return 0, ""  # no example in this section is about this line
+    lines = [ln[width:] for ln in best if ln.strip()][:EXAMPLE_LINES]
+    return points, "\n".join(lines)
 
 
 def all_sections(guides: list[Guide]) -> list[Section]:

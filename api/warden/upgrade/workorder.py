@@ -1,28 +1,35 @@
-"""Work order (D-30): match test errors and source lines to official guide sections, exactly.
+"""Work order (D-30, D-31): match test errors and source lines to official guide sections, exactly.
 
 No model and no similarity search: an error names an identifier ("Property 'deepPartial' does not
 exist"), and a guide section names the same identifier in its heading. Changes the compiler cannot
-see are found the other way round: each section's old-API pattern is searched for in the code.
+see are found the other way round: each section's old-API pattern is searched for in the code, and
+in the lines the codemod rewrote (the codemod can be wrong too). Each item carries the guide's own
+code example, and the lines to check are returned as `flagged` so Warden can hold the first push
+until each one was looked at.
 """
 
 import re
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from warden.upgrade.guides import Guide, Section, all_sections
+from warden.upgrade.guides import Guide, Section, all_sections, scored_example
 
 MAX_SECTIONS_PER_ITEM = 2
-MAX_CHECKS = 12
+MAX_CHECKS = 10
+MAX_CODEMOD_ITEMS = 10
 SPECIFIC_HITS = 8  # a pattern found on more lines than this is too general to point at a change
-REFERENCED_CHARS = 2_500
-REFERENCED_SECTION_CHARS = 900
-TOC_CHARS = 1_000
+CONTEXT_LINES = 2  # lines above an error: the cause is often there (a route path, a schema)
+REFERENCED_CHARS = 1_000
+REFERENCED_SECTION_CHARS = 600
+TOC_CHARS = 700
+EXAMPLE_CHARS = 400
 
 _FILE = re.compile(r"^(\S+\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs))$")
 _ERROR = re.compile(r"^\s+line (\d+): (TS\d+) (.*)$")
 _QUOTED = re.compile(r"'([^']+)'|\"([^\"]+)\"")
 _IDENT = re.compile(r"\.?[A-Za-z_$][\w$]*")
 _NAME = re.compile(r"[A-Za-z_$][\w$]*")
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 # Type names in nearly every TypeScript error: never evidence for one guide section.
 _STOP = frozenset(
     {
@@ -69,6 +76,9 @@ class Item:
     code: str
     error: str = ""  # "TS2339 Property ..." for errors, "" for checks
     sections: list[int] = field(default_factory=list[int])
+    context: list[str] = field(default_factory=list[str])  # non-empty lines above an error
+    before: str | None = None  # codemod items: the line(s) before the codemod rewrote them
+    anchor: str = ""  # codemod items: the first new line, the one a held push looks for
 
 
 @dataclass
@@ -78,6 +88,9 @@ class WorkOrder:
     matched: int
     checks: int
     sections: list[int]
+    # (file, current code) of every line to check (silent changes and codemod rewrites): the
+    # first git_push is held until each was changed or looked at again (D-31).
+    flagged: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
 
 
 def parse_errors(report: str) -> list[tuple[str, int, str]]:
@@ -103,14 +116,62 @@ def error_tokens(message: str) -> set[str]:
     return tokens
 
 
+def parse_codemod_diff(diff: str) -> list[tuple[str, int, str, str, str]]:
+    """(file, new line number, old text, new text, new first line) per rewritten line of
+    `git diff -U0`. New text is "" where the codemod only deleted."""
+    out: list[tuple[str, int, str, str, str]] = []
+    path, start = "", 0
+    removed: list[str] = []
+    added: list[str] = []
+
+    def flush() -> None:
+        # Line for line when the codemod kept the line count; otherwise each old line is shown
+        # against the whole new block, anchored at its first line.
+        same = len(removed) == len(added)
+        block = " ".join(a.strip() for a in added)
+        first = next((a for a in added if a.strip()), "")
+        for k, old in enumerate(removed):
+            if same:
+                out.append((path, start + k, old, added[k], added[k]))
+            else:
+                out.append((path, start, old, block, first))
+        removed.clear()
+        added.clear()
+
+    for ln in diff.splitlines():
+        if ln.startswith("+++ "):
+            flush()
+            path = ln[4:].removeprefix("b/").strip()
+        elif ln.startswith("--- ") or ln.startswith("diff "):
+            flush()
+        elif m := _HUNK.match(ln):
+            flush()
+            start = int(m.group(1))
+        elif ln.startswith("-"):
+            removed.append(ln[1:])
+        elif ln.startswith("+"):
+            added.append(ln[1:])
+    flush()
+    return [row for row in out if row[0] and row[2].strip()]
+
+
+def _has_body(section: Section) -> bool:
+    return any(ln.strip() for ln in section.text.splitlines()[1:])
+
+
 def _rank(scores: dict[int, int]) -> list[int]:
+    """The best section, plus a runner-up worth at least half as much (an error's own line and
+    the line above it can point at two different changes)."""
     if not scores:
         return []
     best = max(scores.values())
-    return sorted(n for n, v in scores.items() if v == best)[:MAX_SECTIONS_PER_ITEM]
+    ranked = sorted(scores, key=lambda n: (-scores[n], n))
+    return [n for n in ranked if 2 * scores[n] >= best][:MAX_SECTIONS_PER_ITEM]
 
 
-def build_work_order(guides: list[Guide], report: str, code: CodeView) -> WorkOrder:
+def build_work_order(
+    guides: list[Guide], report: str, code: CodeView, codemod_diff: str = ""
+) -> WorkOrder:
     sections = all_sections(guides)
     errors = parse_errors(report)
 
@@ -127,26 +188,75 @@ def build_work_order(guides: list[Guide], report: str, code: CodeView) -> WorkOr
                 hits_by_section[s.number] = found
     specific = {n: h for n, h in hits_by_section.items() if len(h) <= SPECIFIC_HITS}
 
-    lines = code.source_lines([(f, n) for f, n, _ in errors]) if errors else []
+    refs = [(f, n - k) for f, n, _ in errors for k in range(CONTEXT_LINES, -1, -1)]
+    lines = code.source_lines(refs) if refs else []
+    lines += [""] * (len(refs) - len(lines))
+    window = CONTEXT_LINES + 1
+    error_lines = {(f, n) for f, n, _ in errors}
     items: list[Item] = []
-    for (file, line, message), text in zip(errors, lines + [""] * len(errors), strict=False):
+    for k, (file, line, message) in enumerate(errors):
+        block = lines[k * window : (k + 1) * window]
+        text = block[-1]
+        # lines above that are not errors of their own (those get their own item)
+        above = [
+            ln
+            for j, ln in enumerate(block[:-1])
+            if ln.strip() and (file, line - CONTEXT_LINES + j) not in error_lines
+        ]
         tokens = error_tokens(message)
-        code_names = set(_NAME.findall(text)) - _STOP
         scores: dict[int, int] = {}
         for s in sections:
             score = 3 * len(tokens & s.heading_tokens) + len(tokens & s.body_tokens)
-            if s.number in specific and s.search and re.search(s.search, text):
-                # the line uses the old API this section names; prefer the section whose heading
-                # shares the most names with the line (req.param(...) over app.param(fn))
-                score += 2 + len(code_names & s.heading_tokens)
+            if s.number in specific and s.search:
+                for candidate in [text, *above]:
+                    if re.search(s.search, candidate):
+                        # the line uses the old API this section names; prefer the section whose
+                        # heading shares the most names with it (req.param(...) over app.param)
+                        names = set(_NAME.findall(candidate)) - _STOP
+                        score += 2 + len(names & s.heading_tokens)
+                        break
             if score:
                 scores[s.number] = score
-        items.append(Item(file, line, text.strip(), message, _rank(scores)))
+        items.append(Item(file, line, text.strip(), message, _rank(scores), above))
 
     covered = {(i.file, i.line) for i in items}
+    # Sections that can raise a check: their title says something changed, they have a body of
+    # their own (not just a parent heading like "z.string() updates"), and their pattern is not
+    # all over the code.
+    telling = {
+        s.number
+        for s in searchable
+        if _CHANGE_TITLE.search(s.title)
+        and _has_body(s)
+        and len(hits_by_section.get(s.number, [])) <= SPECIFIC_HITS
+    }
+    changed_sections = sorted(
+        (s for s in searchable if s.number in telling),
+        key=lambda s: (len(hits_by_section.get(s.number, [])), s.number),
+    )
+
+    # Lines the codemod rewrote whose old text used an API the guide says changed: check that the
+    # new code keeps the old behaviour (a dropped custom message, a stricter validator).
+    rewritten: dict[tuple[str, int], Item] = {}
+    for path, num, old, new, first in parse_codemod_diff(codemod_diff):
+        matched = [s.number for s in changed_sections if re.search(s.search, old)]
+        if not matched:
+            continue
+        item = rewritten.get((path, num))
+        if item is None:
+            if len(rewritten) >= MAX_CODEMOD_ITEMS:
+                continue
+            item = Item(path, num, new.strip(), before=old.strip(), anchor=first.strip())
+            rewritten[path, num] = item
+            covered.add((path, num))
+        else:
+            item.before = f"{item.before} / {old.strip()}"
+        for n in matched:
+            if n not in item.sections and len(item.sections) < MAX_SECTIONS_PER_ITEM:
+                item.sections.append(n)
+
     checks: dict[tuple[str, int], Item] = {}
-    titles = {s.number: s.title for s in sections}
-    changed = [n for n in specific if _CHANGE_TITLE.search(titles[n])]
+    changed = [n for n in specific if n in telling]
     for number in sorted(changed, key=lambda n: (len(specific[n]), n)):
         for hit in specific[number]:
             path, _, rest = hit.partition(":")
@@ -159,13 +269,17 @@ def build_work_order(guides: list[Guide], report: str, code: CodeView) -> WorkOr
     # most specific first when trimming, then in file order for reading
     check_items = sorted(list(checks.values())[:MAX_CHECKS], key=lambda i: (i.file, i.line))
 
-    text, referenced = _render(guides, sections, items, check_items, report)
+    codemod_items = list(rewritten.values())
+    text, referenced = _render(guides, sections, items, codemod_items, check_items, report)
+    flagged = [(i.file, i.anchor or i.code) for i in [*codemod_items, *check_items]]
+    flagged = [(f, c) for f, c in flagged if c]
     return WorkOrder(
         text=text,
         errors=len(items),
         matched=sum(1 for i in items if i.sections),
-        checks=len(check_items),
+        checks=len(check_items) + len(codemod_items),
         sections=referenced,
+        flagged=list(dict.fromkeys(flagged)),
     )
 
 
@@ -173,15 +287,34 @@ def _render(
     guides: list[Guide],
     sections: list[Section],
     items: list[Item],
+    rewritten: list[Item],
     checks: list[Item],
     report: str,
 ) -> tuple[str, list[int]]:
     by_number = {s.number: s for s in sections}
+    shown_example: dict[tuple[int, str], int] = {}  # (section, example) -> item number showing it
 
     def refs(numbers: list[int]) -> str:
         if not numbers:
             return "no section matched: see the section list, read_guide(n) or api_lookup"
         return "; ".join(f"[{n}] {by_number[n].title}" for n in numbers)
+
+    def example(k: int, item: Item) -> list[str]:
+        """Per section of the item, the guide example closest to its code; each shown once."""
+        code = " ".join([*item.context, item.code, item.before or ""])
+        lines: list[str] = []
+        for n in item.sections:
+            points, ex = scored_example(by_number[n].text, code)
+            if not points:
+                continue
+            if (n, ex) in shown_example:
+                lines.append(f"   guide example [{n}]: as in item {shown_example[n, ex]}")
+                continue
+            shown_example[n, ex] = k
+            if len(ex) > EXAMPLE_CHARS:
+                ex = ex[:EXAMPLE_CHARS].rsplit("\n", 1)[0]
+            lines += [f"   guide example [{n}]:", *(f"     {ln}" for ln in ex.splitlines())]
+        return lines
 
     out = [
         "Work order. Warden matched the errors and your code to the official migration guide by "
@@ -197,31 +330,57 @@ def _render(
             "No official migration guide was found for this upgrade: use api_lookup on the new "
             "version's type definitions, and read_release_notes."
         )
+    k = 0
     if items:
-        out.append("\nErrors after the codemod (fix these first):")
-        for k, i in enumerate(items, start=1):
+        out.append(
+            "\nErrors after the codemod (fix these first; the cause may be a line above the "
+            "error, and an explicit type argument or cast only hides it):"
+        )
+        for i in items:
+            k += 1
             out.append(f"{k}. {i.file}:{i.line} {i.error[:220]}")
+            for ln in i.context:
+                out.append(f"   above: {ln.strip()[:160]}")
             if i.code:
                 out.append(f"   code: {i.code[:160]}")
             out.append(f"   guide: {refs(i.sections)}")
+            out.extend(example(k, i))
     elif report.startswith("FAILED"):
         failing = [ln.strip() for ln in report.splitlines() if _FAILING_TEST.search(ln)][:10]
         out.append("\nThe code compiles; these tests fail:")
         out.extend(f"- {ln[:200]}" for ln in failing)
+    if rewritten:
+        out.append(
+            "\nThe codemod rewrote these lines; check the new code keeps the old behaviour "
+            "(messages, accepted values):"
+        )
+        for i in rewritten:
+            k += 1
+            out.append(f"{k}. {i.file}:{i.line}")
+            out.append(f"   before: {(i.before or '')[:160]}")
+            out.append(f"   now:    {i.code[:160] or '(line removed)'}")
+            out.append(f"   guide: {refs(i.sections)}")
+            out.extend(example(k, i))
     if checks:
         out.append("\nCheck these lines too (no error, but the guide says this API changed):")
-        start = len(items) + 1
-        for k, i in enumerate(checks, start=start):
+        for i in checks:
+            k += 1
             out.append(f"{k}. {i.file}:{i.line} code: {i.code[:160]}")
             out.append(f"   guide: {refs(i.sections)}")
+            out.extend(example(k, i))
+    if rewritten or checks:
+        out.append(
+            "Warden holds your first git_push until each of these lines is fixed or looked at "
+            "again."
+        )
 
     referenced: list[int] = []
-    for i in [*items, *checks]:
+    for i in [*items, *rewritten, *checks]:
         for n in i.sections:
             if n not in referenced:
                 referenced.append(n)
     if referenced:
-        out.append("\nGuide sections referenced above:")
+        out.append("\nGuide sections referenced above (read_guide(n) for the full text):")
         budget = REFERENCED_CHARS
         for n in referenced:
             body = by_number[n].text
@@ -229,8 +388,7 @@ def _render(
                 body = body[:REFERENCED_SECTION_CHARS].rsplit("\n", 1)[0]
                 body += f"\n[... read_guide({n}) for the rest]"
             if len(body) > budget:
-                out.append(f"[{n}] {by_number[n].title}: read_guide({n})")
-                continue
+                continue  # cited by number in the items above; read_guide(n) has it
             out.append(body)
             budget -= len(body)
     if sections:

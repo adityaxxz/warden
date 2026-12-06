@@ -5,6 +5,7 @@ version, `npm test` passes when every expectation (path -> required text) holds,
 searches the in-memory files. A killed sandbox raises `SandboxGone` like the real wrapper does.
 """
 
+import difflib
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -67,6 +68,26 @@ class FakeSandbox:
                 elif original != content:
                     lines.append(f" M {path}")
             return CommandOutput(0, "\n".join(lines), "")
+        if cmd.startswith("git diff -U0"):  # src_diff (D-31): what changed since the clone
+            prefix = shlex.split(cmd.split(" | head")[0])[-1].rstrip("/") + "/"
+            parts: list[str] = []
+            for full, content in sorted(self.files.items()):
+                path = full.removeprefix(REPO_DIR + "/")
+                original = self.provider.repo_files.get(path)
+                if not path.startswith(prefix) or original is None or original == content:
+                    continue
+                parts.extend(
+                    ln.rstrip("\n")
+                    for ln in difflib.unified_diff(
+                        original.splitlines(),
+                        content.splitlines(),
+                        f"a/{path}",
+                        f"b/{path}",
+                        n=0,
+                        lineterm="",
+                    )
+                )
+            return CommandOutput(0, "\n".join(parts), "")
         if cmd.startswith("git checkout -- "):
             for path in shlex.split(cmd)[3:]:
                 self.files[f"{REPO_DIR}/{path}"] = self.provider.repo_files[path]

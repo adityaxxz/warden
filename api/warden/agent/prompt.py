@@ -25,7 +25,7 @@ STALL_NUDGE = (
 def repeat_notice(tool: str, step: int) -> str:
     return (
         f"not run again: you already called {tool} with exactly these arguments at step "
-        f"{step} and no file has changed since, so the result would be the same. Use what "
+        f"{step} and nothing it reads has changed since, so the result would be the same. Use what "
         "you learned then (it is in your history or the summary) and edit the code."
     )
 

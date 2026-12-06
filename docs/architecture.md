@@ -57,7 +57,7 @@ sequenceDiagram
         alt allow
             W->>T: execute with idempotency key job:step:index
         else deny
-            W-->>W: tool result names the rule; the agent picks another route
+            W-->>W: tool result names the rule, so the agent picks another route
         else ask
             W-->>W: job ends as blocked (approval inbox in Phase 3)
         end

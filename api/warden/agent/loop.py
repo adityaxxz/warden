@@ -48,6 +48,7 @@ from warden.policy.models import Bump
 from warden.tools.base import (
     CiLookup,
     DiffSource,
+    FlaggedLines,
     JobStats,
     ToolBackend,
     ToolResult,
@@ -68,11 +69,44 @@ _REPEATABLE = frozenset(
 )
 
 
+# Reads that no source edit can change (the guide, the release notes, installed type definitions
+# unless the dependencies change).
+_STABLE = frozenset({"read_guide", "read_release_notes", "api_lookup"})
+_DEPENDENCY_FILES = frozenset({"package.json", "package-lock.json"})
+
+
 def _signature(call: ToolCall) -> str | None:
     """Identity of a read-only call whose result only changes when a file changes."""
     if call.name not in _REPEATABLE:
         return None
     return call.name + json.dumps(call.arguments, sort_keys=True, default=str)
+
+
+def forget_after_write(seen: dict[str, int], call: ToolCall) -> None:
+    """A file was written: forget the earlier reads it can change (D-31). Reading another file
+    again would return the same text, so those stay remembered; tests and searches always go."""
+    path = str(call.arguments.get("path", ""))
+    for sig in list(seen):
+        name, _, args = sig.partition("{")
+        if name == "read_file":
+            if json.loads("{" + args).get("path") != path:
+                continue
+        elif name == "api_lookup":
+            if path not in _DEPENDENCY_FILES:
+                continue
+        elif name in _STABLE:
+            continue
+        del seen[sig]
+
+
+def hold_notice(left: list[tuple[str, str]]) -> str:
+    lines = "\n".join(f"- {path}: {code.strip()[:160]}" for path, code in left)
+    return (
+        f"not pushed yet: the work order flagged these {len(left)} line(s) and they are "
+        f"unchanged:\n{lines}\nCheck each against its guide section (the work order shows it; "
+        "read_guide(n) has the full text). Fix the ones the new version breaks. If every remaining "
+        "line is correct as it is, call git_push again: Warden holds the push only once."
+    )
 
 
 class AgentTask(BaseModel):
@@ -97,6 +131,9 @@ class AgentTask(BaseModel):
     progress_guard: bool = False
     # Advisor (D-28): provider for the review before the first open_pr; None means off.
     advisor: ProviderName | None = None
+    # Work-order lines to check (D-31): (file, code). The first git_push is held once while any
+    # of them is unchanged.
+    flagged: list[tuple[str, str]] = Field(default_factory=list[tuple[str, str]])
 
 
 class AgentResult(BaseModel):
@@ -180,8 +217,10 @@ def run_tool_step(
     policy: dict[str, Any],
     bump: Bump | None,
     stats: dict[str, Any] | None = None,
+    flagged: list[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Validate, gate and (if allowed) execute one tool call, then audit it.
+    """Validate, gate and (if allowed) execute one tool call, then audit it. With `flagged`
+    (D-31), a git_push is held while any of those work-order lines is unchanged.
 
     Idempotent under re-runs: same idempotency key for the side effect, same key for the audit row.
     """
@@ -211,6 +250,13 @@ def run_tool_step(
                 )
             elif tc.name == FINISH:
                 result = ToolResult(ok=True, output="job finished")
+            elif (
+                flagged
+                and tc.name == "git_push"
+                and isinstance(backend, FlaggedLines)
+                and (left := backend.unchanged_lines([(f, c) for f, c in flagged]))
+            ):
+                result = ToolResult(ok=False, output=hold_notice(left))
             else:
                 result = _execute(backend, tc.name, args, key, stats)
         if len(result.output) > output_chars:
@@ -468,6 +514,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
     requests = 0
     seen: dict[str, int] = {}  # progress guard: read-only call signature -> step it ran at
     reviewed = False  # advisor review (D-28): once per job, on the first open_pr
+    held = False  # flagged-lines hold (D-31): once per job, on the first git_push
     idle_turns = 0  # progress guard: turns since the last successful write_file
     nudged = False
     compactions: list[CompactionRecord] = []
@@ -557,9 +604,19 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                     continue
             stats = JobStats(steps=step, llm_requests=requests, tokens=tokens).model_dump()
             call_json = call.model_dump(mode="json")
+            hold: list[tuple[str, str]] | None = None
+            if task.flagged and call.name == "git_push" and not held:
+                held, hold = True, task.flagged
             step_out = _StepOut.model_validate(
                 run_tool_step(
-                    step, index, call_json, limits.tool_output_chars, policy, task.bump, stats
+                    step,
+                    index,
+                    call_json,
+                    limits.tool_output_chars,
+                    policy,
+                    task.bump,
+                    stats,
+                    hold,
                 )
             )
             out, decision = step_out.result, step_out.decision
@@ -613,7 +670,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             if task.progress_guard:
                 if call.name in FILE_WRITE_TOOLS and out.ok:
                     wrote = True
-                    seen.clear()  # the files changed: every earlier result may differ now
+                    forget_after_write(seen, call)
                 elif sig is not None:
                     seen[sig] = step
             if call.name == FINISH and out.ok:

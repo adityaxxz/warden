@@ -56,6 +56,13 @@ class DiffSource(Protocol):
     def review_diff(self) -> str: ...
 
 
+@runtime_checkable
+class FlaggedLines(Protocol):
+    """A backend that can tell which flagged lines the job has not changed (D-31 push hold)."""
+
+    def unchanged_lines(self, flagged: list[tuple[str, str]]) -> list[tuple[str, str]]: ...
+
+
 class JobStats(BaseModel):
     """The job's usage so far, visible to a backend while a tool runs (the PR body reports it)."""
 

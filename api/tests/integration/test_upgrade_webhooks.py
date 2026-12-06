@@ -678,3 +678,69 @@ def test_no_guide_still_gives_a_work_order_and_api_lookup_reports_a_missing_name
     tool_text = [str(m.content) for m in fake.requests[2].messages if m.role == "tool"]
     assert any("no declaration of deepPartial" in t for t in tool_text)
     assert any("No official migration guide was found" in t for t in tool_text)
+
+
+# --- D-31: codemod rewrites in the work order, the push hold, silencing edits ---------------------
+
+D31_GUIDE = """# Migration guide
+
+## Error customization
+
+### drops `invalid_type_error`
+
+Use the `error` param instead.
+
+```diff
+-z.number({ invalid_type_error: "Not a number" })
++z.number({ error: "Not a number" })
+```
+"""
+
+
+def test_codemod_rewrite_is_flagged_the_first_push_is_held_once_and_silencing_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CI_START_GRACE_S", "1")
+    get_settings.cache_clear()
+    world.docs.pages[GUIDE_OVERRIDES[("zod", 4)].url] = D31_GUIDE
+    world.sandbox.repo_files["src/profile.ts"] = (
+        'age: z.number({ invalid_type_error: "Age must be a number" }),\n'
+    )
+    world.sandbox.codemod_edits = {
+        "src/errors.ts": "x = err.issues\n",
+        "src/profile.ts": "age: z.int(),\n",  # the codemod dropped the custom message
+    }
+    fake = _script(
+        [
+            tool_reply(
+                "replace_in_file",
+                "c1",
+                path="src/errors.ts",
+                old_text="x = err.issues",
+                new_text="x = err.issues as any",
+            ),
+            tool_reply("git_push", "c2", branch=BRANCH),
+            tool_reply("git_push", "c3", branch=BRANCH),
+            tool_reply("wait_for_ci", "c4", branch=BRANCH),
+            tool_reply("open_pr", "c5", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c6", status="succeeded", summary="fixed"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "succeeded"
+
+    brief = str(fake.requests[0].messages[0].content) + str(fake.requests[0].messages[1].content)
+    assert "The codemod rewrote these lines" in brief
+    assert 'before: age: z.number({ invalid_type_error: "Age must be a number" }),' in brief
+    assert "now:    age: z.int()," in brief
+    assert "guide example [2]:" in brief and '+z.number({ error: "Not a number" })' in brief
+    knowledge = next(r for r in list_audit(world.job_id) if r.action == "knowledge")
+    assert knowledge.result is not None and "(1 held at the first push)" in knowledge.result
+
+    tool_text = [str(m.content) for m in fake.requests[-1].messages if m.role == "tool"]
+    assert tool_text[0].startswith("error: edit to src/errors.ts rejected: it adds `as any`")
+    assert tool_text[1].startswith("error: not pushed yet: the work order flagged these 1 line(s)")
+    assert "- src/profile.ts: age: z.int()," in tool_text[1]
+    assert tool_text[2].startswith("pushed")  # the second push goes through
+    tree = world.github.trees[world.github.commits[world.github.refs[BRANCH]]["tree"]]
+    assert tree["src/errors.ts"] == "x = err.issues\n"  # the silencing edit never landed

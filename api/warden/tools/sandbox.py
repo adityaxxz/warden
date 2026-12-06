@@ -33,6 +33,7 @@ from warden.integrations.e2b_sandbox import (
     SandboxProvider,
 )
 from warden.tools.base import ToolError, ToolResult
+from warden.tools.edit_checks import silencing_edit, silencing_message
 from warden.tools.specs import (
     ReadFileArgs,
     ReplaceInFileArgs,
@@ -45,6 +46,7 @@ T = TypeVar("T")
 
 REPO_DIR = "/home/user/repo"
 MAX_SEARCH_MATCHES = 20
+MAX_DIFF_CHARS = 60_000
 API_LOOKUP_CHARS = 3_500
 _SEP = "@@WARDEN-LINE@@"
 _IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]{0,80}")
@@ -311,6 +313,12 @@ class SandboxBackend:
 
     def _write_file(self, a: WriteFileArgs) -> str:
         path = safe_path(a.path)
+        try:
+            current = self._read_file(ReadFileArgs(path=path))
+        except ToolError:
+            current = ""  # a new file
+        if why := silencing_edit(current, a.content):
+            raise ToolError(silencing_message(path, why))
         self._call(lambda h: h.write(f"{REPO_DIR}/{path}", a.content))
         db.save_workspace_file(self.job_id, path, a.content)
         return f"wrote {len(a.content)} characters to {path}"
@@ -331,6 +339,8 @@ class SandboxBackend:
                 "is unique"
             )
         updated = current.replace(a.old_text, a.new_text, 1)
+        if why := silencing_edit(current, updated):
+            raise ToolError(silencing_message(path, why))
         self._call(lambda h: h.write(f"{REPO_DIR}/{path}", updated))
         db.save_workspace_file(self.job_id, path, updated)
         return f"replaced 1 occurrence in {path} ({len(current)} -> {len(updated)} characters)"
@@ -392,6 +402,12 @@ class SandboxBackend:
         out = self._call(lambda h: h.run(cmd, cwd=REPO_DIR, timeout_s=30)).stdout
         chunks = [c.strip("\n") for c in out.split(_SEP)]
         return [(chunks[i] if i < len(chunks) else "").split("\n")[0] for i in range(len(refs))]
+
+    def src_diff(self, prefix: str = "src") -> str:
+        """`git diff -U0` of the working tree under `prefix`: after the codemod and before the
+        agent, exactly what the codemod rewrote (D-31)."""
+        cmd = f"git diff -U0 --no-color -- {shlex.quote(prefix)} | head -c {MAX_DIFF_CHARS}"
+        return self._call(lambda h: h.run(cmd, cwd=REPO_DIR, timeout_s=30)).stdout
 
     def grep_code(self, pattern: str) -> list[str]:
         """`path:line:text` for tracked source lines matching an extended regex (tests excluded)."""

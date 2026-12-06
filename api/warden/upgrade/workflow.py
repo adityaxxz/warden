@@ -155,6 +155,8 @@ RULES = [
     "Never delete or weaken a check (validation, error handling) to make the code compile; find "
     "the new API that does the same job, for example in the package's type definitions under "
     "node_modules/<package>.",
+    "Never silence a type error with an explicit type argument, a cast, any or @ts-ignore: the "
+    "error means the new version reads the code differently, so fix the cause.",
 ]
 
 
@@ -169,10 +171,11 @@ Plan:
 the codemod and matched each error and changed API to the official migration guide. Without a work
 order, run_tests first.
 2. Fix item by item: read_file, then replace_in_file for each change (exact, unique text). Use
-write_file only for a new file. If an item has no guide section, use read_guide (the official
-migration guide) or api_lookup (the new version's type definitions); search_code is for your own
-code only.
-3. run_tests again; repeat step 2 until it passes.
+write_file only for a new file. Follow the guide example shown with the item. If an item has no
+guide section, use read_guide (the official migration guide) or api_lookup (the new version's type
+definitions); search_code is for your own code only.
+3. run_tests again; repeat step 2 until it passes. Passing tests do not cover every item: also go
+through the lines the work order asks you to check (the codemod's rewrites included).
 4. git_push to branch {branch}, then wait_for_ci with that branch. If CI fails, fix and push again.
 5. When CI passes, open_pr from {branch} into {row.base_branch}. Title: "Fix breaking changes from \
 {row.title}". Body: one short bullet per breaking change you handled and how.
@@ -286,7 +289,9 @@ def upgrade_workflow(trigger_json: dict[str, Any]) -> dict[str, Any]:
             return {"status": "skipped", "reason": triage["skip"]}
     task = dict(triage["task"])
     task["goal"] = str(task["goal"]) + codemod_note(codemod_step())
-    task["goal"] = str(task["goal"]) + work_order_note(knowledge_step())
+    knowledge = knowledge_step()
+    task["goal"] = str(task["goal"]) + work_order_note(knowledge)
+    task["flagged"] = knowledge.get("flagged", [])
     if task.get("advisor"):
         task["goal"] = str(task["goal"]) + _advisor_plan(task)
     return run_agent_job(task, kind="upgrade")
@@ -309,7 +314,12 @@ def knowledge_step() -> dict[str, Any]:
         guides = []
     try:
         report = backend.execute("run_tests", parse_args("run_tests", {}), None).output
-        order = build_work_order(guides, report.removeprefix("ok: "), backend.workspace)
+        try:
+            diff = backend.workspace.src_diff()
+        except Exception:  # the codemod items are a help; the work order stands without them
+            log.warning("codemod diff unavailable", exc_info=True)
+            diff = ""
+        order = build_work_order(guides, report.removeprefix("ok: "), backend.workspace, diff)
     except Exception as e:
         log.exception("work order failed")
         write_audit(
@@ -326,7 +336,8 @@ def knowledge_step() -> dict[str, Any]:
     summary = (
         f"{len(guides)} guide(s), {sum(len(g.sections) for g in guides)} sections; "
         f"{order.errors} errors ({order.matched} matched to a section), {order.checks} lines to "
-        f"check; sections {order.sections}; sources: {sources}"
+        f"check ({len(order.flagged)} held at the first push); sections {order.sections}; "
+        f"sources: {sources}"
     )
     write_audit(
         job_id=job_id,
@@ -341,7 +352,11 @@ def knowledge_step() -> dict[str, Any]:
         call_key=f"{job_id}:0:knowledge",
     )
     log.info("work order built", extra={"errors": order.errors, "matched": order.matched})
-    return {"text": order.text, "passed": report.startswith("ok: PASSED")}
+    return {
+        "text": order.text,
+        "passed": report.startswith("ok: PASSED"),
+        "flagged": [list(f) for f in order.flagged],
+    }
 
 
 def work_order_note(knowledge: dict[str, Any]) -> str:
