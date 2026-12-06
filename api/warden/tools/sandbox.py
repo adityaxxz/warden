@@ -405,7 +405,7 @@ class SandboxBackend:
 
     def src_diff(self, prefix: str = "src") -> str:
         """`git diff -U0` of the working tree under `prefix`: after the codemod and before the
-        agent, exactly what the codemod rewrote (D-31)."""
+        agent, exactly what the codemod rewrote (D-36)."""
         cmd = f"git diff -U0 --no-color -- {shlex.quote(prefix)} | head -c {MAX_DIFF_CHARS}"
         return self._call(lambda h: h.run(cmd, cwd=REPO_DIR, timeout_s=30)).stdout
 

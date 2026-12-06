@@ -1,4 +1,4 @@
-"""D-31: codemod rewrites and route lines in the work order, guide examples, the push hold, and
+"""D-36: codemod rewrites and route lines in the work order, guide examples, the push hold, and
 edits that only silence the compiler."""
 
 import json
@@ -154,23 +154,24 @@ def test_work_order_shows_the_route_above_the_error_codemod_rewrites_and_flags_t
     text = order.text
     # the error, with the line above it, both sections and the guide's own fix for `?`
     assert '   above: app.get("/archive/:month?", (req, res) => {' in text
-    assert "guide: [3] Changed > req.params; [2] Changed > Path route matching syntax" in text
+    assert "guide: [3] req.params; [2] Path route matching syntax" in text
     assert "     +app.get('/:file{.:ext}', async (req, res) => {" in text
     # the codemod's rewrite, old and new, with the section about the dropped param
     assert "The codemod rewrote these lines" in text
     assert '   before: age: z.number({ invalid_type_error: "Age must be a number" }),' in text
     assert "   now:    age: z.int()," in text
     assert '     +z.number({ error: "Not a number" })' in text
-    # silent route changes become checks; the error's own line is not repeated as a check
-    assert 'src/archive.ts:2 code: app.get("/archive/:month?", (req, res) => {' in text
+    # the route above the error is shown with it (and flagged), not repeated as a check;
+    # a silent route change elsewhere becomes a check
+    assert "src/archive.ts:2 code:" not in text
     assert "src/files.ts:1 code:" in text and "+app.get('/*splat'" in text
     assert "Warden holds your first git_push" in text
     assert order.flagged == [
+        ("src/archive.ts", 'app.get("/archive/:month?", (req, res) => {'),  # the error's cause
         ("src/profile.ts", "age: z.int(),"),
-        ("src/archive.ts", 'app.get("/archive/:month?", (req, res) => {'),
         ("src/files.ts", 'app.get("/files/*", (req, res) => {'),
     ]
-    assert order.checks == 3
+    assert order.checks == 2
 
 
 def test_parent_headings_and_patterns_all_over_the_code_raise_no_checks() -> None:

@@ -83,8 +83,10 @@ class Settings(BaseSettings):
     # Agent loop (Checkpoint 2.1). A step is one LLM turn plus the tool calls it asked for.
     agent_max_steps: int = 30
     # Total tokens (input + output, as reported by providers) one job may spend. 30 steps at the
-    # 12K context budget would be about 360K; 150K keeps a runaway job well inside daily quotas.
-    agent_job_token_cap: int = 150_000
+    # 12K context budget would be about 360K. 250K fits the 30-step cap at the 6-8K a turn that
+    # upgrade jobs use with their work order (150K ran out at about 20 turns, live runs 9 and 10);
+    # Gemini's free tier limits requests per day, not tokens, so this costs no quota.
+    agent_job_token_cap: int = 250_000
     agent_max_output_tokens: int = 1_024
     # Tool output is cut to this many characters before it goes back to the model.
     agent_tool_output_chars: int = 4_000

@@ -1,4 +1,4 @@
-"""Edits that hide a compiler error instead of fixing it (D-31).
+"""Edits that hide a compiler error instead of fixing it (D-36).
 
 After a major upgrade, a type error is the new version saying the code means something else now.
 An edit whose only change is an explicit type argument (`app.get<{ id: string }>(...)`), a cast

@@ -649,8 +649,8 @@ def test_work_order_from_the_official_guide_reaches_the_agent_and_its_tools(
     brief = str(fake.requests[0].messages[0].content) + str(fake.requests[0].messages[1].content)
     assert "Work order. Warden matched the errors and your code" in brief
     assert "src/errors.ts:1 code: for (const issue of err.errors) {}" in brief  # a check item
-    assert "[2] `ZodError` > drops `.errors`" in brief
-    assert "Use `.issues` instead." in brief  # the section, verbatim
+    assert "[2] drops `.errors`" in brief
+    assert "guide [2] says: This API was an alias for `.issues` in Zod v3" in brief
 
     tool_text = [str(m.content) for m in fake.requests[3].messages if m.role == "tool"]
     assert any(
@@ -680,7 +680,7 @@ def test_no_guide_still_gives_a_work_order_and_api_lookup_reports_a_missing_name
     assert any("No official migration guide was found" in t for t in tool_text)
 
 
-# --- D-31: codemod rewrites in the work order, the push hold, silencing edits ---------------------
+# --- D-36: codemod rewrites in the work order, the push hold, silencing edits ---------------------
 
 D31_GUIDE = """# Migration guide
 

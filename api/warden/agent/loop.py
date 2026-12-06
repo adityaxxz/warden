@@ -83,7 +83,7 @@ def _signature(call: ToolCall) -> str | None:
 
 
 def forget_after_write(seen: dict[str, int], call: ToolCall) -> None:
-    """A file was written: forget the earlier reads it can change (D-31). Reading another file
+    """A file was written: forget the earlier reads it can change (D-36). Reading another file
     again would return the same text, so those stay remembered; tests and searches always go."""
     path = str(call.arguments.get("path", ""))
     for sig in list(seen):
@@ -131,7 +131,7 @@ class AgentTask(BaseModel):
     progress_guard: bool = False
     # Advisor (D-28): provider for the review before the first open_pr; None means off.
     advisor: ProviderName | None = None
-    # Work-order lines to check (D-31): (file, code). The first git_push is held once while any
+    # Work-order lines to check (D-36): (file, code). The first git_push is held once while any
     # of them is unchanged.
     flagged: list[tuple[str, str]] = Field(default_factory=list[tuple[str, str]])
 
@@ -220,7 +220,7 @@ def run_tool_step(
     flagged: list[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Validate, gate and (if allowed) execute one tool call, then audit it. With `flagged`
-    (D-31), a git_push is held while any of those work-order lines is unchanged.
+    (D-36), a git_push is held while any of those work-order lines is unchanged.
 
     Idempotent under re-runs: same idempotency key for the side effect, same key for the audit row.
     """
@@ -514,7 +514,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
     requests = 0
     seen: dict[str, int] = {}  # progress guard: read-only call signature -> step it ran at
     reviewed = False  # advisor review (D-28): once per job, on the first open_pr
-    held = False  # flagged-lines hold (D-31): once per job, on the first git_push
+    held = False  # flagged-lines hold (D-36): once per job, on the first git_push
     idle_turns = 0  # progress guard: turns since the last successful write_file
     nudged = False
     compactions: list[CompactionRecord] = []

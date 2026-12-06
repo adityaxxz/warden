@@ -254,14 +254,16 @@ def test_work_order_matches_errors_and_flags_silent_changes_by_exact_names() -> 
     assert (order.errors, order.matched) == (3, 1)
     assert "1. src/errors.ts:2 TS2339 Property 'errors'" in text
     assert "code: for (const i of err.errors) {}" in text
-    assert "guide: [2] `ZodError` > drops `.errors`" in text
+    assert "guide: [2] drops `.errors`" in text
     assert "3. src/weird.ts:1" in text and "no section matched" in text
     # silent changes: no error, but the line uses an API whose section title says it changed
     assert "src/pricing.ts:1 code: export const Price = z.number().min(0);" in text
-    assert "[4] `z.number()` > no infinite values" in text
+    assert "[4] no infinite values" in text
     assert "src/greeting.ts:1" in text and "[5] Pluralized method names" in text
     assert "test/pricing.test.ts" not in text  # tests are never work items
-    assert "Use `.issues` instead." in text  # referenced sections quoted verbatim
+    assert "     +err.issues" in text  # the guide's own example, once
+    assert text.count("+err.issues") == 1
+    assert "guide [4] says: `POSITIVE_INFINITY` is rejected now." in text  # no example: gist
     assert "All guide sections (read_guide(n) to read one): [1] `ZodError`" in text
     assert "Guide: Zod 4 guide, https://zod.dev/v4/changelog (sha256 aaaaaaaaaaaa" in text
 

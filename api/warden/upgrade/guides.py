@@ -16,7 +16,7 @@ from typing import Any, cast
 from warden.integrations.docs_source import DocsFetcher, github_repo, npm_metadata_url, raw_url
 
 SECTION_CHARS = 2_500
-EXAMPLE_LINES = 5
+EXAMPLE_LINES = 4
 MAX_GUIDES = 2
 
 

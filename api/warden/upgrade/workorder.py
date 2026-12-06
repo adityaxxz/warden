@@ -1,4 +1,4 @@
-"""Work order (D-30, D-31): match test errors and source lines to official guide sections, exactly.
+"""Work order (D-30, D-36): match test errors and source lines to official guide sections, exactly.
 
 No model and no similarity search: an error names an identifier ("Property 'deepPartial' does not
 exist"), and a guide section names the same identifier in its heading. Changes the compiler cannot
@@ -19,10 +19,9 @@ MAX_CHECKS = 10
 MAX_CODEMOD_ITEMS = 10
 SPECIFIC_HITS = 8  # a pattern found on more lines than this is too general to point at a change
 CONTEXT_LINES = 2  # lines above an error: the cause is often there (a route path, a schema)
-REFERENCED_CHARS = 1_000
-REFERENCED_SECTION_CHARS = 600
-TOC_CHARS = 700
-EXAMPLE_CHARS = 400
+TOC_CHARS = 500
+EXAMPLE_CHARS = 360
+GIST_CHARS = 200
 
 _FILE = re.compile(r"^(\S+\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs))$")
 _ERROR = re.compile(r"^\s+line (\d+): (TS\d+) (.*)$")
@@ -89,7 +88,7 @@ class WorkOrder:
     checks: int
     sections: list[int]
     # (file, current code) of every line to check (silent changes and codemod rewrites): the
-    # first git_push is held until each was changed or looked at again (D-31).
+    # first git_push is held until each was changed or looked at again (D-36).
     flagged: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
 
 
@@ -155,6 +154,23 @@ def parse_codemod_diff(diff: str) -> list[tuple[str, int, str, str, str]]:
     return [row for row in out if row[0] and row[2].strip()]
 
 
+def _gist(section: Section) -> str:
+    """The section's first sentence of prose (not code, not a heading), cut to GIST_CHARS."""
+    fence = False
+    for ln in section.text.splitlines()[1:]:
+        stripped = ln.strip()
+        if stripped.startswith(("```", "~~~")):
+            fence = not fence
+            continue
+        if fence or not stripped or stripped.startswith(("#", "<", "|")):
+            continue
+        text = stripped.lstrip("-* ")
+        end = text.find(". ")
+        sentence = text if end < 0 else text[: end + 1]
+        return sentence if len(sentence) <= GIST_CHARS else sentence[:GIST_CHARS].rsplit(" ", 1)[0]
+    return ""
+
+
 def _has_body(section: Section) -> bool:
     return any(ln.strip() for ln in section.text.splitlines()[1:])
 
@@ -173,6 +189,7 @@ def build_work_order(
     guides: list[Guide], report: str, code: CodeView, codemod_diff: str = ""
 ) -> WorkOrder:
     sections = all_sections(guides)
+    by_number = {s.number: s for s in sections}
     errors = parse_errors(report)
 
     # Old-API patterns found in the code; only specific ones (few hits) count as evidence.
@@ -220,6 +237,19 @@ def build_work_order(
         items.append(Item(file, line, text.strip(), message, _rank(scores), above))
 
     covered = {(i.file, i.line) for i in items}
+    # Lines above an error that use an API one of its sections names: shown with the error
+    # already, and likely its cause, so they are flagged rather than listed again as checks.
+    causes: list[tuple[str, str]] = []
+    for i in items:
+        for ln in i.context:
+            hit = any(
+                by_number[n].search and re.search(by_number[n].search, ln) for n in i.sections
+            )
+            if hit:
+                causes.append((i.file, ln.strip()))
+        for k in range(1, CONTEXT_LINES + 1):
+            covered.add((i.file, i.line - k))
+    error_sections = {n for i in items for n in i.sections}
     # Sections that can raise a check: their title says something changed, they have a body of
     # their own (not just a parent heading like "z.string() updates"), and their pattern is not
     # all over the code.
@@ -257,7 +287,9 @@ def build_work_order(
 
     checks: dict[tuple[str, int], Item] = {}
     changed = [n for n in specific if n in telling]
-    for number in sorted(changed, key=lambda n: (len(specific[n]), n)):
+    # sections that explained an error first (proven relevant), then the most specific
+    ranked = sorted(changed, key=lambda n: (n not in error_sections, len(specific[n]), n))
+    for number in ranked:
         for hit in specific[number]:
             path, _, rest = hit.partition(":")
             num, _, text = rest.partition(":")
@@ -271,7 +303,7 @@ def build_work_order(
 
     codemod_items = list(rewritten.values())
     text, referenced = _render(guides, sections, items, codemod_items, check_items, report)
-    flagged = [(i.file, i.anchor or i.code) for i in [*codemod_items, *check_items]]
+    flagged = causes + [(i.file, i.anchor or i.code) for i in [*codemod_items, *check_items]]
     flagged = [(f, c) for f, c in flagged if c]
     return WorkOrder(
         text=text,
@@ -292,25 +324,27 @@ def _render(
     report: str,
 ) -> tuple[str, list[int]]:
     by_number = {s.number: s for s in sections}
-    shown_example: dict[tuple[int, str], int] = {}  # (section, example) -> item number showing it
+    shown: set[tuple[int, str]] = set()  # (section, example) already in the work order
 
     def refs(numbers: list[int]) -> str:
         if not numbers:
             return "no section matched: see the section list, read_guide(n) or api_lookup"
-        return "; ".join(f"[{n}] {by_number[n].title}" for n in numbers)
+        return "; ".join(f"[{n}] {by_number[n].title.rsplit(' > ', 1)[-1]}" for n in numbers)
 
     def example(k: int, item: Item) -> list[str]:
-        """Per section of the item, the guide example closest to its code; each shown once."""
+        """Per section of the item, once per job: the guide example closest to its code, or the
+        section's first sentence when it has no example. Later items cite the number only."""
         code = " ".join([*item.context, item.code, item.before or ""])
         lines: list[str] = []
         for n in item.sections:
             points, ex = scored_example(by_number[n].text, code)
+            if (n, ex) in shown:  # each distinct example (or gist) once per work order
+                continue
+            shown.add((n, ex))
             if not points:
+                if gist := _gist(by_number[n]):
+                    lines.append(f"   guide [{n}] says: {gist}")
                 continue
-            if (n, ex) in shown_example:
-                lines.append(f"   guide example [{n}]: as in item {shown_example[n, ex]}")
-                continue
-            shown_example[n, ex] = k
             if len(ex) > EXAMPLE_CHARS:
                 ex = ex[:EXAMPLE_CHARS].rsplit("\n", 1)[0]
             lines += [f"   guide example [{n}]:", *(f"     {ln}" for ln in ex.splitlines())]
@@ -333,8 +367,8 @@ def _render(
     k = 0
     if items:
         out.append(
-            "\nErrors after the codemod (fix these first; the cause may be a line above the "
-            "error, and an explicit type argument or cast only hides it):"
+            "\nErrors after the codemod (fix these first; the cause may be on a line above; a "
+            "type argument or cast only hides it):"
         )
         for i in items:
             k += 1
@@ -380,17 +414,7 @@ def _render(
             if n not in referenced:
                 referenced.append(n)
     if referenced:
-        out.append("\nGuide sections referenced above (read_guide(n) for the full text):")
-        budget = REFERENCED_CHARS
-        for n in referenced:
-            body = by_number[n].text
-            if len(body) > REFERENCED_SECTION_CHARS:
-                body = body[:REFERENCED_SECTION_CHARS].rsplit("\n", 1)[0]
-                body += f"\n[... read_guide({n}) for the rest]"
-            if len(body) > budget:
-                continue  # cited by number in the items above; read_guide(n) has it
-            out.append(body)
-            budget -= len(body)
+        out.append("read_guide(n) gives any section above in full.")
     if sections:
         toc = "; ".join(f"[{s.number}] {s.title}" for s in sections)
         if len(toc) > TOC_CHARS:

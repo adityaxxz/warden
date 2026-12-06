@@ -68,7 +68,7 @@ class FakeSandbox:
                 elif original != content:
                     lines.append(f" M {path}")
             return CommandOutput(0, "\n".join(lines), "")
-        if cmd.startswith("git diff -U0"):  # src_diff (D-31): what changed since the clone
+        if cmd.startswith("git diff -U0"):  # src_diff (D-36): what changed since the clone
             prefix = shlex.split(cmd.split(" | head")[0])[-1].rstrip("/") + "/"
             parts: list[str] = []
             for full, content in sorted(self.files.items()):

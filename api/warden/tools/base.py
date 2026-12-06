@@ -58,7 +58,7 @@ class DiffSource(Protocol):
 
 @runtime_checkable
 class FlaggedLines(Protocol):
-    """A backend that can tell which flagged lines the job has not changed (D-31 push hold)."""
+    """A backend that can tell which flagged lines the job has not changed (D-36 push hold)."""
 
     def unchanged_lines(self, flagged: list[tuple[str, str]]) -> list[tuple[str, str]]: ...
 
