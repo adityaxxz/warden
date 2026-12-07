@@ -180,3 +180,24 @@ def test_groups_no_guide_section_explains_get_an_automatic_api_lookup() -> None:
     assert len(notes) == 1  # Thing had no declaration
     assert notes[0].startswith("api_lookup(ZodError), run by Warden:\nDeclarations of ZodError")
     assert "notes" not in groups[1]
+
+
+def test_upgrade_jobs_use_the_eval_dev_pool_on_gemini_alone() -> None:
+    """D-38: the demo pool held two runs a day; one model per run keeps scores comparable."""
+    from warden.db.models import UpgradeJob
+    from warden.upgrade.workflow import build_task
+
+    row = UpgradeJob(
+        job_id="j",
+        repo="o/r",
+        installation_id=1,
+        pr_number=2,
+        head_sha="a" * 40,
+        head_ref="renovate/major-zod",
+        base_branch="main",
+        title="update zod to v4",
+        bump="major",
+        packages="zod 3.25.76 -> 4.6.7",
+    )
+    task = build_task(row, "zod-v4")
+    assert (task.purpose, task.llm_policy, task.pinned) == ("dev", "pinned_model", "gemini")

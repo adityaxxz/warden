@@ -26,6 +26,7 @@ from warden.integrations.docs_source import DocsFetcher, HttpDocsFetcher
 from warden.integrations.e2b_sandbox import E2BProvider, SandboxProvider
 from warden.integrations.github_app import GitHubApp
 from warden.llm.queue import call_llm
+from warden.llm.types import Purpose
 from warden.observability.audit import write_audit
 from warden.observability.logging import bind_job_id
 from warden.tools.base import ToolBackend
@@ -145,6 +146,8 @@ def _forget(job_id: str) -> None:
 # --- workflow -----------------------------------------------------------------------------------
 
 
+UPGRADE_PURPOSE: Purpose = "dev"  # D-38
+
 RULES = [
     "Fix the application code; never edit or delete tests to make them pass.",
     "Change only what the dependency upgrade requires: no refactors, renames or unrelated fixes.",
@@ -186,13 +189,18 @@ Call several tools in one reply when they do not depend on each other."""
     return AgentTask(
         goal=goal,
         rules=RULES,
-        purpose="demo",
+        # D-38: upgrade jobs draw on the eval/dev Gemini pool (350/day; the 100/day demo pool held
+        # only two runs a day) and stay on Gemini alone, so a run's score is one model's score.
+        # Revisit in 3.8, when user jobs get their own pool and per-account caps.
+        purpose=UPGRADE_PURPOSE,
+        llm_policy="pinned_model",
+        pinned="gemini",
         bump="major",
         progress_guard=True,
         # D-28: the advisor is on only when configured; decided here, in the triage step, so a
         # config change cannot change a running job.
         advisor="advisor" if get_settings().advisor_model else None,
-        # Smaller turns fit about 30 steps in the 150K-token job cap (first live run: 23).
+        # Smaller turns: about 30 steps fit in the job's token cap.
         compaction_threshold=6_000,
     )
 
@@ -421,7 +429,7 @@ def _advisor_plan(task: dict[str, Any]) -> str:
     try:
         response = call_llm(
             plan_request(str(task["goal"]), context["tests"], context["notes"]),
-            purpose="demo",
+            purpose=UPGRADE_PURPOSE,
             policy="pinned_model",
             pinned=task["advisor"],
         )
