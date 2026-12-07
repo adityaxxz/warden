@@ -69,19 +69,21 @@ from warden.tools.specs import (
 from warden.upgrade.advisor import review_feedback, review_request, review_verdict
 from warden.upgrade.executor import (
     CLEANUP_RESERVE,
-    GROUP_TURNS,
     INSTRUCTIONS,
     ITEM_TOOLS,
     MAX_GROUPS,
     Group,
     GroupOutcome,
     Status,
+    baseline_errors,
+    by_value,
     check_note,
     group_prompt,
     initial_errors,
     items_line,
     outcome_summary,
     remaining_errors,
+    turn_limit,
     unresolved_flagged,
 )
 from warden.upgrade.trigger import as_dict, ci_topic, describe_ci
@@ -622,7 +624,8 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
 
     # --- item phase (D-37): Warden walks the work order, one group per short session ---------
     step = 0
-    groups = [Group.model_validate(g) for g in task.groups][:MAX_GROUPS]
+    groups = by_value([Group.model_validate(g) for g in task.groups])[:MAX_GROUPS]
+    baseline = baseline_errors(groups)
     item_limit = max(0, limits.max_steps - CLEANUP_RESERVE)
     item_system = Message(role="system", content=INSTRUCTIONS + render_rules(task.rules))
     item_tools = tool_specs(ITEM_TOOLS)
@@ -641,13 +644,16 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                 tried=tried,
             )
 
-        left = remaining_errors(group, last_report) if last_report else initial_errors(group)
+        left = (
+            remaining_errors(group, last_report, baseline) if last_report else initial_errors(group)
+        )
         if group.error_files and group.only_errors and not left:
             return outcome("resolved", 0, "an earlier group's edit cleared these errors", [])
         tried: list[str] = []
         view = group_view_step(group.model_dump())
         messages = [item_system, Message(role="user", content=group_prompt(group, view, tried))]
-        for turn in range(1, GROUP_TURNS + 1):
+        turns = turn_limit(group)
+        for turn in range(1, turns + 1):
             if step >= item_limit:
                 return outcome("unresolved", turn - 1, "item phase budget used", tried)
             step += 1
@@ -712,7 +718,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                 )
             if wrote:
                 last_report = group_check_step(step, group.key)
-                left = remaining_errors(group, last_report)
+                left = remaining_errors(group, last_report, baseline)
                 if left:
                     files = ", ".join(sorted(set(wrote)))
                     tried.append(f"turn {turn}: edited {files}; still failing: {left[0][:160]}")
@@ -730,7 +736,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                     continue
                 done: Status = "resolved" if resolved.status == "done" else "no_change"
                 return outcome(done, turn, resolved.reason, tried)
-        return outcome("unresolved", GROUP_TURNS, "turn limit", tried)
+        return outcome("unresolved", turns, "turn limit", tried)
 
     outcomes: list[GroupOutcome] = []
     for group in groups:

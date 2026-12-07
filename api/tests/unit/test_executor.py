@@ -4,6 +4,9 @@ from warden.upgrade.executor import (
     Group,
     GroupItem,
     GroupOutcome,
+    Kind,
+    baseline_errors,
+    by_value,
     check_note,
     excerpt,
     group_prompt,
@@ -11,6 +14,7 @@ from warden.upgrade.executor import (
     items_line,
     outcome_summary,
     remaining_errors,
+    turn_limit,
     unresolved_flagged,
 )
 
@@ -87,10 +91,22 @@ def test_errors_are_counted_only_in_the_groups_error_files() -> None:
         "src/archive.ts\n  line 5: TS2551 Property 'month' does not exist\n"
         "src/other.ts\n  line 1: TS2304 Cannot find name 'x'.\n"
     )
-    assert remaining_errors(ROUTES, report) == [
+    base = baseline_errors([ROUTES])
+    assert remaining_errors(ROUTES, report, base) == [
         "src/archive.ts:5 TS2551 Property 'month' does not exist"
     ]
-    assert remaining_errors(ROUTES, "PASSED\nTests 3 passed") == []
+    assert remaining_errors(ROUTES, "PASSED\nTests 3 passed", base) == []
+    # live run 13: another group's error in the same file must not keep this group open
+    shared = report.replace(
+        "src/archive.ts\n  line 5: TS2551 Property 'month' does not exist\n",
+        "src/archive.ts\n  line 9: TS2678 Type '\"invalid_string\"' is not comparable\n",
+    )
+    other_group = base | {("src/archive.ts", "TS2678 Type '\"invalid_string\"' is not comparable")}
+    assert remaining_errors(ROUTES, shared, other_group) == []
+    # but an error the edit introduced in this group's file does count
+    assert remaining_errors(ROUTES, shared, base) == [
+        "src/archive.ts:9 TS2678 Type '\"invalid_string\"' is not comparable"
+    ]
     assert initial_errors(ROUTES) == ["src/archive.ts:5 TS2551 Property 'month' does not exist"]
     assert ROUTES.error_files == {"src/archive.ts"} and not ROUTES.only_errors
     assert "No compiler errors remain" in check_note("PASSED", [])
@@ -201,3 +217,26 @@ def test_upgrade_jobs_use_the_eval_dev_pool_on_gemini_alone() -> None:
     )
     task = build_task(row, "zod-v4")
     assert (task.purpose, task.llm_policy, task.pinned) == ("dev", "pinned_model", "gemini")
+
+
+def test_check_groups_get_fewer_turns_and_groups_run_in_order_of_value() -> None:
+    def g(key: str, kinds: list[Kind], notes: list[str] | None = None) -> Group:
+        items = [
+            GroupItem(
+                file=f"src/{key}.ts",
+                line=1,
+                kind=k,
+                code="x",
+                error="TS1 e" if k == "error" else "",
+            )
+            for k in kinds
+        ]
+        return Group(key=key, title=key, items=items, notes=notes or [])
+
+    sentence = g("body", ["check"], ["[30] req.body is undefined now."])
+    example = g("routes", ["check"], ["[23] example:", "  -app.get('/*')"])
+    rewrite = g("del", ["codemod"])
+    error = g("params", ["error", "check"])
+    ordered = by_value([sentence, example, rewrite, error])
+    assert [x.key for x in ordered] == ["params", "del", "routes", "body"]
+    assert (turn_limit(error), turn_limit(rewrite), turn_limit(example)) == (4, 2, 2)

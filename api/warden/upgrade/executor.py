@@ -16,8 +16,9 @@ from pydantic import BaseModel, Field
 
 from warden.upgrade.workorder import parse_errors
 
-GROUP_TURNS = 4  # model turns per group
-CLEANUP_RESERVE = 8  # steps kept for the clean-up loop: tests, push, CI, PR, comment, finish
+GROUP_TURNS = 4  # model turns per group with compiler errors
+CHECK_TURNS = 2  # a group of checks only: look, fix or say no_change (live run 14: 3 turns each)
+CLEANUP_RESERVE = 12  # steps kept for the clean-up loop: tests, push, CI, PR, comment, finish
 MAX_GROUPS = 12
 EXCERPT_RADIUS = 5
 REPORT_CHARS = 1_500
@@ -126,13 +127,44 @@ def group_prompt(group: Group, view: str, tried: list[str]) -> str:
     return "\n".join(out)
 
 
-def remaining_errors(group: Group, report: str) -> list[str]:
-    """The compiler errors still reported in the group's error files."""
-    files = group.error_files
-    return [f"{f}:{n} {msg}" for f, n, msg in parse_errors(report) if f in files]
+def baseline_errors(groups: list[Group]) -> set[tuple[str, str]]:
+    """(file, message) of every error in the work order, whichever group owns it."""
+    return {(i.file, i.error) for g in groups for i in g.items if i.kind == "error"}
 
 
-def initial_errors(group: Group) -> list[str]:
+def remaining_errors(group: Group, report: str, baseline: set[tuple[str, str]]) -> list[str]:
+    """The group's own errors still reported, plus errors in its files that were not there before
+    (the edit broke something). Another group's error in the same file does not count: live run 13
+    kept the `.errors` group open for 4 turns because `invalid_string` sat in the same file."""
+    own = {(i.file, i.error) for i in group.items if i.kind == "error"}
+    return [
+        f"{f}:{n} {msg}"
+        for f, n, msg in parse_errors(report)
+        if f in group.error_files and ((f, msg) in own or (f, msg) not in baseline)
+    ]
+
+
+def turn_limit(group: Group) -> int:
+    return GROUP_TURNS if group.error_files else CHECK_TURNS
+
+
+def by_value(groups: list[Group]) -> list[Group]:
+    """Errors first, then the codemod's rewrites, then checks; within checks, those with a guide
+    example matching their code before those with only a sentence (req.body, app.listen: live run
+    14 spent its budget on those and never reached the route syntax)."""
+
+    def rank(g: Group) -> int:
+        kinds = {i.kind for i in g.items}
+        if "error" in kinds:
+            return 0
+        if "codemod" in kinds:
+            return 1
+        return 2 if any(n.endswith(" example:") for n in g.notes) else 3
+
+    return sorted(groups, key=rank)  # stable: work order order within a rank
+
+
+def initial_errors(group: Group) -> list[str]:  # before any check has run
     return [f"{i.file}:{i.line} {i.error}" for i in group.items if i.kind == "error"]
 
 

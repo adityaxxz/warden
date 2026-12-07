@@ -626,15 +626,23 @@ def test_work_order_from_the_official_guide_reaches_the_agent_and_its_tools(
     )
     fake = _script(
         [
-            # item phase (D-37): one group, the `.errors` line the guide says changed
-            tool_reply("read_guide", "c1", section=2),
-            _api_lookup("c2", "issues"),
-            tool_reply(
-                "replace_in_file",
-                "c3",
-                path="src/errors.ts",
-                old_text="err.errors",
-                new_text="err.issues",
+            # item phase (D-37): one check group (2 turns), the `.errors` line the guide names
+            LLMResponse(
+                provider="fake",
+                model="fake-model",
+                tool_calls=[
+                    ToolCall(id="c1", name="read_guide", arguments={"section": 2}),
+                    ToolCall(id="c2", name="api_lookup", arguments={"name": "issues"}),
+                    ToolCall(
+                        id="c3",
+                        name="replace_in_file",
+                        arguments={
+                            "path": "src/errors.ts",
+                            "old_text": "err.errors",
+                            "new_text": "err.issues",
+                        },
+                    ),
+                ],
             ),
             tool_reply("resolve_item", "c4", status="done", reason="uses .issues now"),
             # clean-up loop
@@ -662,10 +670,10 @@ def test_work_order_from_the_official_guide_reaches_the_agent_and_its_tools(
     assert "[2] This API was an alias for `.issues` in Zod v3" in item[1]  # the guide, verbatim
     assert "   1  for (const issue of err.errors) {}" in item[1]  # the current lines, numbered
     group = next(r for r in audit if r.action == "item_group")
-    assert group.result is not None and group.result.startswith("resolved after 4 turn(s)")
+    assert group.result is not None and group.result.startswith("resolved after 2 turn(s)")
     assert [r.actor for r in audit if r.action == "item_check"] == ["system"]
 
-    cleanup = str(fake.requests[4].messages[0].content) + str(fake.requests[4].messages[1].content)
+    cleanup = str(fake.requests[2].messages[0].content) + str(fake.requests[2].messages[1].content)
     assert (
         "Item phase: Warden walked the work order group by group; 1 of 1 groups resolved" in cleanup
     )
