@@ -626,14 +626,23 @@ def test_work_order_from_the_official_guide_reaches_the_agent_and_its_tools(
     )
     fake = _script(
         [
+            # item phase (D-37): one group, the `.errors` line the guide says changed
             tool_reply("read_guide", "c1", section=2),
             _api_lookup("c2", "issues"),
-            tool_reply("read_guide", "c3", section=99),
-            tool_reply("write_file", "c4", path="src/errors.ts", content="x = err.issues\n"),
-            tool_reply("git_push", "c5", branch=BRANCH),
-            tool_reply("wait_for_ci", "c6", branch=BRANCH),
-            tool_reply("open_pr", "c7", branch=BRANCH, title="Fix zod v4", body="b"),
-            tool_reply("finish", "c8", status="succeeded", summary="fixed"),
+            tool_reply(
+                "replace_in_file",
+                "c3",
+                path="src/errors.ts",
+                old_text="err.errors",
+                new_text="err.issues",
+            ),
+            tool_reply("resolve_item", "c4", status="done", reason="uses .issues now"),
+            # clean-up loop
+            tool_reply("read_guide", "c5", section=99),
+            tool_reply("git_push", "c6", branch=BRANCH),
+            tool_reply("wait_for_ci", "c7", branch=BRANCH),
+            tool_reply("open_pr", "c8", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c9", status="succeeded", summary="fixed"),
         ]
     )
     _post(failing_renovate_suite(sha=world.sha), "check_suite")
@@ -646,19 +655,31 @@ def test_work_order_from_the_official_guide_reaches_the_agent_and_its_tools(
     assert "1 guide(s), 4 sections" in knowledge.result
     assert f"sources: {url} sha256:" in knowledge.result  # what the agent was told, and from where
 
-    brief = str(fake.requests[0].messages[0].content) + str(fake.requests[0].messages[1].content)
-    assert "Work order. Warden matched the errors and your code" in brief
-    assert "src/errors.ts:1 code: for (const issue of err.errors) {}" in brief  # a check item
-    assert "[2] drops `.errors`" in brief
-    assert "guide [2] says: This API was an alias for `.issues` in Zod v3" in brief
+    item = [str(m.content) for m in fake.requests[0].messages]
+    assert item[0].startswith("You are fixing one group of related items")
+    assert "Group: [2] `ZodError` > drops `.errors`" in item[1]
+    assert "src/errors.ts:1 uses an API the guide says changed" in item[1]
+    assert "[2] This API was an alias for `.issues` in Zod v3" in item[1]  # the guide, verbatim
+    assert "   1  for (const issue of err.errors) {}" in item[1]  # the current lines, numbered
+    group = next(r for r in audit if r.action == "item_group")
+    assert group.result is not None and group.result.startswith("resolved after 4 turn(s)")
+    assert [r.actor for r in audit if r.action == "item_check"] == ["system"]
 
-    tool_text = [str(m.content) for m in fake.requests[3].messages if m.role == "tool"]
+    cleanup = str(fake.requests[4].messages[0].content) + str(fake.requests[4].messages[1].content)
+    assert (
+        "Item phase: Warden walked the work order group by group; 1 of 1 groups resolved" in cleanup
+    )
+    assert "Work order. Warden matched" not in cleanup  # the loop gets the summary, not the list
+
+    tool_text = [str(m.content) for r in fake.requests for m in r.messages if m.role == "tool"]
     assert any(
         "Official migration guide section [2]" in t and "Use `.issues`" in t for t in tool_text
     )
     assert any("zod/index.d.ts:2:  issues: ZodIssue[];" in t for t in tool_text)
     assert any("/** All issues. */" in t for t in tool_text)  # context above the declaration
     assert any("no section 99" in t for t in tool_text)
+    pr = next(p for p in world.github.pulls.values() if p["head"]["ref"] == BRANCH)
+    assert "1 of 1 work-order groups resolved item by item" in pr["body"]
 
 
 def test_no_guide_still_gives_a_work_order_and_api_lookup_reports_a_missing_name(
@@ -712,6 +733,7 @@ def test_codemod_rewrite_is_flagged_the_first_push_is_held_once_and_silencing_is
     }
     fake = _script(
         [
+            # item phase: the codemod rewrite's group; the model tries to silence, then gives up
             tool_reply(
                 "replace_in_file",
                 "c1",
@@ -719,28 +741,93 @@ def test_codemod_rewrite_is_flagged_the_first_push_is_held_once_and_silencing_is
                 old_text="x = err.issues",
                 new_text="x = err.issues as any",
             ),
-            tool_reply("git_push", "c2", branch=BRANCH),
+            tool_reply("resolve_item", "c2", status="give_up", reason="not sure"),
+            # clean-up loop: the unresolved group's line holds the first push once
             tool_reply("git_push", "c3", branch=BRANCH),
-            tool_reply("wait_for_ci", "c4", branch=BRANCH),
-            tool_reply("open_pr", "c5", branch=BRANCH, title="Fix zod v4", body="b"),
-            tool_reply("finish", "c6", status="succeeded", summary="fixed"),
+            tool_reply("git_push", "c4", branch=BRANCH),
+            tool_reply("wait_for_ci", "c5", branch=BRANCH),
+            tool_reply("open_pr", "c6", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c7", status="succeeded", summary="fixed"),
         ]
     )
     _post(failing_renovate_suite(sha=world.sha), "check_suite")
     assert _result(world.job_id)["status"] == "succeeded"
 
-    brief = str(fake.requests[0].messages[0].content) + str(fake.requests[0].messages[1].content)
-    assert "The codemod rewrote these lines" in brief
-    assert 'before: age: z.number({ invalid_type_error: "Age must be a number" }),' in brief
-    assert "now:    age: z.int()," in brief
-    assert "guide example [2]:" in brief and '+z.number({ error: "Not a number" })' in brief
+    group_prompt = str(fake.requests[0].messages[1].content)
+    assert (
+        'the codemod rewrote `age: z.number({ invalid_type_error: "Age must be a number" }),` '
+        "as `age: z.int(),`" in group_prompt
+    )
+    assert '+z.number({ error: "Not a number" })' in group_prompt  # the guide's own example
     knowledge = next(r for r in list_audit(world.job_id) if r.action == "knowledge")
     assert knowledge.result is not None and "(1 held at the first push)" in knowledge.result
 
+    item_tools = [str(m.content) for m in fake.requests[1].messages if m.role == "tool"]
+    assert item_tools[0].startswith("error: edit to src/errors.ts rejected: it adds `as any`")
+    cleanup = str(fake.requests[2].messages[1].content)
+    assert "0 of 1 groups resolved" in cleanup and "(unresolved: not sure)" in cleanup
     tool_text = [str(m.content) for m in fake.requests[-1].messages if m.role == "tool"]
-    assert tool_text[0].startswith("error: edit to src/errors.ts rejected: it adds `as any`")
-    assert tool_text[1].startswith("error: not pushed yet: the work order flagged these 1 line(s)")
-    assert "- src/profile.ts: age: z.int()," in tool_text[1]
-    assert tool_text[2].startswith("pushed")  # the second push goes through
+    assert tool_text[0].startswith("error: not pushed yet: the work order flagged these 1 line(s)")
+    assert "- src/profile.ts: age: z.int()," in tool_text[0]
+    assert tool_text[1].startswith("pushed")  # the second push goes through
     tree = world.github.trees[world.github.commits[world.github.refs[BRANCH]]["tree"]]
     assert tree["src/errors.ts"] == "x = err.issues\n"  # the silencing edit never landed
+
+
+# --- D-37: the item phase on a compiler error -----------------------------------------------------
+
+
+def test_item_phase_checks_each_edit_and_decides_when_a_group_is_done(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CI_START_GRACE_S", "1")
+    get_settings.cache_clear()
+    world.docs.pages[GUIDE_OVERRIDES[("zod", 4)].url] = ZOD_GUIDE
+    world.sandbox.ts_errors["src/errors.ts"] = (
+        "src/errors.ts(1,26): error TS2339: Property 'errors' does not exist on type "
+        "'ZodError<unknown>'."
+    )
+    stray = ToolCall(id="c1a", name="git_push", arguments={"branch": BRANCH})
+    stale = ToolCall(
+        id="c1b",
+        name="replace_in_file",
+        arguments={"path": "src/errors.ts", "old_text": "err.errorz", "new_text": "err.issues"},
+    )
+    fake = _script(
+        [
+            LLMResponse(provider="fake", model="fake-model", tool_calls=[stray, stale]),
+            tool_reply("resolve_item", "c2", status="done", reason="fixed, I think"),
+            tool_reply(
+                "replace_in_file",
+                "c3",
+                path="src/errors.ts",
+                old_text="err.errors",
+                new_text="err.issues",
+            ),
+            # the error is gone, so Warden resolved the group itself; the clean-up loop follows
+            tool_reply("git_push", "c4", branch=BRANCH),
+            tool_reply("wait_for_ci", "c5", branch=BRANCH),
+            tool_reply("open_pr", "c6", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c7", status="succeeded", summary="fixed"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "succeeded"
+
+    group_prompt = str(fake.requests[0].messages[1].content)
+    assert "src/errors.ts:1 error TS2339 Property 'errors' does not exist" in group_prompt
+    turn1 = [str(m.content) for m in fake.requests[1].messages if m.role == "tool"]
+    assert turn1[0].startswith("error: git_push is not available while fixing a work-order group")
+    assert "The file may have changed" in turn1[1]  # a stale edit gets the current lines back
+    assert "   1  for (const issue of err.errors) {}" in turn1[1]
+    turn2 = [str(m.content) for m in fake.requests[2].messages if m.role == "user"]
+    assert any(t.startswith("Not resolved yet; these remain:") for t in turn2)
+
+    audit = list_audit(world.job_id)
+    group = next(r for r in audit if r.action == "item_group")
+    assert group.result is not None and group.result.startswith("resolved after 3 turn(s)")
+    assert "(errors gone)" in group.result
+    assert sum(1 for r in audit if r.action == "item_check") == 1  # one check per successful edit
+    assert sum(1 for r in audit if r.action == "git_push") == 1  # the stray push never ran
+    pr = next(p for p in world.github.pulls.values() if p["head"]["ref"] == BRANCH)
+    assert "1 of 1 work-order groups resolved item by item" in pr["body"]

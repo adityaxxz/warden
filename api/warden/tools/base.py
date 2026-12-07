@@ -63,12 +63,21 @@ class FlaggedLines(Protocol):
     def unchanged_lines(self, flagged: list[tuple[str, str]]) -> list[tuple[str, str]]: ...
 
 
+@runtime_checkable
+class GroupView(Protocol):
+    """A backend that can show the current lines around work-order items (D-37 item phase):
+    {path: [(code, line), ...]} -> numbered excerpts per file."""
+
+    def group_view(self, anchors: dict[str, list[tuple[str, int]]]) -> str: ...
+
+
 class JobStats(BaseModel):
     """The job's usage so far, visible to a backend while a tool runs (the PR body reports it)."""
 
     steps: int = 0
     llm_requests: int = 0
     tokens: int = 0
+    items: str = ""  # D-37: "9 of 12 work-order groups resolved item by item"
 
 
 job_stats: ContextVar[JobStats | None] = ContextVar("job_stats", default=None)

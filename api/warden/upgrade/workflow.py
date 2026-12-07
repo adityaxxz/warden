@@ -10,6 +10,7 @@ runs or recovers the job.
 """
 
 import logging
+import re
 import threading
 from typing import Any
 
@@ -167,9 +168,9 @@ def build_task(row: UpgradeJob, slug: str) -> AgentTask:
 a new major version, and CI fails on it. Make the existing tests pass on the new version.
 
 Plan:
-1. Start from the work order at the end of this brief, if there is one: Warden ran the tests after
-the codemod and matched each error and changed API to the official migration guide. Without a work
-order, run_tests first.
+1. Start from what Warden already did, at the end of this brief: it ran the tests after the codemod
+and matched each error and changed API to the official migration guide (a work order), and it may
+have walked you through that work order group by group. Without either, run_tests first.
 2. Fix item by item: read_file, then replace_in_file for each change (exact, unique text). Use
 write_file only for a new file. Follow the guide example shown with the item. If an item has no
 guide section, use read_guide (the official migration guide) or api_lookup (the new version's type
@@ -290,8 +291,13 @@ def upgrade_workflow(trigger_json: dict[str, Any]) -> dict[str, Any]:
     task = dict(triage["task"])
     task["goal"] = str(task["goal"]) + codemod_note(codemod_step())
     knowledge = knowledge_step()
-    task["goal"] = str(task["goal"]) + work_order_note(knowledge)
     task["flagged"] = knowledge.get("flagged", [])
+    task["groups"] = knowledge.get("groups", [])
+    if task["groups"]:
+        # D-37: the item phase walks the work order; the loop gets its summary, not the list
+        task["goal"] = str(task["goal"]) + ITEM_PHASE_NOTE
+    else:
+        task["goal"] = str(task["goal"]) + work_order_note(knowledge)
     if task.get("advisor"):
         task["goal"] = str(task["goal"]) + _advisor_plan(task)
     return run_agent_job(task, kind="upgrade")
@@ -320,6 +326,7 @@ def knowledge_step() -> dict[str, Any]:
             log.warning("codemod diff unavailable", exc_info=True)
             diff = ""
         order = build_work_order(guides, report.removeprefix("ok: "), backend.workspace, diff)
+        lookup_unmatched(order.groups, backend)
     except Exception as e:
         log.exception("work order failed")
         write_audit(
@@ -356,7 +363,40 @@ def knowledge_step() -> dict[str, Any]:
         "text": order.text,
         "passed": report.startswith("ok: PASSED"),
         "flagged": [list(f) for f in order.flagged],
+        "groups": order.groups,
     }
+
+
+ITEM_PHASE_NOTE = (
+    "\n\nWarden matched the errors and changed APIs to the official migration guide and walked "
+    "through them with you one group at a time (the item phase)."
+)
+
+
+_TYPE_NAME = re.compile(r"'([A-Z][A-Za-z0-9_$]*)[<']")  # 'ZodError<unknown>' -> ZodError
+LOOKUP_NOTE_CHARS = 800
+
+
+def lookup_unmatched(groups: list[dict[str, Any]], backend: ToolBackend) -> None:
+    """D-37: a group no guide section explains gets the new version's declarations of the types
+    its errors name, so the model starts from the real API instead of searching for it (live run
+    12 searched ten times). Best effort: a failed lookup leaves the group as it was."""
+    for group in groups:
+        if not str(group.get("key", "")).startswith("f:"):
+            continue
+        items: list[dict[str, Any]] = group.get("items", [])
+        names = sorted({n for i in items for n in _TYPE_NAME.findall(str(i.get("error", "")))})
+        for name in names[:2]:
+            try:
+                found = backend.execute(
+                    "api_lookup", parse_args("api_lookup", {"name": name}), None
+                ).output
+            except Exception:
+                log.warning("automatic api_lookup failed", extra={"name": name}, exc_info=True)
+                continue
+            if found.startswith("Declarations of"):
+                notes: list[str] = group.setdefault("notes", [])
+                notes.append(f"api_lookup({name}), run by Warden:\n{found[:LOOKUP_NOTE_CHARS]}")
 
 
 def work_order_note(knowledge: dict[str, Any]) -> str:

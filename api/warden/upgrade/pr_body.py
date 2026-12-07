@@ -25,6 +25,7 @@ def render_pr_body(agent_summary: str, f: PrFacts) -> str:
     files = "\n".join(f"- `{p}`" for p in sorted(f.files)) or "- (none recorded)"
     usage = (
         f"{f.stats.steps} steps, {f.stats.llm_requests} LLM requests, {f.stats.tokens:,} tokens"
+        + (f"; {f.stats.items}" if f.stats.items else "")
         if f.stats
         else "usage not recorded"
     )

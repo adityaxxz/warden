@@ -102,6 +102,10 @@ class FakeSandbox:
                 for p, needle in self.provider.expectations.items()
                 if needle not in self.files.get(f"{REPO_DIR}/{p}", "")
             ]
+            ts = self.provider.ts_errors
+            compile_errors = [ts[p] for p in failing if p in ts]
+            if compile_errors:  # like tsc: the tests do not run while the code does not compile
+                return CommandOutput(2, "\n".join(compile_errors), "")
             if failing:
                 return CommandOutput(1, "noise\n" * 2000 + f"FAIL {', '.join(failing)}", "")
             return CommandOutput(0, "Tests  3 passed (3)", "")
@@ -182,6 +186,9 @@ class FakeProvider:
     # What a codemod run changes (D-27), and the codemod commands that ran.
     codemod_edits: dict[str, str] = field(default_factory=dict[str, str])
     codemods: list[str] = field(default_factory=list[str])
+    # D-37: a failing expectation for one of these paths is reported as this tsc line instead
+    # ("src/x.ts(3,10): error TS2339: ..."), so the work order sees a compiler error.
+    ts_errors: dict[str, str] = field(default_factory=dict[str, str])
 
     def create(self, *, timeout_s: int, metadata: dict[str, str]) -> FakeSandbox:
         self.created += 1

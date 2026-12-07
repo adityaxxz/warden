@@ -36,6 +36,7 @@ def test_the_planned_tools_exist_plus_finish() -> None:
         "read_release_notes",  # 3.4: from the Renovate PR body, paged
         "read_guide",  # D-30: official migration guide, by section
         "api_lookup",  # D-30: the new version's type definitions
+        "resolve_item",  # D-37: item phase only
         "finish",
     }
     assert {n for n, t in TOOLS.items() if t.side_effecting} == {
@@ -60,6 +61,9 @@ def test_specs_are_compact() -> None:
     total_chars = sum(len(str(s.model_dump())) for s in tool_specs())
     # 3,600 since D-30 added read_guide and api_lookup (about 500 characters together).
     assert total_chars < 3_600, total_chars
+    assert "resolve_item" not in {s.name for s in tool_specs()}  # the agent loop never sees it
+    item = tool_specs(frozenset({"replace_in_file", "resolve_item"}))
+    assert [s.name for s in item] == ["replace_in_file", "resolve_item"]
 
 
 def test_unknown_tool_and_bad_arguments_give_readable_errors() -> None:

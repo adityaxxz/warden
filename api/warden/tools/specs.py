@@ -71,6 +71,11 @@ class WaitForCiArgs(_Args):
     branch: str
 
 
+class ResolveItemArgs(_Args):
+    status: Literal["done", "no_change", "give_up"]
+    reason: str
+
+
 class FinishArgs(_Args):
     status: Literal["succeeded", "failed"]
     summary: str
@@ -99,6 +104,8 @@ def _s(description: str) -> dict[str, Any]:
 
 
 FINISH = "finish"
+# Item phase only (D-37): the model reports that its current work-order group is finished.
+RESOLVE_ITEM = "resolve_item"
 # Handled by the workflow itself: a durable wait for the check_suite webhook (3.3).
 WAIT_FOR_CI = "wait_for_ci"
 
@@ -208,6 +215,17 @@ TOOLS: dict[str, ToolDef] = {
             side_effecting=False,
         ),
         ToolDef(
+            RESOLVE_ITEM,
+            "Report the current work-order group as done, no change needed, or given up.",
+            ResolveItemArgs,
+            _obj(
+                ["status", "reason"],
+                status={"type": "string", "enum": ["done", "no_change", "give_up"]},
+                reason=_s("Short reason."),
+            ),
+            side_effecting=False,
+        ),
+        ToolDef(
             FINISH,
             "End the job: when done, or when it cannot be done.",
             FinishArgs,
@@ -222,8 +240,11 @@ TOOLS: dict[str, ToolDef] = {
 }
 
 
-def tool_specs() -> list[ToolSpec]:
-    return [t.spec() for t in TOOLS.values()]
+def tool_specs(only: frozenset[str] | None = None) -> list[ToolSpec]:
+    """Specs for the agent loop (every tool except `resolve_item`), or for `only` these tools."""
+    if only is not None:
+        return [t.spec() for t in TOOLS.values() if t.name in only]
+    return [t.spec() for t in TOOLS.values() if t.name != RESOLVE_ITEM]
 
 
 class ToolArgsError(Exception):

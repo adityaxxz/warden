@@ -32,10 +32,12 @@ from warden.tools.specs import (
     GitPushArgs,
     OpenPrArgs,
     PostCommentArgs,
+    ReadFileArgs,
     ReadGuideArgs,
     ReadReleaseNotesArgs,
     WaitForCiArgs,
 )
+from warden.upgrade.executor import excerpt
 from warden.upgrade.guides import Guide, guide_of
 from warden.upgrade.notes import render_page
 from warden.upgrade.pr_body import PrFacts, render_pr_body
@@ -183,6 +185,15 @@ class UpgradeBackend:
                 )
             )
         return "".join(parts)
+
+    def group_view(self, anchors: dict[str, list[tuple[str, int]]]) -> str:
+        """Current numbered lines around each anchor, per file (D-37 item phase)."""
+        parts: list[str] = []
+        for path, marks in anchors.items():
+            read = self.workspace.execute("read_file", ReadFileArgs(path=path), None)
+            body = excerpt(read.output, marks) if read.ok else f"(cannot read: {read.output})"
+            parts.append(f"--- {path}\n{body}")
+        return "\n".join(parts)
 
     def unchanged_lines(self, flagged: list[tuple[str, str]]) -> list[tuple[str, str]]:
         """The (file, code) lines from the work order that are still in the job's files as they

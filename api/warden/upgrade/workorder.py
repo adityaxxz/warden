@@ -90,6 +90,9 @@ class WorkOrder:
     # (file, current code) of every line to check (silent changes and codemod rewrites): the
     # first git_push is held until each was changed or looked at again (D-36).
     flagged: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
+    # The same items as checklist groups for the item-driven executor (D-37), as plain data
+    # (`warden.upgrade.executor.Group`): one per guide section, or per file with no section.
+    groups: list[dict[str, object]] = field(default_factory=list[dict[str, object]])
 
 
 def parse_errors(report: str) -> list[tuple[str, int, str]]:
@@ -312,7 +315,59 @@ def build_work_order(
         checks=len(check_items) + len(codemod_items),
         sections=referenced,
         flagged=list(dict.fromkeys(flagged)),
+        groups=_groups(by_number, items, codemod_items, check_items),
     )
+
+
+def _groups(
+    by_number: dict[int, Section], items: list[Item], rewritten: list[Item], checks: list[Item]
+) -> list[dict[str, object]]:
+    """Checklist groups, errors first: the items one guide section explains belong together
+    (the same fix applied in several files), so the model sees the pattern once."""
+    titles: dict[str, str] = {}
+    sections: dict[str, list[int]] = {}
+    members: dict[str, list[dict[str, object]]] = {}
+    for kind, bucket in (("error", items), ("codemod", rewritten), ("check", checks)):
+        for i in bucket:
+            key = f"s{i.sections[0]}" if i.sections else f"f:{i.file}"
+            if key not in titles:
+                titles[key] = (
+                    f"[{i.sections[0]}] {by_number[i.sections[0]].title}"
+                    if i.sections
+                    else f"{i.file} (no guide section matched: try api_lookup)"
+                )
+                sections[key], members[key] = [], []
+            sections[key] += [n for n in i.sections if n not in sections[key]]
+            members[key].append(
+                {
+                    "file": i.file,
+                    "line": i.line,
+                    "kind": kind,
+                    "code": i.anchor or i.code,
+                    "error": i.error,
+                    "before": i.before or "",
+                }
+            )
+    out: list[dict[str, object]] = []
+    for key, title in titles.items():
+        code = " ".join(f"{m['code']} {m['before']}" for m in members[key])
+        notes: list[str] = []
+        for n in sections[key][:MAX_SECTIONS_PER_ITEM]:
+            points, ex = scored_example(by_number[n].text, code)
+            if points:
+                notes += [f"[{n}] example:", *(f"  {ln}" for ln in ex.splitlines())]
+            elif gist := _gist(by_number[n]):
+                notes.append(f"[{n}] {gist}")
+        out.append(
+            {
+                "key": key,
+                "title": title,
+                "sections": sections[key],
+                "items": members[key],
+                "notes": notes,
+            }
+        )
+    return out
 
 
 def _render(

@@ -13,6 +13,7 @@ own npm scripts and so cannot be trusted to report its default branch honestly.
 """
 
 import contextlib
+import difflib
 import logging
 import re
 import shlex
@@ -330,9 +331,7 @@ class SandboxBackend:
         current = self._read_file(ReadFileArgs(path=path))
         count = current.count(a.old_text)
         if count == 0:
-            raise ToolError(
-                f"old_text not found in {path}; read the file and copy the exact text to replace"
-            )
+            raise ToolError(f"old_text not found in {path}. {closest_lines(current, a.old_text)}")
         if count > 1:
             raise ToolError(
                 f"old_text appears {count} times in {path}; include more surrounding lines so it "
@@ -509,6 +508,26 @@ def _porcelain_paths(status: str) -> dict[str, bool]:
 
 _TSC = re.compile(r"^(?P<file>[^\s(]+)\((?P<line>\d+),\d+\): error (?P<code>TS\d+): (?P<msg>.*)$")
 _PASSING = re.compile(r"^\s*(\u2713|\u221a|ok\b)")
+
+
+def closest_lines(current: str, old_text: str, radius: int = 2) -> str:
+    """Recovery hint for a stale replace_in_file (D-37, live run 11 lost 10 steps retrying text
+    the codemod had already changed): the file's current lines nearest to old_text's first line."""
+    lines = current.splitlines()
+    first = next((ln.strip() for ln in old_text.splitlines() if ln.strip()), "")
+    stripped = [ln.strip() for ln in lines]
+    match = difflib.get_close_matches(first, stripped, n=1, cutoff=0.4) if first else []
+    if not match:
+        return "Read the file and copy the exact text to replace."
+    n = stripped.index(match[0])
+    shown = "\n".join(
+        f"{k + 1:>4}  {lines[k]}"
+        for k in range(max(0, n - radius), min(len(lines), n + radius + 1))
+    )
+    return (
+        "The file may have changed (an earlier edit or the codemod). Its current lines closest to "
+        f"your old_text are:\n{shown}\nCopy old_text from these (without the line numbers)."
+    )
 
 
 def failure_report(text: str, limit: int = 3_000) -> str:

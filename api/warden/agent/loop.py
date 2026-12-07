@@ -26,7 +26,7 @@ from typing import Any, Literal
 from dbos import DBOS
 from pydantic import BaseModel, Field
 
-from warden.agent.prompt import NUDGE, STALL_NUDGE, repeat_notice
+from warden.agent.prompt import NUDGE, STALL_NUDGE, render_rules, repeat_notice
 from warden.config import get_settings
 from warden.context.manager import CompactionRecord, ContextManager, ContextMode
 from warden.db import approvals as approvals_db
@@ -49,14 +49,41 @@ from warden.tools.base import (
     CiLookup,
     DiffSource,
     FlaggedLines,
+    GroupView,
     JobStats,
     ToolBackend,
     ToolResult,
     get_backend,
     job_stats,
 )
-from warden.tools.specs import FINISH, TOOLS, FinishArgs, ToolArgsError, parse_args, tool_specs
+from warden.tools.specs import (
+    FINISH,
+    RESOLVE_ITEM,
+    TOOLS,
+    FinishArgs,
+    ResolveItemArgs,
+    ToolArgsError,
+    parse_args,
+    tool_specs,
+)
 from warden.upgrade.advisor import review_feedback, review_request, review_verdict
+from warden.upgrade.executor import (
+    CLEANUP_RESERVE,
+    GROUP_TURNS,
+    INSTRUCTIONS,
+    ITEM_TOOLS,
+    MAX_GROUPS,
+    Group,
+    GroupOutcome,
+    Status,
+    check_note,
+    group_prompt,
+    initial_errors,
+    items_line,
+    outcome_summary,
+    remaining_errors,
+    unresolved_flagged,
+)
 from warden.upgrade.trigger import as_dict, ci_topic, describe_ci
 
 log = logging.getLogger(__name__)
@@ -134,6 +161,9 @@ class AgentTask(BaseModel):
     # Work-order lines to check (D-36): (file, code). The first git_push is held once while any
     # of them is unchanged.
     flagged: list[tuple[str, str]] = Field(default_factory=list[tuple[str, str]])
+    # Work-order checklist groups (D-37, `warden.upgrade.executor.Group` as data). When present,
+    # Warden walks them one at a time before the agent loop (the item phase).
+    groups: list[dict[str, Any]] = Field(default_factory=list[dict[str, Any]])
 
 
 class AgentResult(BaseModel):
@@ -250,6 +280,8 @@ def run_tool_step(
                 )
             elif tc.name == FINISH:
                 result = ToolResult(ok=True, output="job finished")
+            elif tc.name == RESOLVE_ITEM:
+                result = ToolResult(ok=True, output="recorded")
             elif (
                 flagged
                 and tc.name == "git_push"
@@ -398,6 +430,54 @@ def run_approved_tool_step(
 # --- advisor (D-28) ------------------------------------------------------------------------------
 
 
+# --- item phase (D-37) ---------------------------------------------------------------------------
+
+
+@DBOS.step()
+def group_view_step(group: dict[str, Any]) -> str:
+    """The current lines around a group's items, read when its session starts."""
+    backend = get_backend(DBOS.workflow_id or "")
+    if not isinstance(backend, GroupView):
+        return ""
+    anchors: dict[str, list[tuple[str, int]]] = {}
+    for item in Group.model_validate(group).items:
+        anchors.setdefault(item.file, []).append((item.code, item.line))
+    return backend.group_view(anchors)
+
+
+@DBOS.step()
+def group_check_step(step: int, key: str) -> str:
+    """Warden's own check after an edit in the item phase: the tests, audited as a system action."""
+    job_id = DBOS.workflow_id or ""
+    out = get_backend(job_id).execute("run_tests", parse_args("run_tests", {}), None)
+    write_audit(
+        job_id=job_id,
+        step=step,
+        actor="system",
+        action="item_check",
+        args={"group": key},
+        result=out.output[:500],
+        call_key=f"{job_id}:{step}:item_check",
+    )
+    return out.output
+
+
+@DBOS.step()
+def record_group_step(step: int, outcome: dict[str, Any]) -> None:
+    job_id = DBOS.workflow_id or ""
+    o = GroupOutcome.model_validate(outcome)
+    write_audit(
+        job_id=job_id,
+        step=step,
+        actor="system",
+        action="item_group",
+        args={"group": o.key},
+        result=f"{o.status} after {o.turns} turn(s): {o.title}"
+        + (f" ({o.reason})" if o.reason else ""),
+        call_key=f"{job_id}:{o.key}:item_group",
+    )
+
+
 @DBOS.step()
 def review_diff_step() -> str:
     backend = get_backend(DBOS.workflow_id or "")
@@ -500,16 +580,6 @@ def run_agent_job(task_json: dict[str, Any], kind: str = "agent") -> dict[str, A
 
 
 def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResult:
-    ctx = ContextManager(
-        mode=limits.context_mode,
-        goal=task.goal,
-        rules=task.rules,
-        tools=tool_specs(),
-        threshold=limits.compaction_threshold,
-        keep_raw_turns=limits.keep_raw_turns,
-        summary_max_output_tokens=limits.summary_max_output_tokens,
-        summarizer_instruction=task.summarizer_instruction,
-    )
     tokens = 0
     requests = 0
     seen: dict[str, int] = {}  # progress guard: read-only call signature -> step it ran at
@@ -550,7 +620,146 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             return f"next call needs ~{needed} tokens; {tokens} of {limits.token_cap} already used"
         return None
 
-    for step in range(1, limits.max_steps + 1):
+    # --- item phase (D-37): Warden walks the work order, one group per short session ---------
+    step = 0
+    groups = [Group.model_validate(g) for g in task.groups][:MAX_GROUPS]
+    item_limit = max(0, limits.max_steps - CLEANUP_RESERVE)
+    item_system = Message(role="system", content=INSTRUCTIONS + render_rules(task.rules))
+    item_tools = tool_specs(ITEM_TOOLS)
+    last_report = ""  # the latest test report: errors an earlier group fixed are not redone
+
+    def run_group(group: Group) -> GroupOutcome | AgentResult:
+        nonlocal step, last_report
+
+        def outcome(status: Status, turns: int, reason: str, tried: list[str]) -> GroupOutcome:
+            return GroupOutcome(
+                key=group.key,
+                title=group.title,
+                status=status,
+                turns=turns,
+                reason=reason[:200],
+                tried=tried,
+            )
+
+        left = remaining_errors(group, last_report) if last_report else initial_errors(group)
+        if group.error_files and group.only_errors and not left:
+            return outcome("resolved", 0, "an earlier group's edit cleared these errors", [])
+        tried: list[str] = []
+        view = group_view_step(group.model_dump())
+        messages = [item_system, Message(role="user", content=group_prompt(group, view, tried))]
+        for turn in range(1, GROUP_TURNS + 1):
+            if step >= item_limit:
+                return outcome("unresolved", turn - 1, "item phase budget used", tried)
+            step += 1
+            request = LLMRequest(
+                messages=list(messages),
+                tools=item_tools,
+                max_output_tokens=limits.max_output_tokens,
+            )
+            if (why := over_cap(request)) is not None:
+                return end("budget_exhausted", step - 1, why)
+            try:
+                response = llm(request)
+            except Exception as e:  # LLM layer errors arrive re-raised from the child workflow
+                return end("failed", step - 1, f"llm error: {type(e).__name__}: {e}"[:300])
+            messages.append(
+                Message(role="assistant", content=response.text, tool_calls=response.tool_calls)
+            )
+            if not response.tool_calls:
+                messages.append(
+                    Message(
+                        role="user",
+                        content="Reply with tool calls: replace_in_file to edit, resolve_item "
+                        "when the group is finished.",
+                    )
+                )
+                continue
+            wrote: list[str] = []
+            resolved: ResolveItemArgs | None = None
+            stats = JobStats(steps=step, llm_requests=requests, tokens=tokens).model_dump()
+            for index, call in enumerate(response.tool_calls):
+                if call.name not in ITEM_TOOLS:
+                    note = (
+                        f"error: {call.name} is not available while fixing a work-order group; "
+                        f"use {', '.join(sorted(ITEM_TOOLS))}"
+                    )
+                    messages.append(
+                        Message(role="tool", content=note, tool_call_id=call.id, name=call.name)
+                    )
+                    continue
+                out = _StepOut.model_validate(
+                    run_tool_step(
+                        step,
+                        index,
+                        call.model_dump(mode="json"),
+                        limits.tool_output_chars,
+                        policy,
+                        task.bump,
+                        stats,
+                    )
+                ).result
+                if call.name == RESOLVE_ITEM and out.ok:
+                    resolved = ResolveItemArgs.model_validate(call.arguments)
+                if call.name in FILE_WRITE_TOOLS and out.ok:
+                    wrote.append(str(call.arguments.get("path", "")))
+                messages.append(
+                    Message(
+                        role="tool",
+                        content=out.output if out.ok else f"error: {out.output}",
+                        tool_call_id=call.id,
+                        name=call.name,
+                    )
+                )
+            if wrote:
+                last_report = group_check_step(step, group.key)
+                left = remaining_errors(group, last_report)
+                if left:
+                    files = ", ".join(sorted(set(wrote)))
+                    tried.append(f"turn {turn}: edited {files}; still failing: {left[0][:160]}")
+                elif group.error_files and group.only_errors:
+                    return outcome("resolved", turn, "errors gone", tried)
+                messages.append(Message(role="user", content=check_note(last_report, left)))
+            if resolved is not None:
+                if resolved.status == "give_up":
+                    return outcome("unresolved", turn, resolved.reason, tried)
+                if left:
+                    remain = "\n".join(f"- {e[:200]}" for e in left)
+                    messages.append(
+                        Message(role="user", content=f"Not resolved yet; these remain:\n{remain}")
+                    )
+                    continue
+                done: Status = "resolved" if resolved.status == "done" else "no_change"
+                return outcome(done, turn, resolved.reason, tried)
+        return outcome("unresolved", GROUP_TURNS, "turn limit", tried)
+
+    outcomes: list[GroupOutcome] = []
+    for group in groups:
+        if step >= item_limit:
+            result: GroupOutcome | AgentResult = GroupOutcome(
+                key=group.key, title=group.title, status="skipped", reason="item phase budget used"
+            )
+        else:
+            result = run_group(group)
+        if isinstance(result, AgentResult):
+            return result
+        record_group_step(step, result.model_dump())
+        outcomes.append(result)
+    flagged = unresolved_flagged(task.flagged, groups, outcomes) if outcomes else task.flagged
+    items_done = items_line(outcomes)
+
+    ctx = ContextManager(
+        mode=limits.context_mode,
+        goal=task.goal + outcome_summary(outcomes, groups),
+        rules=task.rules,
+        tools=tool_specs(),
+        threshold=limits.compaction_threshold,
+        keep_raw_turns=limits.keep_raw_turns,
+        summary_max_output_tokens=limits.summary_max_output_tokens,
+        summarizer_instruction=task.summarizer_instruction,
+    )
+
+    first_step = step + 1
+    for step in range(first_step, limits.max_steps + 1):
         pending = ctx.pending_compaction()
         if pending is not None:
             if (why := over_cap(pending.request)) is not None:
@@ -602,11 +811,13 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                         )
                     )
                     continue
-            stats = JobStats(steps=step, llm_requests=requests, tokens=tokens).model_dump()
+            stats = JobStats(
+                steps=step, llm_requests=requests, tokens=tokens, items=items_done
+            ).model_dump()
             call_json = call.model_dump(mode="json")
             hold: list[tuple[str, str]] | None = None
-            if task.flagged and call.name == "git_push" and not held:
-                held, hold = True, task.flagged
+            if flagged and call.name == "git_push" and not held:
+                held, hold = True, flagged
             step_out = _StepOut.model_validate(
                 run_tool_step(
                     step,
