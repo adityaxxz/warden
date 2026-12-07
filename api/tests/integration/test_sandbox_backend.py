@@ -301,3 +301,25 @@ def test_codemod_keeps_src_changes_and_reverts_the_rest(make: Make) -> None:
     assert f"{REPO_DIR}/test/cheat.test.ts" not in sbx.files
     assert sorted(db.workspace_files(backend.job_id)) == ["src/errors.ts", "src/new.ts"]
     assert provider.installs == 1  # dependencies installed first, once
+
+
+def test_a_long_wait_is_not_billed_as_sandbox_time(make: Make) -> None:
+    """Run 8: the job waited 9 hours for approval after its last sandbox call. E2B stopped the
+    sandbox after the idle timeout; the ledger must not book the 9 hours."""
+    backend, _ = make()
+    call(backend, "read_file", path="package.json")
+    session = db.active_session(backend.job_id)
+    assert session is not None
+    long_ago = session.last_used_at - timedelta(hours=9)
+    with db.new_session() as dbs:
+        row = dbs.get(db.SandboxSession, session.id)
+        assert row is not None
+        row.created_at, row.last_used_at = long_ago - timedelta(minutes=2), long_ago
+        dbs.commit()
+    s = get_settings()
+    cap = 120 + s.sandbox_idle_timeout_s
+    open_usage = db.sandbox_usage(s, backend.job_id)  # while the job is still waiting
+    assert open_usage.seconds <= cap
+    backend.close()  # the cached handle's kill succeeds quietly, as with a gone E2B sandbox
+    closed = db.sandbox_usage(s, backend.job_id)
+    assert closed.seconds <= cap and closed.cost_usd < 0.05

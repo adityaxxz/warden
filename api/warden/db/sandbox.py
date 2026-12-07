@@ -73,20 +73,18 @@ def touch_session(session_id: int) -> None:
 
 
 def end_session(session_id: int, reason: str, settings: Settings) -> None:
-    """Close a session. For an expired sandbox the billed end is estimated: it ran until its idle
-    timeout after the last call, or until the session cap, whichever came first."""
+    """Close a session. The billed end is never later than the idle timeout after the last call
+    or the session cap: every call resets E2B's timeout, so a sandbox nobody uses stops on its own.
+    (Before this, a job that waited 9 hours for approval was booked as 9 sandbox hours, run 8.)"""
     with new_session() as s:
         row = s.get(SandboxSession, session_id)
         if row is None or row.ended_at is not None:
             return
-        if reason == "expired":
-            row.ended_at = min(
-                row.last_used_at + timedelta(seconds=settings.sandbox_idle_timeout_s),
-                row.created_at + timedelta(seconds=settings.sandbox_max_session_s),
-                _now(),
-            )
-        else:
-            row.ended_at = _now()
+        row.ended_at = min(
+            row.last_used_at + timedelta(seconds=settings.sandbox_idle_timeout_s),
+            row.created_at + timedelta(seconds=settings.sandbox_max_session_s),
+            _now(),
+        )
         row.end_reason = reason
         s.commit()
 
@@ -121,7 +119,8 @@ class SandboxUsage:
 
 def sandbox_usage(settings: Settings, job_id: str | None = None) -> SandboxUsage:
     """Sandbox time and estimated cost, for one job or for all jobs (the credit is one-time).
-    Sessions still open are counted up to now."""
+    Sessions still open are counted up to now, but never past the idle timeout after their last
+    call (E2B has stopped them by then)."""
     query = select(SandboxSession)
     if job_id is not None:
         query = query.where(SandboxSession.job_id == job_id)
@@ -130,7 +129,12 @@ def sandbox_usage(settings: Settings, job_id: str | None = None) -> SandboxUsage
     now = _now()
     seconds = cost = 0.0
     for r in rows:
-        secs = max(0.0, ((r.ended_at or now) - r.created_at).total_seconds())
+        end = r.ended_at or min(
+            now,
+            r.last_used_at + timedelta(seconds=settings.sandbox_idle_timeout_s),
+            r.created_at + timedelta(seconds=settings.sandbox_max_session_s),
+        )
+        secs = max(0.0, (end - r.created_at).total_seconds())
         seconds += secs
         cost += secs * (
             r.vcpu * settings.e2b_usd_per_vcpu_second
