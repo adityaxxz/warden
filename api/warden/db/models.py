@@ -161,6 +161,10 @@ class UpgradeJob(Base):
     packages: Mapped[str] = mapped_column(Text)  # "zod 3.25.76 -> 4.6.7; ..."
     # The "Release Notes" section of the Renovate PR body (3.4); data for read_release_notes.
     release_notes: Mapped[str] = mapped_column(Text, server_default="", default="")
+    # D-40: the guarded probe, and its old-version output plus the ids that varied between two
+    # old runs ({"old": {...}, "flaky": [...], "literals": [...]}); None without a snapshot.
+    behaviour_probe: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    behaviour_baseline: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

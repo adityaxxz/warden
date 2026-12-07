@@ -1,6 +1,6 @@
 """Upgrade jobs and pushed commits (Checkpoint 3.3)."""
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from warden.db.models import PushedCommit, UpgradeJob
@@ -19,6 +19,17 @@ def save_upgrade_job(job: UpgradeJob) -> None:
 def get_upgrade_job(job_id: str) -> UpgradeJob | None:
     with new_session() as s:
         return s.get(UpgradeJob, job_id)
+
+
+def save_behaviour(job_id: str, probe: str, baseline: str) -> None:
+    """D-40: the job's probe and its old-version baseline, for check_behaviour in any process."""
+    stmt = (
+        update(UpgradeJob)
+        .where(UpgradeJob.job_id == job_id)
+        .values(behaviour_probe=probe, behaviour_baseline=baseline)
+    )
+    with new_session() as s, s.begin():
+        s.execute(stmt)
 
 
 def record_push(*, sha: str, job_id: str, repo: str, branch: str) -> None:

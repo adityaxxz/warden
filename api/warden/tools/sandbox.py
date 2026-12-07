@@ -19,7 +19,7 @@ import re
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 import httpx
 from pydantic import BaseModel
@@ -41,11 +41,14 @@ from warden.tools.specs import (
     SearchCodeArgs,
     WriteFileArgs,
 )
+from warden.upgrade.snapshot import OUT_FILE, PROBE_DIR, RECORDER, RUN_COMMAND, RUNNER
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
 
 REPO_DIR = "/home/user/repo"
+OLD_DIR = "/home/user/old"  # D-40: the old version, checked out beside the repo
+MAX_OLD_SOURCE_CHARS = 200_000
 MAX_SEARCH_MATCHES = 20
 MAX_DIFF_CHARS = 60_000
 API_LOOKUP_CHARS = 3_500
@@ -491,6 +494,72 @@ class SandboxBackend:
         for path, content in result.files.items():
             db.save_workspace_file(self.job_id, path, content)
         return result
+
+    # --- D-40: behaviour snapshots --------------------------------------------------------------
+
+    def prepare_old(self) -> dict[str, str]:
+        """Check out the old version (the merge-base with the default branch) beside the repo and
+        install its dependencies. Returns its package.json and source files (tests excluded)."""
+        s = self._settings
+        branch = shlex.quote(f"origin/{self.repo.default_branch}")
+        checkout = (
+            f"base=$(git merge-base HEAD {branch}) && rm -rf {OLD_DIR} && git worktree prune && "
+            f'git worktree add --quiet --detach {OLD_DIR} "$base"'
+        )
+
+        def run(h: SandboxHandle) -> dict[str, str]:
+            out = h.run(checkout, cwd=REPO_DIR, timeout_s=s.sandbox_clone_timeout_s)
+            if out.exit_code != 0:
+                raise ToolError("old version checkout failed: " + output_tail(out.stderr)[-400:])
+            dep = h.run(
+                "npm ci --no-audit --no-fund", cwd=OLD_DIR, timeout_s=s.sandbox_install_timeout_s
+            )
+            if dep.exit_code != 0:
+                raise ToolError("old version npm ci failed: " + output_tail(dep.stderr)[-400:])
+            listed = h.run(
+                f"git ls-files -- {CODE_PATHSPEC} | head -n 300", cwd=OLD_DIR, timeout_s=30
+            )
+            files = {"package.json": h.read(f"{OLD_DIR}/package.json")}
+            total = 0
+            for path in listed.stdout.split():
+                if total > MAX_OLD_SOURCE_CHARS:
+                    break
+                with contextlib.suppress(FileNotFoundError):
+                    files[path] = h.read(f"{OLD_DIR}/{path}")
+                    total += len(files[path])
+            return files
+
+        try:
+            return self._call(run)
+        except CommandTimeout as e:
+            raise ToolError(f"old version setup timed out: {e}") from e
+
+    def run_probe(self, where: Literal["old", "new"], probe: str) -> str:
+        """Run a guarded probe (D-40) in the old checkout or the job's repo; its JSON output."""
+        cwd = OLD_DIR if where == "old" else REPO_DIR
+        s = self._settings
+
+        def run(h: SandboxHandle) -> str:
+            if where == "new":
+                dep = self._install(h)
+                if dep.exit_code != 0:
+                    raise ToolError("npm ci failed: " + output_tail(dep.stderr)[-400:])
+            for name, text in (("record.mts", RECORDER), ("run.mts", RUNNER), ("probe.mts", probe)):
+                h.write(f"{cwd}/{PROBE_DIR}/{name}", text)
+            try:
+                out = h.run(RUN_COMMAND, cwd=cwd, timeout_s=s.sandbox_test_timeout_s)
+                try:
+                    return h.read(f"{cwd}/{OUT_FILE}")
+                except FileNotFoundError:
+                    log_tail = output_tail(out.stdout + "\n" + out.stderr)[-800:]
+                    raise ToolError(f"the probe wrote no output: {log_tail}") from None
+            except CommandTimeout as e:
+                raise ToolError(f"the probe timed out: {e}") from e
+            finally:
+                with contextlib.suppress(CommandTimeout):
+                    h.run(f"rm -rf {PROBE_DIR}", cwd=cwd, timeout_s=30)
+
+        return self._call(run)
 
 
 def _porcelain_paths(status: str) -> dict[str, bool]:

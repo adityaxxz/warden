@@ -34,6 +34,10 @@ class RunTestsArgs(_Args):
     pass
 
 
+class CheckBehaviourArgs(_Args):
+    pass
+
+
 class GitPushArgs(_Args):
     branch: str
 
@@ -106,6 +110,7 @@ def _s(description: str) -> dict[str, Any]:
 FINISH = "finish"
 # Item phase only (D-37): the model reports that its current work-order group is finished.
 RESOLVE_ITEM = "resolve_item"
+CHECK_BEHAVIOUR = "check_behaviour"  # D-40: only for jobs with a behaviour snapshot
 # Handled by the workflow itself: a durable wait for the check_suite webhook (3.3).
 WAIT_FOR_CI = "wait_for_ci"
 
@@ -208,6 +213,14 @@ TOOLS: dict[str, ToolDef] = {
             side_effecting=False,
         ),
         ToolDef(
+            CHECK_BEHAVIOUR,
+            "Rerun Warden's behaviour probes on your current code; lists what still behaves "
+            "differently from the old version.",
+            CheckBehaviourArgs,
+            _obj([]),
+            side_effecting=False,
+        ),
+        ToolDef(
             WAIT_FOR_CI,
             "Wait for CI on your last push to a branch.",
             WaitForCiArgs,
@@ -240,11 +253,13 @@ TOOLS: dict[str, ToolDef] = {
 }
 
 
-def tool_specs(only: frozenset[str] | None = None) -> list[ToolSpec]:
-    """Specs for the agent loop (every tool except `resolve_item`), or for `only` these tools."""
+def tool_specs(only: frozenset[str] | None = None, *, behaviour: bool = False) -> list[ToolSpec]:
+    """Specs for the agent loop (every tool except `resolve_item`, and `check_behaviour` only with
+    a behaviour snapshot), or for `only` these tools."""
     if only is not None:
         return [t.spec() for t in TOOLS.values() if t.name in only]
-    return [t.spec() for t in TOOLS.values() if t.name != RESOLVE_ITEM]
+    hidden = {RESOLVE_ITEM} if behaviour else {RESOLVE_ITEM, CHECK_BEHAVIOUR}
+    return [t.spec() for t in TOOLS.values() if t.name not in hidden]
 
 
 class ToolArgsError(Exception):

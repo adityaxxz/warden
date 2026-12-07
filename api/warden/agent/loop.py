@@ -46,6 +46,7 @@ from warden.policy import Decision, GateContext, Policy, PolicyError, evaluate, 
 from warden.policy.evaluator import FILE_WRITE_TOOLS
 from warden.policy.models import Bump
 from warden.tools.base import (
+    BehaviourSnapshot,
     CiLookup,
     DiffSource,
     FlaggedLines,
@@ -128,6 +129,28 @@ def forget_after_write(seen: dict[str, int], call: ToolCall) -> None:
         del seen[sig]
 
 
+def push_hold(backend: object, flagged: list[tuple[str, str]], behaviour: bool) -> str:
+    """Why the first git_push waits (D-36 flagged lines, D-40 behaviour), or "" to push now."""
+    parts: list[str] = []
+    if flagged and isinstance(backend, FlaggedLines):
+        left = backend.unchanged_lines(flagged)
+        if left:
+            parts.append(hold_notice(left))
+    if behaviour and isinstance(backend, BehaviourSnapshot):
+        try:
+            differs = backend.behaviour_left()
+        except Exception as e:  # a probe that cannot run never blocks the push
+            log.warning("behaviour check failed", extra={"error": f"{type(e).__name__}: {e}"[:200]})
+            differs = ""
+        if differs:
+            parts.append(
+                f"not pushed yet: {differs}\nMake these behave as they did before the upgrade "
+                "(check_behaviour reruns the probes). If the guide says a new behaviour is "
+                "intended, call git_push again: Warden holds the push only once."
+            )
+    return "\n\n".join(parts)
+
+
 def hold_notice(left: list[tuple[str, str]]) -> str:
     lines = "\n".join(f"- {path}: {code.strip()[:160]}" for path, code in left)
     return (
@@ -166,6 +189,9 @@ class AgentTask(BaseModel):
     # Work-order checklist groups (D-37, `warden.upgrade.executor.Group` as data). When present,
     # Warden walks them one at a time before the agent loop (the item phase).
     groups: list[dict[str, Any]] = Field(default_factory=list[dict[str, Any]])
+    # Behaviour snapshot (D-40): the job has one, so check_behaviour is offered and the first
+    # git_push is held once while a probe still behaves differently from the old version.
+    behaviour: bool = False
 
 
 class AgentResult(BaseModel):
@@ -250,6 +276,7 @@ def run_tool_step(
     bump: Bump | None,
     stats: dict[str, Any] | None = None,
     flagged: list[tuple[str, str]] | None = None,
+    behaviour: bool = False,
 ) -> dict[str, Any]:
     """Validate, gate and (if allowed) execute one tool call, then audit it. With `flagged`
     (D-36), a git_push is held while any of those work-order lines is unchanged.
@@ -285,12 +312,11 @@ def run_tool_step(
             elif tc.name == RESOLVE_ITEM:
                 result = ToolResult(ok=True, output="recorded")
             elif (
-                flagged
-                and tc.name == "git_push"
-                and isinstance(backend, FlaggedLines)
-                and (left := backend.unchanged_lines([(f, c) for f, c in flagged]))
+                tc.name == "git_push"
+                and (flagged or behaviour)
+                and (notice := push_hold(backend, [(f, c) for f, c in flagged or []], behaviour))
             ):
-                result = ToolResult(ok=False, output=hold_notice(left))
+                result = ToolResult(ok=False, output=notice)
             else:
                 result = _execute(backend, tc.name, args, key, stats)
         if len(result.output) > output_chars:
@@ -757,7 +783,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
         mode=limits.context_mode,
         goal=task.goal + outcome_summary(outcomes, groups),
         rules=task.rules,
-        tools=tool_specs(),
+        tools=tool_specs(behaviour=task.behaviour),
         threshold=limits.compaction_threshold,
         keep_raw_turns=limits.keep_raw_turns,
         summary_max_output_tokens=limits.summary_max_output_tokens,
@@ -822,8 +848,9 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             ).model_dump()
             call_json = call.model_dump(mode="json")
             hold: list[tuple[str, str]] | None = None
-            if flagged and call.name == "git_push" and not held:
-                held, hold = True, flagged
+            check = False
+            if call.name == "git_push" and not held and (flagged or task.behaviour):
+                held, hold, check = True, flagged or None, task.behaviour
             step_out = _StepOut.model_validate(
                 run_tool_step(
                     step,
@@ -834,6 +861,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                     task.bump,
                     stats,
                     hold,
+                    check,
                 )
             )
             out, decision = step_out.result, step_out.decision

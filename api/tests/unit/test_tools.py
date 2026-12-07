@@ -37,6 +37,7 @@ def test_the_planned_tools_exist_plus_finish() -> None:
         "read_guide",  # D-30: official migration guide, by section
         "api_lookup",  # D-30: the new version's type definitions
         "resolve_item",  # D-37: item phase only
+        "check_behaviour",  # D-40: only for jobs with a behaviour snapshot
         "finish",
     }
     assert {n for n, t in TOOLS.items() if t.side_effecting} == {
@@ -62,6 +63,8 @@ def test_specs_are_compact() -> None:
     # 3,600 since D-30 added read_guide and api_lookup (about 500 characters together).
     assert total_chars < 3_600, total_chars
     assert "resolve_item" not in {s.name for s in tool_specs()}  # the agent loop never sees it
+    assert "check_behaviour" not in {s.name for s in tool_specs()}
+    assert "check_behaviour" in {s.name for s in tool_specs(behaviour=True)}
     item = tool_specs(frozenset({"replace_in_file", "resolve_item"}))
     assert [s.name for s in item] == ["replace_in_file", "resolve_item"]
 

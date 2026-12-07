@@ -64,6 +64,14 @@ class FlaggedLines(Protocol):
 
 
 @runtime_checkable
+class BehaviourSnapshot(Protocol):
+    """A backend that can rerun the job's behaviour probes (D-40 push hold): "" when every probe
+    behaves as on the old version or the job has no snapshot, else what still differs."""
+
+    def behaviour_left(self) -> str: ...
+
+
+@runtime_checkable
 class GroupView(Protocol):
     """A backend that can show the current lines around work-order items (D-37 item phase):
     {path: [(code, line), ...]} -> numbered excerpts per file."""

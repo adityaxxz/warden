@@ -9,6 +9,7 @@ The job's tool backend is rebuilt from `upgrade_jobs` by `upgrade_backend`, in w
 runs or recovers the job.
 """
 
+import json
 import logging
 import re
 import threading
@@ -37,6 +38,16 @@ from warden.upgrade.advisor import plan_note, plan_request
 from warden.upgrade.codemods import codemod_for
 from warden.upgrade.guides import load_guides, parse_changes
 from warden.upgrade.notes import extract_release_notes
+from warden.upgrade.snapshot import (
+    PROBE_FAILED,
+    behaviour_note,
+    bundle,
+    compare,
+    extract_code,
+    guard,
+    probe_request,
+    source_literals,
+)
 from warden.upgrade.trigger import parse_renovate_pr
 from warden.upgrade.workorder import build_work_order
 
@@ -298,6 +309,7 @@ def upgrade_workflow(trigger_json: dict[str, Any]) -> dict[str, Any]:
             return {"status": "skipped", "reason": triage["skip"]}
     task = dict(triage["task"])
     task["goal"] = str(task["goal"]) + codemod_note(codemod_step())
+    behaviour = _behaviour_snapshot(task)
     knowledge = knowledge_step()
     task["flagged"] = knowledge.get("flagged", [])
     task["groups"] = knowledge.get("groups", [])
@@ -306,9 +318,107 @@ def upgrade_workflow(trigger_json: dict[str, Any]) -> dict[str, Any]:
         task["goal"] = str(task["goal"]) + ITEM_PHASE_NOTE
     else:
         task["goal"] = str(task["goal"]) + work_order_note(knowledge)
+    task["goal"] = str(task["goal"]) + behaviour
     if task.get("advisor"):
         task["goal"] = str(task["goal"]) + _advisor_plan(task)
     return run_agent_job(task, kind="upgrade")
+
+
+# --- D-40: behaviour snapshot ---------------------------------------------------------------
+
+
+def _behaviour_audit(job_id: str, result: str) -> None:
+    write_audit(
+        job_id=job_id,
+        step=0,
+        actor="system",
+        action="behaviour",
+        args={},
+        result=result[:500],
+        call_key=f"{job_id}:0:behaviour",
+    )
+
+
+def _upgrade(job_id: str) -> UpgradeBackend:
+    backend = upgrade_backend(job_id)
+    if not isinstance(backend, UpgradeBackend):
+        raise TypeError(f"job {job_id} has no upgrade backend")
+    return backend
+
+
+@DBOS.step()
+def behaviour_context_step() -> dict[str, Any]:
+    """Check out and install the old version beside the repo; its source for the probe writer.
+    Read in the step, so a config change cannot change a running job."""
+    if not get_settings().upgrade_behaviour_snapshot:
+        return {}
+    job_id = DBOS.workflow_id or ""
+    backend = _upgrade(job_id)
+    try:
+        files = backend.workspace.prepare_old()
+    except Exception as e:  # a help, never a blocker
+        log.warning("old version setup failed", extra={"error": f"{type(e).__name__}: {e}"[:200]})
+        _behaviour_audit(job_id, f"skipped: {type(e).__name__}: {e}")
+        return {}
+    return {
+        "bundle": bundle(files, list(backend.target.packages)),
+        "literals": sorted(source_literals(files)),
+    }
+
+
+@DBOS.step()
+def behaviour_step(reply: str, literals: list[str]) -> dict[str, Any]:
+    """Run the probe on the old version twice (what varies is dropped) and on the new one after
+    the codemod; save the baseline for check_behaviour; the differences for the brief."""
+    job_id = DBOS.workflow_id or ""
+    backend = _upgrade(job_id)
+    probe = guard(extract_code(reply))
+    if probe is None:
+        _behaviour_audit(job_id, "skipped: the reply had no probe() function")
+        return {}
+    try:
+        old = json.loads(backend.workspace.run_probe("old", probe))
+        again = json.loads(backend.workspace.run_probe("old", probe))
+        new = json.loads(backend.workspace.run_probe("new", probe))
+    except Exception as e:
+        log.warning("probe run failed", extra={"error": f"{type(e).__name__}: {e}"[:200]})
+        _behaviour_audit(job_id, f"skipped: {type(e).__name__}: {e}")
+        return {}
+    if not old or PROBE_FAILED in old:
+        _behaviour_audit(job_id, f"skipped: the probe failed on the old version: {old}"[:300])
+        return {}
+    lits = set(literals)
+    flaky = sorted(k for k in old if again.get(k) != old[k])
+    changes = compare(old, again, new, lits)
+    baseline = {"old": old, "flaky": flaky, "literals": sorted(lits)}
+    upgrade_db.save_behaviour(job_id, probe, json.dumps(baseline))
+    _behaviour_audit(
+        job_id,
+        f"{len(old)} probes, {len(flaky)} nondeterministic, {len(changes)} behave differently: "
+        + ", ".join(c.probe for c in changes)[:400],
+    )
+    return {"note": behaviour_note(changes, lits, len(old)), "changed": len(changes)}
+
+
+def _behaviour_snapshot(task: dict[str, Any]) -> str:
+    """D-40: the brief's behaviour section ("" when off or when any part fails)."""
+    context = behaviour_context_step()
+    if not context:
+        return ""
+    try:
+        response = call_llm(
+            probe_request(str(context["bundle"])),
+            purpose=UPGRADE_PURPOSE,
+            policy="pinned_model",
+            pinned=task["pinned"],
+        )
+    except Exception as e:
+        log.warning("probe request failed", extra={"error": f"{type(e).__name__}: {e}"[:200]})
+        return ""
+    out = behaviour_step(response.text, list(context["literals"]))
+    if out:
+        task["behaviour"] = True
+    return str(out.get("note", ""))
 
 
 @DBOS.step()

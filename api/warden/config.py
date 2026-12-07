@@ -90,6 +90,8 @@ class Settings(BaseSettings):
     # D-37 item phase (Warden walks the work order group by group before the loop). Off by
     # default (D-39): live runs 13, 14, 16, 17 scored below the plain loop with Flash-Lite.
     upgrade_item_phase: bool = False
+    # D-40 behaviour snapshot: probe the app on the old and new version before the agent starts.
+    upgrade_behaviour_snapshot: bool = True
     agent_max_output_tokens: int = 1_024
     # Tool output is cut to this many characters before it goes back to the model.
     agent_tool_output_chars: int = 4_000

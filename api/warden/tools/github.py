@@ -11,6 +11,7 @@ re-runs the step (the "gap" the chaos test targets):
 """
 
 import difflib
+import json
 import logging
 import re
 from collections.abc import Callable
@@ -28,6 +29,7 @@ from warden.observability.audit import list_audit
 from warden.tools.base import ToolError, ToolResult, job_stats
 from warden.tools.sandbox import SandboxBackend
 from warden.tools.specs import (
+    CHECK_BEHAVIOUR,
     ApiLookupArgs,
     GitPushArgs,
     OpenPrArgs,
@@ -41,6 +43,7 @@ from warden.upgrade.executor import excerpt
 from warden.upgrade.guides import Guide, guide_of
 from warden.upgrade.notes import render_page
 from warden.upgrade.pr_body import PrFacts, render_pr_body
+from warden.upgrade.snapshot import Change, check_text, compare
 from warden.upgrade.trigger import CI_APP, as_dict
 
 log = logging.getLogger(__name__)
@@ -103,6 +106,11 @@ class UpgradeBackend:
                 return ToolResult(
                     ok=True, output=self._read_guide(ReadGuideArgs.model_validate(raw))
                 )
+            if name == CHECK_BEHAVIOUR:
+                found = self._behaviour_changes()
+                if found is None:
+                    return ToolResult(ok=False, output="this job has no behaviour snapshot")
+                return ToolResult(ok=True, output=check_text(*found))
             if name == "api_lookup":
                 looked = self.workspace.api_lookup(
                     ApiLookupArgs.model_validate(raw).name, list(self.target.packages)
@@ -205,6 +213,25 @@ class UpgradeBackend:
             if content is None or code.strip() in {ln.strip() for ln in content.splitlines()}:
                 left.append((path, code))
         return left
+
+    def _behaviour_changes(self) -> tuple[list[Change], set[str], int] | None:
+        """Rerun the job's probe (D-40) on the current code against the stored old baseline."""
+        row = upgrade_db.get_upgrade_job(self.job_id)
+        if row is None or not row.behaviour_probe or not row.behaviour_baseline:
+            return None
+        base = json.loads(row.behaviour_baseline)
+        old: dict[str, Any] = base["old"]
+        flaky = set(base.get("flaky", []))
+        literals = set(base.get("literals", []))
+        new = json.loads(self.workspace.run_probe("new", row.behaviour_probe))
+        again = {k: v for k, v in old.items() if k not in flaky}
+        return compare(old, again, new, literals), literals, len(old)
+
+    def behaviour_left(self) -> str:
+        found = self._behaviour_changes()
+        if found is None or not found[0]:
+            return ""
+        return check_text(*found)
 
     def close(self) -> None:
         self.workspace.close()

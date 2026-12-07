@@ -875,3 +875,99 @@ def test_item_phase_checks_each_edit_and_decides_when_a_group_is_done(
     assert sum(1 for r in audit if r.action == "git_push") == 1  # the stray push never ran
     pr = next(p for p in world.github.pulls.values() if p["head"]["ref"] == BRANCH)
     assert "1 of 1 work-order groups resolved item by item" in pr["body"]
+
+
+# --- D-40: behaviour snapshot ---------------------------------------------------------------------
+
+PROBE_REPLY = """Here is the probe.
+```ts
+import { record } from "./record.mts";
+import { summarize } from "../src/errors";
+
+export async function probe(): Promise<void> {
+  const report = summarize();
+  await record("summary", () => report);
+  await record("stable", () => 1);
+}
+```"""
+
+
+def test_behaviour_snapshot_shows_a_silent_break_and_holds_the_push_until_it_behaves(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The visible tests pass on the new version: the snapshot is the only signal.
+    monkeypatch.setenv("CI_START_GRACE_S", "1")
+    get_settings.cache_clear()
+    world.sandbox.expectations = {}
+    world.sandbox.old_files = dict(FILES)
+
+    def outputs(where: str, repo: dict[str, str]) -> dict[str, object]:
+        fixed = "err.issues" in repo.get("src/errors.ts", "")
+        summary: object = (
+            {"problems": 2}
+            if where == "old" or fixed
+            else {"<thrown>": {"name": "TypeError", "message": "err.errors is not iterable"}}
+        )
+        return {"summary": summary, "stable": 1}
+
+    world.sandbox.probe_outputs = outputs
+    fake = _script(
+        [
+            LLMResponse(provider="fake", model="fake-model", text=PROBE_REPLY),
+            tool_reply("git_push", "c1", branch=BRANCH),  # held: a probe still differs
+            tool_reply("write_file", "c2", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("check_behaviour", "c3"),
+            tool_reply("git_push", "c4", branch=BRANCH),
+            tool_reply("wait_for_ci", "c5", branch=BRANCH),
+            tool_reply("open_pr", "c6", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c7", status="succeeded", summary="fixed"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "succeeded"
+
+    # one probe request from the old source, then old twice, new once (and later rechecks)
+    asked = str(fake.requests[0].messages[1].content)
+    assert "export\n`async function probe(): Promise<void>`" in asked
+    assert "--- src/errors.ts\nfor (const issue of err.errors) {}" in asked
+    assert world.sandbox.probe_runs[:3] == ["old", "old", "new"]
+    assert 'const { summarize } = (await load("../src/errors"));' in world.sandbox.probes[0]
+    assert "  const report = lazy(() => summarize());" in world.sandbox.probes[0]
+
+    audit = list_audit(world.job_id)
+    snap = next(r for r in audit if r.action == "behaviour")
+    assert snap.result == "2 probes, 0 nondeterministic, 1 behave differently: summary"
+    brief = str(fake.requests[1].messages[0].content) + str(fake.requests[1].messages[1].content)
+    assert (
+        "Behaviour snapshot. Warden ran 2 probes" in brief and "1 now behave differently" in brief
+    )
+    assert "TypeError: err.errors is not iterable" in brief
+    assert "check_behaviour" in {t.name for t in fake.requests[1].tools}
+
+    first_push = next(r.result or "" for r in audit if r.action == "git_push")
+    assert first_push.startswith("error: not pushed yet: 1 of 2 probes still behave differently")
+    check = next(r.result or "" for r in audit if r.action == "check_behaviour")
+    assert check.startswith("ok: All 2 probes behave as they did on the old version.")
+    row = upgrade_db.get_upgrade_job(world.job_id)
+    assert row is not None and row.behaviour_probe is not None and row.behaviour_baseline
+    pushed = upgrade_db.latest_push(world.job_id, BRANCH)
+    tree = world.github.trees[world.github.commits[str(pushed)]["tree"]]
+    assert not any(p.startswith(".warden-probe") for p in tree)  # probes are never pushed
+
+
+def test_no_old_version_means_no_snapshot_and_no_probe_request(world: World) -> None:
+    # The fake sandbox cannot check out an old version here: the job goes on without a snapshot.
+    fake = _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("git_push", "c2", branch=BRANCH),
+            tool_reply("open_pr", "c3", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c4", status="succeeded", summary="fixed"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "succeeded"
+    snap = next(r for r in list_audit(world.job_id) if r.action == "behaviour")
+    assert snap.result is not None and snap.result.startswith("skipped: ToolError: old version")
+    assert "check_behaviour" not in {t.name for t in fake.requests[0].tools}
+    assert world.sandbox.probe_runs == []

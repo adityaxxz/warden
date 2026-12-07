@@ -6,12 +6,15 @@ searches the in-memory files. A killed sandbox raises `SandboxGone` like the rea
 """
 
 import difflib
+import json
 import re
 import shlex
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from warden.integrations.e2b_sandbox import CommandOutput, SandboxGone
-from warden.tools.sandbox import REPO_DIR
+from warden.tools.sandbox import OLD_DIR, REPO_DIR
+from warden.upgrade.snapshot import OUT_FILE, PROBE_DIR, TSX
 
 LOCKFILE = f"{REPO_DIR}/package-lock.json"
 
@@ -47,6 +50,33 @@ class FakeSandbox:
             if self.provider.node_fails:
                 return CommandOutput(1, "", "n: download failed")
             return CommandOutput(0, "v22.23.5", "")
+        if "git worktree add" in cmd:  # D-40: the old version beside the repo
+            if self.provider.old_files is None:
+                return CommandOutput(127, "", "fake sandbox: no old version")
+            for path, content in self.provider.old_files.items():
+                self.files[f"{OLD_DIR}/{path}"] = content
+            return CommandOutput(0, "", "")
+        if cmd.startswith("git ls-files") and cwd == OLD_DIR:
+            old = self.provider.old_files or {}
+            return CommandOutput(0, "\n".join(p for p in old if p.startswith("src/")), "")
+        if TSX in cmd:  # D-40: a probe run, old or new
+            self.provider.probe_runs.append("old" if cwd == OLD_DIR else "new")
+            probe = self.files.get(f"{cwd}/{PROBE_DIR}/probe.mts", "")
+            self.provider.probes.append(probe)
+            outputs = self.provider.probe_outputs
+            if outputs is None:
+                return CommandOutput(1, "", "no probe outputs")
+            repo = {
+                p[len(REPO_DIR) + 1 :]: c for p, c in self.files.items() if p.startswith(REPO_DIR)
+            }
+            data = outputs("old" if cwd == OLD_DIR else "new", repo)
+            self.files[f"{cwd}/{OUT_FILE}"] = json.dumps(data)
+            return CommandOutput(0, "", "")
+        if cmd.startswith(f"rm -rf {PROBE_DIR}"):
+            prefix = f"{cwd}/{PROBE_DIR}/"
+            for path in [p for p in self.files if p.startswith(prefix)]:
+                del self.files[path]
+            return CommandOutput(0, "", "")
         if "npm ci" in cmd:
             lock = self.files.get(LOCKFILE)
             if self._installed_lock != lock:
@@ -189,6 +219,12 @@ class FakeProvider:
     # D-37: a failing expectation for one of these paths is reported as this tsc line instead
     # ("src/x.ts(3,10): error TS2339: ..."), so the work order sees a compiler error.
     ts_errors: dict[str, str] = field(default_factory=dict[str, str])
+    # D-40: the old version's files (None: no old checkout, so no snapshot), and what a probe run
+    # records, from "old"/"new" and the repo's current files.
+    old_files: dict[str, str] | None = None
+    probe_outputs: Callable[[str, dict[str, str]], dict[str, object]] | None = None
+    probe_runs: list[str] = field(default_factory=list[str])
+    probes: list[str] = field(default_factory=list[str])
 
     def create(self, *, timeout_s: int, metadata: dict[str, str]) -> FakeSandbox:
         self.created += 1
