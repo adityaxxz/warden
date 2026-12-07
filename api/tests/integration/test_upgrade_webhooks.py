@@ -617,6 +617,7 @@ There is no direct alternative to this API.
 def test_work_order_from_the_official_guide_reaches_the_agent_and_its_tools(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("UPGRADE_ITEM_PHASE", "1")  # off by default (D-39)
     monkeypatch.setenv("CI_START_GRACE_S", "1")
     get_settings.cache_clear()
     url = GUIDE_OVERRIDES[("zod", 4)].url
@@ -690,6 +691,39 @@ def test_work_order_from_the_official_guide_reaches_the_agent_and_its_tools(
     assert "1 of 1 work-order groups resolved item by item" in pr["body"]
 
 
+def test_by_default_the_work_order_goes_to_the_loop_without_an_item_phase(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D-39: the item phase is off unless UPGRADE_ITEM_PHASE is set
+    monkeypatch.setenv("CI_START_GRACE_S", "1")
+    get_settings.cache_clear()
+    world.docs.pages[GUIDE_OVERRIDES[("zod", 4)].url] = ZOD_GUIDE
+    fake = _script(
+        [
+            tool_reply(
+                "replace_in_file",
+                "c1",
+                path="src/errors.ts",
+                old_text="err.errors",
+                new_text="err.issues",
+            ),
+            tool_reply("git_push", "c2", branch=BRANCH),
+            tool_reply("wait_for_ci", "c3", branch=BRANCH),
+            tool_reply("open_pr", "c4", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c5", status="succeeded", summary="fixed"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "succeeded"
+
+    first = str(fake.requests[0].messages[0].content) + str(fake.requests[0].messages[1].content)
+    assert "Work order. Warden matched" in first and "drops `.errors`" in first
+    assert "one group of related items" not in first
+    audit = list_audit(world.job_id)
+    assert not [r for r in audit if r.action in ("item_group", "item_check")]
+    assert [r.action for r in audit if r.action == "api_lookup"] == []  # no automatic lookups
+
+
 def test_no_guide_still_gives_a_work_order_and_api_lookup_reports_a_missing_name(
     world: World,
 ) -> None:
@@ -729,6 +763,7 @@ Use the `error` param instead.
 def test_codemod_rewrite_is_flagged_the_first_push_is_held_once_and_silencing_is_refused(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("UPGRADE_ITEM_PHASE", "1")  # off by default (D-39)
     monkeypatch.setenv("CI_START_GRACE_S", "1")
     get_settings.cache_clear()
     world.docs.pages[GUIDE_OVERRIDES[("zod", 4)].url] = D31_GUIDE
@@ -788,6 +823,7 @@ def test_codemod_rewrite_is_flagged_the_first_push_is_held_once_and_silencing_is
 def test_item_phase_checks_each_edit_and_decides_when_a_group_is_done(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("UPGRADE_ITEM_PHASE", "1")  # off by default (D-39)
     monkeypatch.setenv("CI_START_GRACE_S", "1")
     get_settings.cache_clear()
     world.docs.pages[GUIDE_OVERRIDES[("zod", 4)].url] = ZOD_GUIDE

@@ -334,7 +334,9 @@ def knowledge_step() -> dict[str, Any]:
             log.warning("codemod diff unavailable", exc_info=True)
             diff = ""
         order = build_work_order(guides, report.removeprefix("ok: "), backend.workspace, diff)
-        lookup_unmatched(order.groups, backend)
+        item_phase = get_settings().upgrade_item_phase  # read in the step: recorded once
+        if item_phase:
+            lookup_unmatched(order.groups, backend)
     except Exception as e:
         log.exception("work order failed")
         write_audit(
@@ -371,7 +373,7 @@ def knowledge_step() -> dict[str, Any]:
         "text": order.text,
         "passed": report.startswith("ok: PASSED"),
         "flagged": [list(f) for f in order.flagged],
-        "groups": order.groups,
+        "groups": order.groups if item_phase else [],
     }
 
 
