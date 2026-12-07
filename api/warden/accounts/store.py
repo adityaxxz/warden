@@ -1,0 +1,230 @@
+"""Accounts, installations and repos (D-11, D-33, Checkpoint 3.5): every read and write here.
+
+Account-scoped reads take the account and return only what it may see; anything else looks like
+it does not exist (the routes answer 404, never 403, for another account's IDs).
+"""
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import delete, select, update
+from sqlalchemy.dialects.postgresql import insert
+
+from warden.db.models import Account, AccountInstallation, Installation, Repo
+from warden.db.session import new_session
+
+ROLES = ("user", "admin")
+PRESETS = ("standard", "strict")
+
+
+@dataclass(frozen=True)
+class RepoView:
+    id: int
+    full_name: str
+    private: bool
+    enabled: bool
+    preset: str
+    installation_id: int
+    suspended: bool
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "full_name": self.full_name,
+            "private": self.private,
+            "enabled": self.enabled,
+            "preset": self.preset,
+            "installation_id": self.installation_id,
+            "suspended": self.suspended,
+        }
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def upsert_account(*, github_id: int, login: str, avatar_url: str, admin: bool) -> Account:
+    """Create or refresh an account at sign-in. Admins (ADMIN_GITHUB_IDS) are always allowed in
+    the beta; everyone else starts on the waitlist and keeps whatever status they have."""
+    values: dict[str, Any] = {"github_id": github_id, "login": login, "avatar_url": avatar_url}
+    if admin:
+        values |= {"role": "admin", "beta_status": "allowed"}
+    stmt = insert(Account).values(**values)
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[Account.github_id], set_={**values, "updated_at": _now()}
+    ).returning(Account)
+    with new_session() as s, s.begin():
+        row = s.execute(stmt).scalar_one()
+        s.expunge(row)
+        return row
+
+
+def get_account(account_id: int) -> Account | None:
+    with new_session() as s:
+        return s.get(Account, account_id)
+
+
+def upsert_installation(installation_id: int, login: str, kind: str, suspended: bool) -> None:
+    values = {
+        "id": installation_id,
+        "account_login": login,
+        "account_type": kind,
+        "suspended": suspended,
+    }
+    stmt = insert(Installation).values(**values)
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[Installation.id], set_={**values, "updated_at": _now()}
+    )
+    with new_session() as s, s.begin():
+        s.execute(stmt)
+
+
+def set_suspended(installation_id: int, suspended: bool) -> None:
+    with new_session() as s, s.begin():
+        s.execute(
+            update(Installation)
+            .where(Installation.id == installation_id)
+            .values(suspended=suspended, updated_at=_now())
+        )
+
+
+def link_account(account_id: int, installation_ids: Iterable[int]) -> None:
+    """The account sees exactly these installations (GitHub's answer at this sign-in)."""
+    ids = sorted(set(installation_ids))
+    with new_session() as s, s.begin():
+        s.execute(delete(AccountInstallation).where(AccountInstallation.account_id == account_id))
+        for iid in ids:
+            s.execute(
+                insert(AccountInstallation)
+                .values(account_id=account_id, installation_id=iid)
+                .on_conflict_do_nothing()
+            )
+
+
+def installation_count(account_id: int) -> int:
+    with new_session() as s:
+        rows = s.execute(
+            select(AccountInstallation.installation_id).where(
+                AccountInstallation.account_id == account_id
+            )
+        ).all()
+        return len(rows)
+
+
+def add_repos(
+    installation_id: int, repos: Iterable[dict[str, Any]], enable: frozenset[str] = frozenset()
+) -> None:
+    """Insert or refresh repos of an installation. A new repo starts disabled unless its name is
+    in `enable` (the dev allowlist, so the demo repos stay on through the switch to sign-in)."""
+    with new_session() as s, s.begin():
+        for r in repos:
+            name = str(r["full_name"])
+            private = bool(r.get("private", False))
+            stmt = insert(Repo).values(
+                id=int(r["id"]),
+                installation_id=installation_id,
+                full_name=name,
+                private=private,
+                enabled=name.lower() in enable and not private,
+            )
+            s.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=[Repo.id],
+                    set_={
+                        "installation_id": installation_id,
+                        "full_name": name,
+                        "private": private,
+                        "updated_at": _now(),
+                    },
+                )
+            )
+
+
+def remove_repos(installation_id: int, repo_ids: Iterable[int]) -> None:
+    ids = list(repo_ids)
+    if not ids:
+        return
+    with new_session() as s, s.begin():
+        s.execute(delete(Repo).where(Repo.installation_id == installation_id, Repo.id.in_(ids)))
+
+
+def sync_repos(
+    installation_id: int, repos: list[dict[str, Any]], enable: frozenset[str] = frozenset()
+) -> None:
+    """Make the installation's repos exactly `repos` (settings of the ones kept stay)."""
+    add_repos(installation_id, repos, enable)
+    keep = {int(r["id"]) for r in repos}
+    with new_session() as s:
+        have = s.scalars(select(Repo.id).where(Repo.installation_id == installation_id)).all()
+    remove_repos(installation_id, [rid for rid in have if rid not in keep])
+
+
+def installation_repo_names(installation_id: int) -> list[str]:
+    with new_session() as s:
+        return list(
+            s.scalars(select(Repo.full_name).where(Repo.installation_id == installation_id)).all()
+        )
+
+
+def delete_installation(installation_id: int) -> None:
+    """Repos and account links go with it (ON DELETE CASCADE)."""
+    with new_session() as s, s.begin():
+        s.execute(delete(Installation).where(Installation.id == installation_id))
+
+
+def _visible(account_id: int):  # noqa: ANN202  (a SQLAlchemy select)
+    return (
+        select(Repo, Installation.suspended)
+        .join(Installation, Installation.id == Repo.installation_id)
+        .join(AccountInstallation, AccountInstallation.installation_id == Repo.installation_id)
+        .where(AccountInstallation.account_id == account_id)
+    )
+
+
+def _view(repo: Repo, suspended: bool) -> RepoView:
+    return RepoView(
+        repo.id,
+        repo.full_name,
+        repo.private,
+        repo.enabled,
+        repo.preset,
+        repo.installation_id,
+        suspended,
+    )
+
+
+def account_repos(account_id: int) -> list[RepoView]:
+    with new_session() as s:
+        rows = s.execute(_visible(account_id).order_by(Repo.full_name)).all()
+        return [_view(r, bool(susp)) for r, susp in rows]
+
+
+def account_repo(account_id: int, repo_id: int) -> RepoView | None:
+    with new_session() as s:
+        row = s.execute(_visible(account_id).where(Repo.id == repo_id)).first()
+        return _view(row[0], bool(row[1])) if row else None
+
+
+def update_repo(repo_id: int, *, enabled: bool | None, preset: str | None) -> None:
+    values: dict[str, Any] = {"updated_at": _now()}
+    if enabled is not None:
+        values["enabled"] = enabled
+    if preset is not None:
+        values["preset"] = preset
+    with new_session() as s, s.begin():
+        s.execute(update(Repo).where(Repo.id == repo_id).values(**values))
+
+
+def enabled_repo(full_name: str) -> RepoView | None:
+    """The repo if jobs may start for it: enabled, public, and its installation not suspended."""
+    with new_session() as s:
+        row = s.execute(
+            select(Repo, Installation.suspended)
+            .join(Installation, Installation.id == Repo.installation_id)
+            .where(Repo.full_name.ilike(full_name), Repo.enabled.is_(True))
+        ).first()
+    if row is None or row[1] or row[0].private:
+        return None
+    return _view(row[0], False)

@@ -20,6 +20,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from warden.accounts import store as accounts
+from warden.accounts.presets import PRESETS
 from warden.config import get_settings
 from warden.db import sandbox as workspace_db
 from warden.db import upgrade as upgrade_db
@@ -153,8 +155,13 @@ class UpgradeBackend:
         return f"{header}\n{s.text}"
 
     def policy_text(self) -> str | None:
-        """The policy on the default branch, via the API as the app (never from the sandbox)."""
-        return self.github.file_text(POLICY_PATH, self.target.base_branch)
+        """The policy on the default branch, via the API as the app (never from the sandbox).
+        Without one, the repo's preset applies (3.5); a repo with no row has no policy at all."""
+        text = self.github.file_text(POLICY_PATH, self.target.base_branch)
+        if text is not None:
+            return text
+        repo = accounts.enabled_repo(self.target.repo)
+        return PRESETS.get(repo.preset) if repo else None
 
     def changed_files(self) -> list[str]:
         return self.workspace.changed_files()

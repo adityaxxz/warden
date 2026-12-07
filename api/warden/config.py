@@ -149,6 +149,26 @@ class Settings(BaseSettings):
     webhook_catchup_lookback_s: int = 71 * 3_600
     webhook_catchup_max_attempts: int = 4
 
+    # --- Accounts and sign-in (D-11, D-35, Checkpoint 3.5) -------------------------------------
+    # The GitHub App's own OAuth credentials: one screen installs the app and signs the user in.
+    github_app_client_id: str | None = None
+    github_app_client_secret: str | None = None
+    github_oauth_url: str = "https://github.com"
+    # The dashboard (D-35: https://warden.adra.pw in prod). CORS allows only this origin, and every
+    # non-GET request with a session must carry it as Origin (CSRF guard).
+    dashboard_origin: str = "http://localhost:3000"
+    # Cookie domain shared by the dashboard and the API (D-35: warden.adra.pw); None = host-only.
+    session_cookie_domain: str | None = None
+    session_days: int = 7
+    # Comma-separated GitHub user IDs that get the admin role (and beta access) at sign-in.
+    admin_github_ids: str = ""
+    # Requests per minute per client IP on /auth/*.
+    auth_rate_limit_per_minute: int = 20
+
+    @property
+    def admin_ids(self) -> frozenset[int]:
+        return frozenset(int(x) for x in self.admin_github_ids.split(",") if x.strip().isdigit())
+
     @property
     def allowed_repos(self) -> frozenset[str]:
         return frozenset(r.strip().lower() for r in self.repo_allowlist.split(",") if r.strip())

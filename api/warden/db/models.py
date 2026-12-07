@@ -6,7 +6,9 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
+    ForeignKey,
     Identity,
     Index,
     Integer,
@@ -202,3 +204,92 @@ class Approval(Base):
     note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# --- Accounts (D-11, Checkpoint 3.5) --------------------------------------------------------------
+
+
+class Account(Base):
+    """One per GitHub user who signed in. Access to installations is refreshed at every sign-in."""
+
+    __tablename__ = "accounts"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    github_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    login: Mapped[str] = mapped_column(String(100))
+    avatar_url: Mapped[str] = mapped_column(Text, server_default="", default="")
+    role: Mapped[str] = mapped_column(
+        String(16), server_default="user", default="user"
+    )  # user | admin
+    # Invite-only beta (D-32): waitlisted accounts sign in but cannot enable repos.
+    beta_status: Mapped[str] = mapped_column(
+        String(16), server_default="waitlist", default="waitlist"
+    )  # allowed | waitlist
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class UserSession(Base):
+    """A signed-in browser. Only the sha256 of its ID is stored; delete the row to revoke it."""
+
+    __tablename__ = "sessions"
+    __table_args__ = (Index("ix_sessions_account_id", "account_id"),)
+
+    id_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("accounts.id", ondelete="CASCADE")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Installation(Base):
+    """An installation of the Warden GitHub App (its GitHub ID), kept in sync by webhooks."""
+
+    __tablename__ = "installations"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    account_login: Mapped[str] = mapped_column(String(100))
+    account_type: Mapped[str] = mapped_column(String(16))  # User | Organization
+    suspended: Mapped[bool] = mapped_column(Boolean, server_default="false", default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AccountInstallation(Base):
+    """Which accounts may see which installation (GitHub's GET /user/installations at sign-in)."""
+
+    __tablename__ = "account_installations"
+
+    account_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    installation_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("installations.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class Repo(Base):
+    """A repository an installation covers. Jobs start only for enabled ones (never private)."""
+
+    __tablename__ = "repos"
+    __table_args__ = (
+        Index("ix_repos_installation_id", "installation_id"),
+        Index("ix_repos_full_name", "full_name"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # GitHub repo ID
+    installation_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("installations.id", ondelete="CASCADE")
+    )
+    full_name: Mapped[str] = mapped_column(String(255))
+    private: Mapped[bool] = mapped_column(Boolean, server_default="false", default=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, server_default="false", default=False)
+    preset: Mapped[str] = mapped_column(
+        String(16), server_default="standard", default="standard"
+    )  # standard | strict
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

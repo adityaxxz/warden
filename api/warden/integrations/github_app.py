@@ -245,3 +245,87 @@ class RepoClient:
             "POST", "/git/commits", json={"message": message, "tree": tree, "parents": [parent]}
         )
         return str(body["sha"])
+
+
+# --- user OAuth (D-11, Checkpoint 3.5) -----------------------------------------------------------
+
+
+class GitHubUserClient:
+    """The GitHub App's user authorization: trade the callback's code for a user token, then read
+    who the user is and which of this app's installations (and their repos) they can access.
+    The token lives only inside one sign-in; Warden never stores it."""
+
+    def __init__(
+        self,
+        client_id: str,
+        client_secret: str,
+        *,
+        api_url: str = "https://api.github.com",
+        oauth_url: str = "https://github.com",
+        http: httpx.Client | None = None,
+    ) -> None:
+        self.client_id = client_id
+        self._secret = client_secret
+        self.api_url = api_url.rstrip("/")
+        self.oauth_url = oauth_url.rstrip("/")
+        self.http = http or httpx.Client(timeout=30)
+
+    @classmethod
+    def from_settings(
+        cls, settings: Settings, http: httpx.Client | None = None
+    ) -> "GitHubUserClient":
+        if not settings.github_app_client_id or not settings.github_app_client_secret:
+            raise RuntimeError("GITHUB_APP_CLIENT_ID and GITHUB_APP_CLIENT_SECRET are not set")
+        return cls(
+            settings.github_app_client_id,
+            settings.github_app_client_secret,
+            api_url=settings.github_api_url,
+            oauth_url=settings.github_oauth_url,
+            http=http,
+        )
+
+    def authorize_url(self, state: str) -> str:
+        query = httpx.QueryParams({"client_id": self.client_id, "state": state})
+        return f"{self.oauth_url}/login/oauth/authorize?{query}"
+
+    def exchange_code(self, code: str) -> str:
+        r = self.http.post(
+            f"{self.oauth_url}/login/oauth/access_token",
+            data={"client_id": self.client_id, "client_secret": self._secret, "code": code},
+            headers={"Accept": "application/json", "User-Agent": "warden-app"},
+        )
+        body: dict[str, Any] = r.json() if r.status_code == 200 else {}
+        token = body.get("access_token")
+        if not token:
+            # GitHub answers 200 with {"error": ...} for a bad or reused code
+            raise GitHubError(r.status_code, str(body.get("error", _message(r)))[:200])
+        return str(token)
+
+    def _get(self, token: str, path: str, **params: Any) -> Any:  # noqa: ANN401
+        r = self.http.get(f"{self.api_url}{path}", headers=_headers(token), params=params)
+        if r.status_code != 200:
+            raise GitHubError(r.status_code, _message(r))
+        return r.json()
+
+    def user(self, token: str) -> dict[str, Any]:
+        return dict(self._get(token, "/user"))
+
+    def _pages(self, token: str, path: str, key: str, max_pages: int = 10) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for page in range(1, max_pages + 1):
+            batch: list[dict[str, Any]] = list(
+                self._get(token, path, per_page=100, page=page).get(key, [])
+            )
+            out.extend(batch)
+            if len(batch) < 100:
+                break
+        return out
+
+    def installations(self, token: str) -> list[dict[str, Any]]:
+        """This app's installations the user can access (GitHub decides, not the callback URL)."""
+        return self._pages(token, "/user/installations", "installations")
+
+    def installation_repos(self, token: str, installation_id: int) -> list[dict[str, Any]]:
+        return self._pages(
+            token, f"/user/installations/{installation_id}/repositories", "repositories"
+        )

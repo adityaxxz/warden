@@ -6,7 +6,12 @@ Routing (`route_event`) is separate from DBOS (`DbosActions`) so it is unit-test
 - check_suite completed on a commit Warden pushed -> deliver the CI result to the waiting job
 - check_suite completed, failing, GitHub Actions, on a PR from a renovate/ branch -> start (or
   re-find) the upgrade job for that PR commit
-- anything else, or any repo outside the allowlist -> acknowledged and ignored
+- installation / installation_repositories -> keep installations and repos in sync (3.5); an
+  uninstall starts a durable cleanup
+- anything else, or a repo that is not enabled -> acknowledged and ignored
+
+A repo is enabled when its `repos` row says so (signed-in users, 3.5) or it is on the
+REPO_ALLOWLIST development override (empty in production).
 """
 
 import asyncio
@@ -19,6 +24,13 @@ from typing import Any, Protocol
 from dbos import DBOS, SetWorkflowID
 from fastapi import APIRouter, HTTPException, Request
 
+from warden.accounts import store as accounts
+from warden.accounts.sync import (
+    INSTALL_EVENTS,
+    apply_event,
+    cleanup_workflow_id,
+    installation_cleanup_workflow,
+)
 from warden.config import Settings, get_settings
 from warden.db import upgrade as upgrade_db
 from warden.upgrade.trigger import (
@@ -52,6 +64,12 @@ class WebhookActions(Protocol):
 
     def start_upgrade(self, job_id: str, trigger: UpgradeTrigger) -> None: ...
 
+    def repo_enabled(self, full_name: str) -> bool: ...
+
+    def installation_changed(
+        self, event: str, payload: dict[str, Any], enable: frozenset[str]
+    ) -> dict[str, Any]: ...
+
 
 class DbosActions:
     def job_for_commit(self, sha: str) -> str | None:
@@ -65,17 +83,31 @@ class DbosActions:
         with SetWorkflowID(job_id):
             DBOS.start_workflow(upgrade_workflow, trigger.model_dump())
 
+    def repo_enabled(self, full_name: str) -> bool:
+        return accounts.enabled_repo(full_name) is not None
+
+    def installation_changed(
+        self, event: str, payload: dict[str, Any], enable: frozenset[str]
+    ) -> dict[str, Any]:
+        def cleanup(installation_id: int) -> None:
+            with SetWorkflowID(cleanup_workflow_id(installation_id)):  # once per installation
+                DBOS.start_workflow(installation_cleanup_workflow, installation_id)
+
+        return apply_event(event, payload, enable, cleanup)
+
 
 def route_event(
     event: str, payload: dict[str, Any], settings: Settings, actions: WebhookActions
 ) -> dict[str, Any]:
     if event == "ping":
         return {"result": "pong"}
+    if event in INSTALL_EVENTS:
+        return actions.installation_changed(event, payload, settings.allowed_repos)
     repo = str(as_dict(payload.get("repository")).get("full_name", ""))
     if not repo:
         return {"result": "ignored", "why": f"{event} without a repository"}
-    if repo.lower() not in settings.allowed_repos:
-        return {"result": "ignored", "why": f"{repo} is not on the allowlist"}
+    if repo.lower() not in settings.allowed_repos and not actions.repo_enabled(repo):
+        return {"result": "ignored", "why": f"{repo} is not enabled"}
     if event != "check_suite" or payload.get("action") != "completed":
         return {"result": "ignored", "why": f"{event}.{payload.get('action')} not handled yet"}
 

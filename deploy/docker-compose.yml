@@ -44,6 +44,7 @@ services:
     depends_on: [api]
     environment:
       WARDEN_DOMAIN: ${WARDEN_DOMAIN:?WARDEN_DOMAIN is not set}
+      WARDEN_API_DOMAIN: ${WARDEN_API_DOMAIN:-}
     ports:
       - "80:80"
       - "443:443"

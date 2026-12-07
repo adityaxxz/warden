@@ -36,6 +36,8 @@ class Recorder:
         self.pushed = pushed or {}
         self.started: list[tuple[str, UpgradeTrigger]] = []
         self.resolved: list[tuple[str, str, dict[str, Any], str]] = []
+        self.enabled: set[str] = set()
+        self.installs: list[tuple[str, str, frozenset[str]]] = []
 
     def job_for_commit(self, sha: str) -> str | None:
         return self.pushed.get(sha)
@@ -45,6 +47,15 @@ class Recorder:
 
     def start_upgrade(self, job_id: str, trigger: UpgradeTrigger) -> None:
         self.started.append((job_id, trigger))
+
+    def repo_enabled(self, full_name: str) -> bool:
+        return full_name in self.enabled
+
+    def installation_changed(
+        self, event: str, payload: dict[str, Any], enable: frozenset[str]
+    ) -> dict[str, Any]:
+        self.installs.append((event, str(payload.get("action")), enable))
+        return {"result": "installation_synced"}
 
 
 def _settings(**values: object) -> Settings:
@@ -121,7 +132,7 @@ def test_endpoint_ignores_repos_outside_the_allowlist(configured: None) -> None:
     body, headers = signed(SECRET, payload, "check_suite")
     r = _post(body, headers)
     assert r.status_code == 202
-    assert r.json() == {"result": "ignored", "why": "someone/else is not on the allowlist"}
+    assert r.json() == {"result": "ignored", "why": "someone/else is not enabled"}
 
 
 # --- routing ----------------------------------------------------------------------------------
@@ -165,11 +176,22 @@ def test_other_suites_are_ignored(payload: dict[str, Any], why: str) -> None:
     assert rec.started == []
 
 
-def test_other_events_and_the_real_installation_delivery_are_ignored() -> None:
+def test_the_real_installation_delivery_is_synced_and_ping_answers() -> None:
     rec = Recorder()
     out = route_event("installation", load("real_installation_created.json"), _settings(), rec)
-    assert out["result"] == "ignored"
+    assert out == {"result": "installation_synced"}
+    assert rec.installs == [("installation", "created", frozenset({REPO.lower()}))]
     assert route_event("ping", {"zen": "x"}, _settings(), rec) == {"result": "pong"}
+
+
+def test_a_repo_enabled_by_its_owner_is_handled_without_the_allowlist() -> None:
+    rec = Recorder()
+    payload = failing_renovate_suite()
+    off = route_event("check_suite", payload, _settings(repo_allowlist=""), rec)
+    assert off == {"result": "ignored", "why": f"{REPO} is not enabled"}
+    rec.enabled.add(REPO)
+    on = route_event("check_suite", payload, _settings(repo_allowlist=""), rec)
+    assert on["result"] == "upgrade_started"
 
 
 def test_ci_result_for_a_pushed_commit_goes_to_the_waiting_job() -> None:

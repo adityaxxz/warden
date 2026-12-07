@@ -11,11 +11,14 @@ from typing import Any, Literal
 
 from dbos import DBOS, DBOSConfig, SetWorkflowID
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from warden.accounts.routes import router as repo_routes
 from warden.agent import loop as _agent_loop  # noqa: F401  # pyright: ignore[reportUnusedImport]  (registers agent workflows)
 from warden.agent.loop import approval_topic
 from warden.api_auth import REQUIRE_KEY, api_docs_config, check_api_key_config
+from warden.auth.routes import router as auth_routes
 from warden.config import get_settings
 from warden.db import approvals as approvals_db
 from warden.db.jobs import get_job
@@ -65,6 +68,18 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
 app = FastAPI(title="Warden", lifespan=lifespan, **api_docs_config(get_settings()))
 # Signed by GitHub (HMAC) instead of the bearer key: the D-20 exception.
 app.include_router(github_webhooks)
+# Signed-in users (D-11): the session cookie instead of the bearer key (D-20 amendment). The
+# bearer key stays for admin scripts and machine clients.
+app.include_router(auth_routes)
+app.include_router(repo_routes)
+# The dashboard calls the API from its own origin with the cookie (D-35); nothing else may.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[get_settings().dashboard_origin.rstrip("/")],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Content-Type"],
+)
 
 
 class CreateJobRequest(BaseModel):

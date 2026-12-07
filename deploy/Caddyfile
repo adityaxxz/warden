@@ -1,6 +1,7 @@
-# Reverse proxy with automatic HTTPS (Let's Encrypt, ZeroSSL fallback) for the Azure DNS label.
-# WARDEN_DOMAIN comes from /opt/warden/.env via docker-compose.yml.
-{$WARDEN_DOMAIN} {
+# Reverse proxy with automatic HTTPS (Let's Encrypt, ZeroSSL fallback) for the Azure DNS label
+# and, when set, the custom API host (D-35: api.warden.adra.pw, a DNS-only CNAME to the VM).
+# Both come from /opt/warden/.env via docker-compose.yml; an unset WARDEN_API_DOMAIN drops out.
+{$WARDEN_DOMAIN} {$WARDEN_API_DOMAIN} {
 	encode zstd gzip
 
 	# Single upstream: no active health checks (they marked the API down at startup and served

@@ -1,0 +1,54 @@
+"""Repos for the signed-in account (Checkpoint 3.5): list, enable or pause, pick a preset.
+
+Another account's repo IDs answer 404. A private repo cannot be enabled (D-33), and a waitlisted
+account cannot enable anything (D-32's beta gate, enforced from the first day of sign-in).
+"""
+
+from typing import Any, Literal
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, ConfigDict
+
+from warden.accounts import store
+from warden.auth.guards import CurrentAccount
+
+router = APIRouter()
+
+PRIVATE_REASON = (
+    "Private repos can't be enabled during the beta: Warden runs on a free model tier that may "
+    "use prompts for training, so only public code is sent to it."
+)
+
+
+class RepoPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None = None
+    preset: Literal["standard", "strict"] | None = None
+
+
+@router.get("/repos")
+def list_repos(account: CurrentAccount) -> dict[str, Any]:
+    return {
+        "repos": [r.as_dict() for r in store.account_repos(account.id)],
+        "beta_status": account.beta_status,
+    }
+
+
+@router.patch("/repos/{repo_id}")
+def patch_repo(repo_id: int, patch: RepoPatch, account: CurrentAccount) -> dict[str, Any]:
+    repo = store.account_repo(account.id, repo_id)
+    if repo is None:
+        raise HTTPException(404, "repo not found")
+    if patch.enabled:
+        if repo.private:
+            raise HTTPException(422, PRIVATE_REASON)
+        if account.beta_status != "allowed":
+            raise HTTPException(403, "your account is on the beta waitlist")
+        if repo.suspended:
+            raise HTTPException(422, "the Warden app is suspended on this repository's account")
+    store.update_repo(repo_id, enabled=patch.enabled, preset=patch.preset)
+    updated = store.account_repo(account.id, repo_id)
+    if updated is None:  # removed by a webhook between the two reads
+        raise HTTPException(404, "repo not found")
+    return updated.as_dict()
