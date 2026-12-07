@@ -211,8 +211,10 @@ Call several tools in one reply when they do not depend on each other."""
         # D-28: the advisor is on only when configured; decided here, in the triage step, so a
         # config change cannot change a running job.
         advisor="advisor" if get_settings().advisor_model else None,
-        # Smaller turns: about 30 steps fit in the job's token cap.
-        compaction_threshold=6_000,
+        # D-41: the threshold counts only the history; the brief (work order, behaviour) is fixed.
+        compaction_threshold=4_000,
+        compact_history_only=True,
+        deliver=True,
     )
 
 

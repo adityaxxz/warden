@@ -48,6 +48,7 @@ from warden.policy.models import Bump
 from warden.tools.base import (
     BehaviourSnapshot,
     CiLookup,
+    Delivery,
     DiffSource,
     FlaggedLines,
     GroupView,
@@ -129,6 +130,23 @@ def forget_after_write(seen: dict[str, int], call: ToolCall) -> None:
         del seen[sig]
 
 
+DELIVERY_RESERVE = 6  # D-41: steps left when Warden asks for the push and PR
+CEILING_MARGIN = 500
+NOT_DELIVERED = (
+    "not finished: this job has not opened a pull request yet. Push your work (git_push), "
+    "wait_for_ci, then open_pr. If the upgrade cannot be done, finish with status failed."
+)
+
+
+def delivery_notice(left: int) -> str:
+    return (
+        f"Warden: {left} steps left and nothing pushed yet. If run_tests passes, finish the job "
+        "now: git_push to the branch named in the task, wait_for_ci, open_pr, post_comment, "
+        "finish. Warden opens a pull request only for a working upgrade (tests and CI passing); "
+        "if you cannot get there in time, finish with status failed and say what is left."
+    )
+
+
 def push_hold(backend: object, flagged: list[tuple[str, str]], behaviour: bool) -> str:
     """Why the first git_push waits (D-36 flagged lines, D-40 behaviour), or "" to push now."""
     parts: list[str] = []
@@ -192,6 +210,12 @@ class AgentTask(BaseModel):
     # Behaviour snapshot (D-40): the job has one, so check_behaviour is offered and the first
     # git_push is held once while a probe still behaves differently from the old version.
     behaviour: bool = False
+    # D-41: compaction counts only the history (the brief is fixed), under a ceiling.
+    compact_history_only: bool = False
+    # D-41: a job that must end in a working pull request. Near the step cap, if nothing is
+    # pushed, Warden tells the agent to wrap up; finish(succeeded) is refused until a PR is
+    # open, and open_pr itself only works once tests and CI pass on the pushed work.
+    deliver: bool = False
 
 
 class AgentResult(BaseModel):
@@ -308,7 +332,15 @@ def run_tool_step(
                     output=f"needs human approval (rule '{decision.rule_id}'): {decision.reason}",
                 )
             elif tc.name == FINISH:
-                result = ToolResult(ok=True, output="job finished")
+                fin = FinishArgs.model_validate(args.model_dump())
+                if (
+                    fin.status == "succeeded"
+                    and isinstance(backend, Delivery)
+                    and not backend.delivered()
+                ):
+                    result = ToolResult(ok=False, output=NOT_DELIVERED)
+                else:
+                    result = ToolResult(ok=True, output="job finished")
             elif tc.name == RESOLVE_ITEM:
                 result = ToolResult(ok=True, output="recorded")
             elif (
@@ -788,10 +820,20 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
         keep_raw_turns=limits.keep_raw_turns,
         summary_max_output_tokens=limits.summary_max_output_tokens,
         summarizer_instruction=task.summarizer_instruction,
+        history_threshold=task.compact_history_only,
+        ceiling=(
+            limits.max_context_tokens - limits.max_output_tokens - CEILING_MARGIN
+            if task.compact_history_only
+            else None
+        ),
     )
 
+    pushed = False
     first_step = step + 1
     for step in range(first_step, limits.max_steps + 1):
+        if task.deliver and not pushed and limits.max_steps - step + 1 == DELIVERY_RESERVE:
+            ctx.append(Message(role="user", content=delivery_notice(DELIVERY_RESERVE)))
+            held = True  # no push hold from here: the last steps go to finishing
         pending = ctx.pending_compaction()
         if pending is not None:
             if (why := over_cap(pending.request)) is not None:
@@ -918,6 +960,8 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                     forget_after_write(seen, call)
                 elif sig is not None:
                     seen[sig] = step
+            if call.name == "git_push" and out.ok:
+                pushed = True
             if call.name == FINISH and out.ok:
                 fin = FinishArgs.model_validate(call.arguments)
                 reason = None if fin.status == "succeeded" else f"agent gave up: {fin.summary}"

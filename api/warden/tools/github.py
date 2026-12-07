@@ -26,6 +26,7 @@ from warden.db import upgrade as upgrade_db
 from warden.db.sandbox import sandbox_usage
 from warden.integrations.github_app import GitHubError, RepoClient
 from warden.observability.audit import list_audit
+from warden.policy.evaluator import FILE_WRITE_TOOLS
 from warden.tools.base import ToolError, ToolResult, job_stats
 from warden.tools.sandbox import SandboxBackend
 from warden.tools.specs import (
@@ -289,10 +290,43 @@ class UpgradeBackend:
                 output=f"PR #{existing['number']} is already open: {existing['html_url']}",
                 replayed=True,
             )
+        why = self._not_working()
+        if why is not None:
+            raise ToolError(
+                f"not opened: Warden opens a pull request only for a working upgrade, and {why}. "
+                "Fix it, run_tests, git_push, wait_for_ci, then open_pr."
+            )
         pr = self.github.create_pull(
             head=branch, base=self.target.base_branch, title=a.title, body=self._pr_body(a.body)
         )
         return ToolResult(ok=True, output=f"opened PR #{pr['number']}: {pr['html_url']}")
+
+    def _not_working(self) -> str | None:
+        """D-41: why the pushed work is not a proven working upgrade, or None. It is when the last
+        test run passed, nothing was edited after the last push, and CI on that push succeeded (or
+        the repository runs CI on pull requests only)."""
+        audit = list_audit(self.job_id)
+        tests = next((r for r in reversed(audit) if r.action == "run_tests"), None)
+        if tests is None or not (tests.result or "").startswith("ok: PASSED"):
+            return "the last run_tests did not pass"
+        last = {r.action: i for i, r in enumerate(audit) if (r.result or "").startswith("ok")}
+        push = last.get("git_push")
+        if push is None:
+            return "nothing has been pushed"
+        if any(last.get(t, -1) > push for t in FILE_WRITE_TOOLS):
+            return "files changed after the last push"
+        ci = next((r for r in reversed(audit[push:]) if r.action == "ci_result"), None)
+        text = (ci.result or "") if ci else ""
+        if not (text.startswith("CI success") or "runs CI on pull requests only" in text):
+            return "CI on the last push has not passed (call wait_for_ci)"
+        return None
+
+    def delivered(self) -> bool:
+        """D-41: a pull request from this job is open (finish(succeeded) needs one)."""
+        return any(
+            r.action == "open_pr" and (r.result or "").startswith("ok:")
+            for r in list_audit(self.job_id)
+        )
 
     def _post_comment(self, a: PostCommentArgs, key: str) -> ToolResult:
         marker = comment_marker(key)

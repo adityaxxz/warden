@@ -64,6 +64,13 @@ class FlaggedLines(Protocol):
 
 
 @runtime_checkable
+class Delivery(Protocol):
+    """A backend whose job must end in a pull request (D-41): whether one is open."""
+
+    def delivered(self) -> bool: ...
+
+
+@runtime_checkable
 class BehaviourSnapshot(Protocol):
     """A backend that can rerun the job's behaviour probes (D-40 push hold): "" when every probe
     behaves as on the old version or the job has no snapshot, else what still differs."""

@@ -24,8 +24,8 @@ OUT_FILE = f"{PROBE_DIR}/out.json"
 RUN_COMMAND = f"npx --yes {TSX} {PROBE_DIR}/run.mts"
 BUNDLE_CHARS = 24_000  # source shown to the probe writer (about 6K tokens)
 PROBE_MAX_OUTPUT_TOKENS = 8_000
-SHOW_CHARS = 220
-MAX_SHOWN = 12  # change groups listed in the brief and in check_behaviour's output
+SHOW_CHARS = 150  # D-41: the brief is fixed context in every request
+MAX_SHOWN = 6  # change groups listed in the brief and in check_behaviour's output
 PROBE_FAILED = "<probe failed>"
 
 RECORDER = r"""import { writeFileSync } from "node:fs";

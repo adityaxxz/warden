@@ -81,7 +81,7 @@ class Settings(BaseSettings):
     job_max_context_tokens: int = 12_000
 
     # Agent loop (Checkpoint 2.1). A step is one LLM turn plus the tool calls it asked for.
-    agent_max_steps: int = 30
+    agent_max_steps: int = 40  # D-41
     # Total tokens (input + output, as reported by providers) one job may spend. 30 steps at the
     # 12K context budget would be about 360K. 250K fits the 30-step cap at the 6-8K a turn that
     # upgrade jobs use with their work order (150K ran out at about 20 turns, live runs 9 and 10);

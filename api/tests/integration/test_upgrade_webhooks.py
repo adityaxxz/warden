@@ -32,7 +32,7 @@ from warden.llm.router import LLMRouter
 from warden.llm.runtime import set_router
 from warden.llm.types import LLMError, LLMProvider, LLMResponse, ToolCall
 from warden.main import app
-from warden.observability.audit import list_audit
+from warden.observability.audit import list_audit, write_audit
 from warden.tools.base import ToolResult, set_backend_factory
 from warden.tools.github import UpgradeBackend
 from warden.tools.specs import parse_args
@@ -274,6 +274,13 @@ def test_side_effects_rerun_after_a_crash_happen_once(world: World) -> None:
     second = _run(b, "git_push", f"{job_id}:3:0", branch=BRANCH)
     assert second.ok and not second.replayed and world.github.count("commits") == 2  # fast-forward
 
+    # Direct calls write no audit rows: record what a real job has before open_pr (D-41 gate).
+    for action, result in (
+        ("run_tests", "ok: PASSED"),
+        ("git_push", "ok: pushed"),
+        ("ci_result", "CI success on abc"),
+    ):
+        write_audit(job_id=job_id, step=3, actor="system", action=action, args={}, result=result)
     pr = _run(b, "open_pr", f"{job_id}:4:0", branch=BRANCH, title="Fix", body="b")
     pr_again = _run(b, "open_pr", f"{job_id}:4:0", branch=BRANCH, title="Fix", body="b")
     assert pr.ok and pr_again.replayed and world.github.count("pulls") == 1
@@ -329,6 +336,7 @@ def test_lost_ci_webhook_is_recovered_from_the_api_after_the_timeout(
     _script(
         [
             tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "t41"),
             tool_reply("git_push", "c2", branch=BRANCH),
             tool_reply("wait_for_ci", "c3", branch=BRANCH),
             tool_reply("open_pr", "c4", branch=BRANCH, title="Fix zod v4", body="b"),
@@ -443,6 +451,7 @@ def test_repo_without_branch_ci_is_reported_after_the_start_grace(
     _script(
         [
             tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "t41"),
             tool_reply("git_push", "c2", branch=BRANCH),
             tool_reply("wait_for_ci", "c3", branch=BRANCH),
             tool_reply("open_pr", "c4", branch=BRANCH, title="Fix zod v4", body="b"),
@@ -516,6 +525,7 @@ def test_advisor_plans_then_its_review_sends_the_first_open_pr_back(
     fake = _script(
         [
             tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "t41"),
             tool_reply("git_push", "c2", branch=BRANCH),
             tool_reply("wait_for_ci", "c3", branch=BRANCH),
             tool_reply("open_pr", "c4", branch=BRANCH, title="Fix zod v4", body="b"),
@@ -536,7 +546,7 @@ def test_advisor_plans_then_its_review_sends_the_first_open_pr_back(
     assert "Advisor's fix plan" in brief and "use err.issues" in brief
     feedback = [
         str(m.content)
-        for m in fake.requests[4].messages
+        for m in fake.requests[5].messages
         if m.role == "tool" and m.name == "open_pr"
     ]
     assert feedback and "reviewer found problems" in feedback[-1]
@@ -555,12 +565,16 @@ def test_advisor_plans_then_its_review_sends_the_first_open_pr_back(
 def test_advisor_failure_never_blocks_the_job(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("CI_START_GRACE_S", "1")  # D-41: open_pr needs a CI answer
+    get_settings.cache_clear()
     _advisor_world(monkeypatch)
     advisor = FakeLLM([LLMError("advisor down"), LLMError("advisor down")], name="advisor")
     _script(
         [
             tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "t41"),
             tool_reply("git_push", "c2", branch=BRANCH),
+            tool_reply("wait_for_ci", "w41", branch=BRANCH),
             tool_reply("open_pr", "c3", branch=BRANCH, title="Fix zod v4", body="b"),
             tool_reply("finish", "c4", status="succeeded", summary="fixed"),
         ],
@@ -573,12 +587,16 @@ def test_advisor_failure_never_blocks_the_job(
     assert world.github.count("pulls") == 1
 
 
-def test_advisor_stays_off_without_a_model(world: World) -> None:
+def test_advisor_stays_off_without_a_model(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CI_START_GRACE_S", "1")  # D-41: open_pr needs a CI answer
+    get_settings.cache_clear()
     advisor = FakeLLM(["should not be called"], name="advisor")
     _script(
         [
             tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "t41"),
             tool_reply("git_push", "c2", branch=BRANCH),
+            tool_reply("wait_for_ci", "w41", branch=BRANCH),
             tool_reply("open_pr", "c3", branch=BRANCH, title="Fix zod v4", body="b"),
             tool_reply("finish", "c4", status="succeeded", summary="fixed"),
         ],
@@ -648,6 +666,7 @@ def test_work_order_from_the_official_guide_reaches_the_agent_and_its_tools(
             tool_reply("resolve_item", "c4", status="done", reason="uses .issues now"),
             # clean-up loop
             tool_reply("read_guide", "c5", section=99),
+            tool_reply("run_tests", "t41"),
             tool_reply("git_push", "c6", branch=BRANCH),
             tool_reply("wait_for_ci", "c7", branch=BRANCH),
             tool_reply("open_pr", "c8", branch=BRANCH, title="Fix zod v4", body="b"),
@@ -707,6 +726,7 @@ def test_by_default_the_work_order_goes_to_the_loop_without_an_item_phase(
                 old_text="err.errors",
                 new_text="err.issues",
             ),
+            tool_reply("run_tests", "t41"),
             tool_reply("git_push", "c2", branch=BRANCH),
             tool_reply("wait_for_ci", "c3", branch=BRANCH),
             tool_reply("open_pr", "c4", branch=BRANCH, title="Fix zod v4", body="b"),
@@ -787,6 +807,7 @@ def test_codemod_rewrite_is_flagged_the_first_push_is_held_once_and_silencing_is
             tool_reply("resolve_item", "c2", status="give_up", reason="not sure"),
             # clean-up loop: the unresolved group's line holds the first push once
             tool_reply("git_push", "c3", branch=BRANCH),
+            tool_reply("run_tests", "t41"),
             tool_reply("git_push", "c4", branch=BRANCH),
             tool_reply("wait_for_ci", "c5", branch=BRANCH),
             tool_reply("open_pr", "c6", branch=BRANCH, title="Fix zod v4", body="b"),
@@ -812,7 +833,7 @@ def test_codemod_rewrite_is_flagged_the_first_push_is_held_once_and_silencing_is
     tool_text = [str(m.content) for m in fake.requests[-1].messages if m.role == "tool"]
     assert tool_text[0].startswith("error: not pushed yet: the work order flagged these 1 line(s)")
     assert "- src/profile.ts: age: z.int()," in tool_text[0]
-    assert tool_text[1].startswith("pushed")  # the second push goes through
+    assert tool_text[2].startswith("pushed")  # the second push goes through
     tree = world.github.trees[world.github.commits[world.github.refs[BRANCH]]["tree"]]
     assert tree["src/errors.ts"] == "x = err.issues\n"  # the silencing edit never landed
 
@@ -849,6 +870,7 @@ def test_item_phase_checks_each_edit_and_decides_when_a_group_is_done(
                 new_text="err.issues",
             ),
             # the error is gone, so Warden resolved the group itself; the clean-up loop follows
+            tool_reply("run_tests", "t41"),
             tool_reply("git_push", "c4", branch=BRANCH),
             tool_reply("wait_for_ci", "c5", branch=BRANCH),
             tool_reply("open_pr", "c6", branch=BRANCH, title="Fix zod v4", body="b"),
@@ -917,6 +939,7 @@ def test_behaviour_snapshot_shows_a_silent_break_and_holds_the_push_until_it_beh
             tool_reply("git_push", "c1", branch=BRANCH),  # held: a probe still differs
             tool_reply("write_file", "c2", path="src/errors.ts", content="x = err.issues\n"),
             tool_reply("check_behaviour", "c3"),
+            tool_reply("run_tests", "t41"),
             tool_reply("git_push", "c4", branch=BRANCH),
             tool_reply("wait_for_ci", "c5", branch=BRANCH),
             tool_reply("open_pr", "c6", branch=BRANCH, title="Fix zod v4", body="b"),
@@ -955,12 +978,18 @@ def test_behaviour_snapshot_shows_a_silent_break_and_holds_the_push_until_it_beh
     assert not any(p.startswith(".warden-probe") for p in tree)  # probes are never pushed
 
 
-def test_no_old_version_means_no_snapshot_and_no_probe_request(world: World) -> None:
+def test_no_old_version_means_no_snapshot_and_no_probe_request(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CI_START_GRACE_S", "1")  # D-41: open_pr needs a CI answer
+    get_settings.cache_clear()
     # The fake sandbox cannot check out an old version here: the job goes on without a snapshot.
     fake = _script(
         [
             tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "t41"),
             tool_reply("git_push", "c2", branch=BRANCH),
+            tool_reply("wait_for_ci", "w41", branch=BRANCH),
             tool_reply("open_pr", "c3", branch=BRANCH, title="Fix zod v4", body="b"),
             tool_reply("finish", "c4", status="succeeded", summary="fixed"),
         ]
@@ -971,3 +1000,58 @@ def test_no_old_version_means_no_snapshot_and_no_probe_request(world: World) -> 
     assert snap.result is not None and snap.result.startswith("skipped: ToolError: old version")
     assert "check_behaviour" not in {t.name for t in fake.requests[0].tools}
     assert world.sandbox.probe_runs == []
+
+
+# --- D-41: only a working upgrade reaches the user ------------------------------------------------
+
+
+def test_no_pr_without_a_working_upgrade_and_no_success_without_a_pr(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_MAX_STEPS", "8")  # the wrap-up notice comes with 6 steps left
+    get_settings.cache_clear()
+    fake = _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("git_push", "c2", branch=BRANCH),  # pushed without a passing run_tests
+            tool_reply("open_pr", "c3", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c4", status="succeeded", summary="done"),  # no PR: refused
+            tool_reply("finish", "c5", status="failed", summary="could not verify in time"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    result = _result(world.job_id)
+    assert result["status"] == "failed"
+    assert world.github.count("pulls") == 0  # nothing unproven reached the user
+
+    audit = {r.action: r.result or "" for r in list_audit(world.job_id) if r.actor == "agent"}
+    assert audit["open_pr"].startswith(
+        "error: not opened: Warden opens a pull request only for a working upgrade, and the last "
+        "run_tests did not pass"
+    )
+    finishes = [r.result for r in list_audit(world.job_id) if r.action == "finish"]
+    assert finishes[0] is not None and "has not opened a pull request yet" in finishes[0]
+    # with nothing pushed by then, the request at 6 steps left would carry the wrap-up notice;
+    # here the push came first, so no notice was sent
+    assert not any(
+        "steps left and nothing pushed" in str(m.content) for m in fake.requests[2].messages
+    )
+
+
+def test_the_wrap_up_notice_comes_when_nothing_is_pushed_near_the_cap(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_MAX_STEPS", "8")
+    get_settings.cache_clear()
+    fake = _script(
+        [
+            tool_reply("read_file", "c1", path="src/errors.ts"),
+            tool_reply("search_code", "c2", query="errors"),
+            tool_reply("finish", "c3", status="failed", summary="ran out of steps"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "failed"
+    third = " ".join(str(m.content) for m in fake.requests[2].messages)
+    assert "Warden: 6 steps left and nothing pushed yet. If run_tests passes" in third
+    assert "Warden opens a pull request only for a working upgrade" in third

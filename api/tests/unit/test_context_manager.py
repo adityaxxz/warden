@@ -298,3 +298,34 @@ def test_summarize_mode_has_no_task_state() -> None:
     assert pending is not None
     cm.apply(pending, "s", step=7, summary_tokens=1)
     assert "Task state" not in _text(cm.view())
+
+
+def test_history_threshold_ignores_a_long_brief_but_the_ceiling_still_holds() -> None:
+    # D-41: a brief near the threshold made every turn compact (live runs 18 to 20).
+    def big(**kw: object) -> ContextManager:
+        return ContextManager(
+            mode="pinned",
+            goal="Fix the upgrade. " + "work order line " * 1_200,  # about 4K tokens, fixed
+            rules=RULES,
+            tools=tool_specs(),
+            threshold=2_000,
+            keep_raw_turns=2,
+            summary_max_output_tokens=256,
+            **kw,  # type: ignore[arg-type]
+        )
+
+    old, new = big(), big(history_threshold=True)
+    assert old.fixed_tokens > 2_000 and new.fixed_tokens == old.fixed_tokens
+    for i in range(3):
+        _turn(old, i)
+        _turn(new, i)
+    assert old.pending_compaction() is not None  # the brief alone is over the threshold
+    assert new.pending_compaction() is None  # about 1.2K tokens of history: nothing to do yet
+    for i in range(3, 8):
+        _turn(new, i)
+    assert new.pending_compaction() is not None  # the history itself passed the threshold
+
+    capped = big(history_threshold=True, ceiling=new.fixed_tokens + 500)
+    for i in range(3):
+        _turn(capped, i)
+    assert capped.pending_compaction() is not None  # the whole request would be too big

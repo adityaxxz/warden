@@ -71,6 +71,8 @@ class ContextManager:
         keep_raw_turns: int,
         summary_max_output_tokens: int,
         summarizer_instruction: str | None = None,
+        history_threshold: bool = False,
+        ceiling: int | None = None,
     ) -> None:
         self.mode: ContextMode = mode
         self.goal = goal
@@ -80,6 +82,11 @@ class ContextManager:
         self.keep_raw_turns = keep_raw_turns
         self.summary_max_output_tokens = summary_max_output_tokens
         self.summarizer_instruction = summarizer_instruction
+        # D-41: with history_threshold, the threshold counts only what compaction can shrink (the
+        # history), not the fixed part (system message and brief): a brief near the threshold
+        # otherwise triggers a summary on every turn. `ceiling` still caps the whole request.
+        self.history_threshold = history_threshold
+        self.ceiling = ceiling
 
         task = f"Task: {goal}"
         if mode == "pinned":
@@ -93,6 +100,7 @@ class ContextManager:
         self.compacted_upto = 0
         self.done: list[str] = []
         self.next_hint = "continue toward the goal from the recent messages below"
+        self.fixed_tokens = self.tokens([self.system, Message(role="user", content=first)])
 
     # --- building the view ----------------------------------------------------------------------
 
@@ -157,7 +165,8 @@ class ContextManager:
         if self.mode == "none":
             return None
         before = self.tokens()
-        if before <= self.threshold:
+        counted = before - self.fixed_tokens if self.history_threshold else before
+        if counted <= self.threshold and (self.ceiling is None or before <= self.ceiling):
             return None
         boundary = self._boundary()
         if boundary <= self.compacted_upto:
