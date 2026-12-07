@@ -61,11 +61,21 @@ function ser(v: unknown, depth = 0): unknown {
   return v;
 }
 
+// An error thrown outside the probe's own promise (inside a server callback) still belongs to it.
+let escaped: ((e: unknown) => void) | null = null;
+process.on("uncaughtException", (e) => escaped?.(e));
+
 export async function record(id: string, fn: () => unknown): Promise<void> {
+  const fail = new Promise<never>((_ok, reject) => {
+    escaped = reject;
+    setTimeout(() => reject(new Error("<timed out after 5 s>")), 5000).unref();
+  });
   try {
-    out[id] = ser(await fn());
+    out[id] = ser(await Promise.race([Promise.resolve().then(fn), fail]));
   } catch (e) {
     out[id] = { "<thrown>": ser(e) };
+  } finally {
+    escaped = null;
   }
 }
 
@@ -81,6 +91,34 @@ function broken(err: unknown): any {
     throw err;
   };
   return new Proxy(f, { get: (_t, k) => (k === "then" ? undefined : broken(err)), apply: f });
+}
+
+// A setup value built on first use: if building it throws, only the probes that use it fail.
+export function lazy(make: () => unknown): any {
+  let built = false;
+  let value: any;
+  let error: unknown;
+  const get = () => {
+    if (!built) {
+      built = true;
+      try {
+        value = make();
+      } catch (e) {
+        error = e ?? new Error("setup failed");
+      }
+    }
+    if (error !== undefined) throw error;
+    return value;
+  };
+  return new Proxy(function () {}, {
+    apply: (_t, self, args) => Reflect.apply(get(), self, args),
+    get: (_t, k) => {
+      const v = get();
+      const r = Reflect.get(v, k);
+      return typeof r === "function" ? r.bind(v) : r;
+    },
+    has: (_t, k) => k in get(),
+  });
 }
 
 export async function load(path: string): Promise<any> {
@@ -108,6 +146,8 @@ Rules:
   special numbers, and for routes several paths, methods, params and query strings.
 - For a result object with methods (for example a parse result or an error), return the plain
   fields you can see the app use, so they are recorded.
+- If the app is assembled from parts (route modules, plugins, sub-routers), build one app per
+  part inside its probes, so a part that breaks does not hide the others.
 - For HTTP probes return { status, body, text, location } from the response.
 - Each probe: `await record("<unique id>", () => ...)`. One `test("probe", async () => {...},
   60000)` holding all probes, calling save() at the end.
@@ -147,6 +187,7 @@ def write_probe(work: Path, saved: Path | None) -> str:
 
 
 IMPORT = re.compile(r'^import\s+(.+?)\s+from\s+"(\.\./src/[^"]+)";?[ \t]*$', re.M)
+SETUP = re.compile(r"^(  )const (\w+) = (?!.*=>)(?!await )(.+?);[ \t]*$", re.M)
 TEST_HEAD = re.compile(r'test\(\s*"probe"\s*,\s*async\s*\(\)\s*=>\s*\{\n')
 
 
@@ -163,9 +204,14 @@ def guard_imports(probe: str) -> str:
             return f"const {{ {names} }} = {mod};"
         return f"const {what} = {mod}.default;"
 
-    if TEST_HEAD.search(probe) is None:
+    head = TEST_HEAD.search(probe)
+    if head is None:
         sys.exit('probe has no test("probe", async () => {')
-    return 'import { load } from "./record";\n' + IMPORT.sub(to_load, probe)
+    # one-line setup values in the test body are built lazily (express 5: the full app throws
+    # at construction, and with it every per-part app built on the lines below)
+    body = SETUP.sub(r"\1const \2 = lazy(() => \3);", probe[head.end() :])
+    probe = probe[: head.end()] + body
+    return 'import { lazy, load } from "./record";\n' + IMPORT.sub(to_load, probe)
 
 
 def run_probe(work: Path, *, must: bool = True) -> dict[str, Any]:

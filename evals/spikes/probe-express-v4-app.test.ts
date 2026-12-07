@@ -1,286 +1,302 @@
 import { test } from "vitest";
 import request from "supertest";
-import { createApp, allRoutes } from "../src/app";
 import { record, save } from "./record";
+import { createApp, allRoutes } from "../src/app";
+import { registerAdmin } from "../src/routes/admin";
+import { registerArchive } from "../src/routes/archive";
+import { registerExport } from "../src/routes/export";
+import { registerFeedback } from "../src/routes/feedback";
+import { registerFiles } from "../src/routes/files";
+import { registerGreeting } from "../src/routes/greeting";
+import { registerInvoices } from "../src/routes/invoices";
+import { registerItems } from "../src/routes/items";
+import { registerOrders } from "../src/routes/orders";
+import { registerReports } from "../src/routes/reports";
+import { registerSearch } from "../src/routes/search";
+import { registerTickets } from "../src/routes/tickets";
+import { registerUsers } from "../src/routes/users";
 
-const app = createApp(allRoutes);
+test("probe", async () => {
+  const fullApp = createApp(allRoutes);
+  const adminApp = createApp([registerAdmin]);
+  const archiveApp = createApp([registerArchive]);
+  const exportApp = createApp([registerExport]);
+  const feedbackApp = createApp([registerFeedback]);
+  const filesApp = createApp([registerFiles]);
+  const greetingApp = createApp([registerGreeting]);
+  const invoicesApp = createApp([registerInvoices]);
+  const itemsApp = createApp([registerItems]);
+  const ordersApp = createApp([registerOrders]);
+  const reportsApp = createApp([registerReports]);
+  const searchApp = createApp([registerSearch]);
+  const ticketsApp = createApp([registerTickets]);
+  const usersApp = createApp([registerUsers]);
 
-async function resFields(res: request.Response) {
-  return {
+  const helperResponse = (res: any) => ({
     status: res.status,
     body: res.body,
     text: res.text,
-    location: res.header.location ?? null,
-  };
-}
-
-test("probe", async () => {
-  // Items routes
-  await record("items-get-all", async () => {
-    const res = await request(app).get("/items");
-    return await resFields(res);
-  });
-
-  await record("items-post-typical", async () => {
-    const res = await request(app).post("/items").send({ name: "monitor" });
-    return await resFields(res);
-  });
-
-  await record("items-post-empty-body", async () => {
-    const res = await request(app).post("/items").send({});
-    return await resFields(res);
-  });
-
-  await record("items-post-extra-fields", async () => {
-    const res = await request(app).post("/items").send({ name: "printer", price: 300, extra: true });
-    return await resFields(res);
-  });
-
-  await record("items-delete-existing", async () => {
-    const res = await request(app).delete("/items/1");
-    return await resFields(res);
-  });
-
-  await record("items-delete-nonexistent", async () => {
-    const res = await request(app).delete("/items/999");
-    return await resFields(res);
-  });
-
-  await record("items-delete-invalid-type", async () => {
-    const res = await request(app).delete("/items/abc");
-    return await resFields(res);
-  });
-
-  // Search routes
-  await record("search-no-query", async () => {
-    const res = await request(app).get("/search");
-    return await resFields(res);
-  });
-
-  await record("search-query-red", async () => {
-    const res = await request(app).get("/search?q=red");
-    return await resFields(res);
-  });
-
-  await record("search-query-empty", async () => {
-    const res = await request(app).get("/search?q=");
-    return await resFields(res);
-  });
-
-  await record("search-query-unusual", async () => {
-    const res = await request(app).get("/search?q=%$#@!");
-    return await resFields(res);
-  });
-
-  await record("search-query-extra", async () => {
-    const res = await request(app).get("/search?q=shirt&limit=10");
-    return await resFields(res);
-  });
-
-  // Greeting routes
-  await record("greeting-default", async () => {
-    const res = await request(app).get("/greeting");
-    return await resFields(res);
-  });
-
-  await record("greeting-lang-fr", async () => {
-    const res = await request(app).get("/greeting").set("Accept-Language", "fr");
-    return await resFields(res);
-  });
-
-  await record("greeting-lang-de", async () => {
-    const res = await request(app).get("/greeting").set("Accept-Language", "de");
-    return await resFields(res);
-  });
-
-  await record("greeting-lang-unsupported", async () => {
-    const res = await request(app).get("/greeting").set("Accept-Language", "jp");
-    return await resFields(res);
-  });
-
-  // Reports routes
-  await record("reports-no-year", async () => {
-    const res = await request(app).get("/reports");
-    return await resFields(res);
-  });
-
-  await record("reports-year-2023", async () => {
-    const res = await request(app).get("/reports/2023");
-    return await resFields(res);
-  });
-
-  await record("reports-year-empty-string", async () => {
-    const res = await request(app).get("/reports/");
-    return await resFields(res);
-  });
-
-  await record("reports-year-special", async () => {
-    const res = await request(app).get("/reports/latest-v1");
-    return await resFields(res);
-  });
-
-  // Orders routes
-  await record("orders-numeric-id", async () => {
-    const res = await request(app).get("/orders/42");
-    return await resFields(res);
-  });
-
-  await record("orders-string-id", async () => {
-    const res = await request(app).get("/orders/abc");
-    return await resFields(res);
-  });
-
-  await record("orders-negative-id", async () => {
-    const res = await request(app).get("/orders/-1");
-    return await resFields(res);
-  });
-
-  await record("orders-zero-id", async () => {
-    const res = await request(app).get("/orders/0");
-    return await resFields(res);
-  });
-
-  // Files routes
-  await record("files-wildcard-simple", async () => {
-    const res = await request(app).get("/files/documents/resume.pdf");
-    return await resFields(res);
-  });
-
-  await record("files-wildcard-empty", async () => {
-    const res = await request(app).get("/files/");
-    return await resFields(res);
-  });
-
-  await record("files-wildcard-special", async () => {
-    const res = await request(app).get("/files/a/b/c/d.txt?download=true");
-    return await resFields(res);
+    location: res.headers.location,
   });
 
   // Admin routes
-  await record("admin-get-cache", async () => {
-    const res = await request(app).get("/admin/cache");
-    return await resFields(res);
+  await record("admin-cache-get", async () => {
+    const res = await request(adminApp).get("/admin/cache");
+    return helperResponse(res);
   });
 
-  await record("admin-del-cache", async () => {
-    const res = await request(app).del("/admin/cache");
-    return await resFields(res);
+  await record("admin-cache-del", async () => {
+    const res = await request(adminApp).del("/admin/cache");
+    return helperResponse(res);
   });
 
-  await record("admin-get-cache-after-clear", async () => {
-    const res = await request(app).get("/admin/cache");
-    return await resFields(res);
-  });
-
-  // Users routes
-  await record("users-get-ada", async () => {
-    const res = await request(app).get("/users/ada");
-    return await resFields(res);
-  });
-
-  await record("users-get-alan", async () => {
-    const res = await request(app).get("/users/alan");
-    return await resFields(res);
-  });
-
-  await record("users-get-nonexistent", async () => {
-    const res = await request(app).get("/users/unknown");
-    return await resFields(res);
-  });
-
-  await record("users-get-empty", async () => {
-    const res = await request(app).get("/users/");
-    return await resFields(res);
-  });
-
-  // Export routes
-  await record("export-default", async () => {
-    const res = await request(app).get("/export");
-    return await resFields(res);
-  });
-
-  await record("export-charset-iso", async () => {
-    const res = await request(app).get("/export").set("Accept-Charset", "iso-8859-1");
-    return await resFields(res);
-  });
-
-  await record("export-charset-unsupported", async () => {
-    const res = await request(app).get("/export").set("Accept-Charset", "utf-16");
-    return await resFields(res);
+  await record("admin-cache-get-after-del", async () => {
+    await request(adminApp).del("/admin/cache");
+    const res = await request(adminApp).get("/admin/cache");
+    return helperResponse(res);
   });
 
   // Archive routes
-  await record("archive-no-month", async () => {
-    const res = await request(app).get("/archive");
-    return await resFields(res);
+  await record("archive-get-empty", async () => {
+    const res = await request(archiveApp).get("/archive");
+    return helperResponse(res);
   });
 
-  await record("archive-month-january", async () => {
-    const res = await request(app).get("/archive/january");
-    return await resFields(res);
+  await record("archive-get-month", async () => {
+    const res = await request(archiveApp).get("/archive/january");
+    return helperResponse(res);
   });
 
-  await record("archive-month-empty", async () => {
-    const res = await request(app).get("/archive/");
-    return await resFields(res);
+  await record("archive-get-unusual", async () => {
+    const res = await request(archiveApp).get("/archive/2026-05");
+    return helperResponse(res);
   });
 
-  // Invoices routes
-  await record("invoices-valid-num", async () => {
-    const res = await request(app).get("/invoices/1005");
-    return await resFields(res);
+  // Export routes
+  await record("export-get-default", async () => {
+    const res = await request(exportApp).get("/export");
+    return helperResponse(res);
   });
 
-  await record("invoices-invalid-num-string", async () => {
-    const res = await request(app).get("/invoices/inv-1");
-    return await resFields(res);
+  await record("export-get-charset-utf8", async () => {
+    const res = await request(exportApp).get("/export").set("Accept-Charset", "utf-8");
+    return helperResponse(res);
   });
 
-  await record("invoices-zero-num", async () => {
-    const res = await request(app).get("/invoices/0");
-    return await resFields(res);
+  await record("export-get-charset-iso", async () => {
+    const res = await request(exportApp).get("/export").set("Accept-Charset", "iso-8859-1, utf-8");
+    return helperResponse(res);
   });
 
   // Feedback routes
-  await record("feedback-post-message", async () => {
-    const res = await request(app).post("/feedback").send({ message: "Great app!" });
-    return await resFields(res);
+  await record("feedback-post-typical", async () => {
+    const res = await request(feedbackApp).post("/feedback").send({ message: "Great app!" });
+    return helperResponse(res);
   });
 
-  await record("feedback-post-empty", async () => {
-    const res = await request(app).post("/feedback").send({});
-    return await resFields(res);
+  await record("feedback-post-missing", async () => {
+    const res = await request(feedbackApp).post("/feedback").send({});
+    return helperResponse(res);
+  });
+
+  await record("feedback-post-extra", async () => {
+    const res = await request(feedbackApp).post("/feedback").send({ message: "Nice", extra: 123 });
+    return helperResponse(res);
   });
 
   await record("feedback-post-wrong-type", async () => {
-    const res = await request(app).post("/feedback").send({ message: 12345 });
-    return await resFields(res);
+    const res = await request(feedbackApp).post("/feedback").send({ message: [1, 2, 3] });
+    return helperResponse(res);
+  });
+
+  // Files routes
+  await record("files-get-wildcard", async () => {
+    const res = await request(filesApp).get("/files/documents/resume.pdf");
+    return helperResponse(res);
+  });
+
+  await record("files-get-wildcard-empty", async () => {
+    const res = await request(filesApp).get("/files/");
+    return helperResponse(res);
+  });
+
+  await record("files-get-wildcard-special", async () => {
+    const res = await request(filesApp).get("/files/foo/bar/baz.txt?query=1");
+    return helperResponse(res);
+  });
+
+  // Greeting routes
+  await record("greeting-get-default", async () => {
+    const res = await request(greetingApp).get("/greeting");
+    return helperResponse(res);
+  });
+
+  await record("greeting-get-lang-fr", async () => {
+    const res = await request(greetingApp).get("/greeting").set("Accept-Language", "fr");
+    return helperResponse(res);
+  });
+
+  await record("greeting-get-lang-de", async () => {
+    const res = await request(greetingApp).get("/greeting").set("Accept-Language", "de,en;q=0.9");
+    return helperResponse(res);
+  });
+
+  // Invoices routes
+  await record("invoices-get-valid", async () => {
+    const res = await request(invoicesApp).get("/invoices/42");
+    return helperResponse(res);
+  });
+
+  await record("invoices-get-non-numeric", async () => {
+    const res = await request(invoicesApp).get("/invoices/abc");
+    return helperResponse(res);
+  });
+
+  await record("invoices-get-boundary-zero", async () => {
+    const res = await request(invoicesApp).get("/invoices/0");
+    return helperResponse(res);
+  });
+
+  // Items routes
+  await record("items-get-list", async () => {
+    const res = await request(itemsApp).get("/items");
+    return helperResponse(res);
+  });
+
+  await record("items-post-valid", async () => {
+    const res = await request(itemsApp).post("/items").send({ name: "monitor" });
+    return helperResponse(res);
+  });
+
+  await record("items-post-missing-fields", async () => {
+    const res = await request(itemsApp).post("/items").send({});
+    return helperResponse(res);
+  });
+
+  await record("items-post-wrong-type", async () => {
+    const res = await request(itemsApp).post("/items").send({ name: 999 });
+    return helperResponse(res);
+  });
+
+  await record("items-del-existing", async () => {
+    const res = await request(itemsApp).del("/items/1");
+    return helperResponse(res);
+  });
+
+  await record("items-del-non-existing", async () => {
+    const res = await request(itemsApp).del("/items/999");
+    return helperResponse(res);
+  });
+
+  // Orders routes
+  await record("orders-get-numeric", async () => {
+    const res = await request(ordersApp).get("/orders/123");
+    return helperResponse(res);
+  });
+
+  await record("orders-get-non-numeric", async () => {
+    const res = await request(ordersApp).get("/orders/abc");
+    return helperResponse(res);
+  });
+
+  await record("orders-get-empty", async () => {
+    const res = await request(ordersApp).get("/orders/");
+    return helperResponse(res);
+  });
+
+  // Reports routes
+  await record("reports-get-empty", async () => {
+    const res = await request(reportsApp).get("/reports");
+    return helperResponse(res);
+  });
+
+  await record("reports-get-year", async () => {
+    const res = await request(reportsApp).get("/reports/2024");
+    return helperResponse(res);
+  });
+
+  await record("reports-get-unusual", async () => {
+    const res = await request(reportsApp).get("/reports/ancient");
+    return helperResponse(res);
+  });
+
+  // Search routes
+  await record("search-get-empty-query", async () => {
+    const res = await request(searchApp).get("/search");
+    return helperResponse(res);
+  });
+
+  await record("search-get-with-query", async () => {
+    const res = await request(searchApp).get("/search?q=shirt");
+    return helperResponse(res);
+  });
+
+  await record("search-get-no-match", async () => {
+    const res = await request(searchApp).get("/search?q=spaceship");
+    return helperResponse(res);
+  });
+
+  await record("search-get-special-chars", async () => {
+    const res = await request(searchApp).get("/search?q=red%20");
+    return helperResponse(res);
   });
 
   // Tickets routes
   await record("tickets-get-all", async () => {
-    const res = await request(app).get("/tickets");
-    return await resFields(res);
+    const res = await request(ticketsApp).get("/tickets");
+    return helperResponse(res);
   });
 
-  await record("tickets-get-filter-open", async () => {
-    const res = await request(app).get("/tickets?filter[status]=open");
-    return await resFields(res);
+  await record("tickets-get-filtered-open", async () => {
+    const res = await request(ticketsApp).get("/tickets?filter[status]=open");
+    return helperResponse(res);
   });
 
-  await record("tickets-get-filter-closed", async () => {
-    const res = await request(app).get("/tickets?filter[status]=closed");
-    return await resFields(res);
+  await record("tickets-get-filtered-closed", async () => {
+    const res = await request(ticketsApp).get("/tickets?filter[status]=closed");
+    return helperResponse(res);
   });
 
-  await record("tickets-get-filter-unknown", async () => {
-    const res = await request(app).get("/tickets?filter[status]=pending");
-    return await resFields(res);
+  await record("tickets-get-filtered-unknown", async () => {
+    const res = await request(ticketsApp).get("/tickets?filter[status]=unknown");
+    return helperResponse(res);
   });
 
-  await record("tickets-get-malformed-query", async () => {
-    const res = await request(app).get("/tickets?filter=open");
-    return await resFields(res);
+  // Users routes
+  await record("users-get-valid-ada", async () => {
+    const res = await request(usersApp).get("/users/ada");
+    return helperResponse(res);
+  });
+
+  await record("users-get-valid-alan", async () => {
+    const res = await request(usersApp).get("/users/alan");
+    return helperResponse(res);
+  });
+
+  await record("users-get-not-found", async () => {
+    const res = await request(usersApp).get("/users/grace");
+    return helperResponse(res);
+  });
+
+  await record("users-get-empty-param", async () => {
+    const res = await request(usersApp).get("/users/");
+    return helperResponse(res);
+  });
+
+  // Combined full app routes
+  await record("full-app-items", async () => {
+    const res = await request(fullApp).get("/items");
+    return helperResponse(res);
+  });
+
+  await record("full-app-search", async () => {
+    const res = await request(fullApp).get("/search?q=hat");
+    return helperResponse(res);
+  });
+
+  await record("full-app-not-found", async () => {
+    const res = await request(fullApp).get("/does-not-exist");
+    return helperResponse(res);
   });
 
   save();
