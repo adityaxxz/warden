@@ -4,6 +4,8 @@
 - CSRF: a request that changes something (any method but GET/HEAD/OPTIONS) must carry an
   `Origin` equal to DASHBOARD_ORIGIN (else 403). SameSite=Lax already keeps the cookie off
   cross-site POSTs; this is the second lock.
+- `current_viewer` (3.6): the bearer key (admin scripts, D-20) or a signed-in account. Routes
+  shared by both take it and pass it to the tenant data layer.
 - `rate_limit`: a small per-IP window on /auth/* (in memory; one API process, D-17).
 """
 
@@ -13,7 +15,10 @@ from collections import deque
 from typing import Annotated
 
 from fastapi import Cookie, Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials
 
+from warden.accounts.tenant import ADMIN, Viewer
+from warden.api_auth import bearer_scheme, require_api_key
 from warden.auth import sessions
 from warden.config import get_settings
 from warden.db.models import Account
@@ -40,6 +45,23 @@ def current_account(
 
 
 CurrentAccount = Annotated[Account, Depends(current_account)]
+
+
+def current_viewer(
+    request: Request,
+    creds: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+    warden_session: Annotated[str | None, Cookie()] = None,
+) -> Viewer:
+    """A bearer key wins (admin; a wrong key is 401), then the session cookie (an account, with
+    the CSRF check); with neither, only local development without a key gets in (D-20)."""
+    if creds is None and warden_session is not None:
+        account = current_account(request, warden_session)
+        return Viewer(account.id, account.login)
+    require_api_key(creds)
+    return ADMIN
+
+
+CurrentViewer = Annotated[Viewer, Depends(current_viewer)]
 
 
 def client_ip(request: Request) -> str:

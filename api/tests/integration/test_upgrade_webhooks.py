@@ -403,6 +403,14 @@ def test_demo_policy_flow_waits_for_ci_then_approval_then_opens_warden_pr(
     _wait_until(lambda: approvals_db.pending(world.job_id))
     assert approvals_db.pending(world.job_id)[0].rule_id == "approve-major-pr"
     assert world.github.count("pulls") == 0  # nothing opens before a person says yes
+    # 3.6: one comment on the Renovate PR tells the people who decide, with the job page link.
+    waiting = [
+        str(c["body"])
+        for c in world.github.comments.get(1, [])
+        if "Warden is waiting for your approval" in str(c["body"])
+    ]
+    assert len(waiting) == 1 and f"/jobs/{world.job_id}" in waiting[0]
+    assert "open_pr warden/" in waiting[0] and "Rule approve-major-pr" in waiting[0]
 
     async def approve() -> httpx.Response:
         async with httpx.AsyncClient(
@@ -439,7 +447,8 @@ def test_demo_policy_flow_waits_for_ci_then_approval_then_opens_warden_pr(
     assert "- CI on this branch: CI success on" in body
     assert "8 steps, 8 LLM requests" in body
     assert f"Warden job `{world.job_id}`" in body
-    assert gh.count("comments") == 1 and gh.count("commits") == 1
+    # The approval notice (3.6) and the agent's own comment, each once.
+    assert gh.count("comments") == 2 and gh.count("commits") == 1
 
 
 def test_repo_without_branch_ci_is_reported_after_the_start_grace(

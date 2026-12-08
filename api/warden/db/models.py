@@ -43,6 +43,10 @@ class Job(Base):
     error: Mapped[str | None] = mapped_column(Text)
     # sha256 of the .warden/policy.yaml enforced for this job ("none" when the repo has none).
     policy_hash: Mapped[str | None] = mapped_column(String(64))
+    # 3.6 summary: the agent's running totals, updated at every tool call.
+    llm_requests: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
+    tokens: Mapped[int] = mapped_column(BigInteger, server_default="0", default=0)
+    steps: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
 
 
 class AuditLog(Base):
@@ -153,7 +157,13 @@ class UpgradeJob(Base):
 
     job_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     repo: Mapped[str] = mapped_column(String(255))  # owner/name
-    installation_id: Mapped[int] = mapped_column(BigInteger)
+    # The tenant key (D-31): accounts see the jobs of their installations.
+    installation_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    # The repos row when the repo was enabled through the dashboard (3.6); None for allowlisted
+    # repos without one.
+    repo_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("repos.id", ondelete="SET NULL"), index=True, default=None
+    )
     pr_number: Mapped[int] = mapped_column(Integer)
     head_sha: Mapped[str] = mapped_column(String(40))
     head_ref: Mapped[str] = mapped_column(String(255))
@@ -202,6 +212,9 @@ class Approval(Base):
     reason: Mapped[str] = mapped_column(Text, server_default="", default="")
     request: Mapped[str] = mapped_column(Text)  # JSON of the call's arguments, long text cut
     status: Mapped[str] = mapped_column(String(16))  # pending | approved | rejected | expired
+    # 3.6: one line for the inbox (what would happen, which files), and when silence = rejection.
+    summary: Mapped[str] = mapped_column(Text, server_default="", default="")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     decided_by: Mapped[str | None] = mapped_column(String(100))
     note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

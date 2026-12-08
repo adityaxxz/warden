@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 
+from warden.accounts.tenant import tenant_session
 from warden.db.models import Account, AccountInstallation, Installation, Repo
 from warden.db.session import new_session
 
@@ -195,26 +196,34 @@ def _view(repo: Repo, suspended: bool) -> RepoView:
     )
 
 
+# The account's own views run as the tenant (D-31): the join filters, row-level security backs it.
+
+
 def account_repos(account_id: int) -> list[RepoView]:
-    with new_session() as s:
+    with tenant_session(account_id) as s:
         rows = s.execute(_visible(account_id).order_by(Repo.full_name)).all()
         return [_view(r, bool(susp)) for r, susp in rows]
 
 
 def account_repo(account_id: int, repo_id: int) -> RepoView | None:
-    with new_session() as s:
+    with tenant_session(account_id) as s:
         row = s.execute(_visible(account_id).where(Repo.id == repo_id)).first()
         return _view(row[0], bool(row[1])) if row else None
 
 
-def update_repo(repo_id: int, *, enabled: bool | None, preset: str | None) -> None:
+def update_repo(account_id: int, repo_id: int, *, enabled: bool | None, preset: str | None) -> None:
     values: dict[str, Any] = {"updated_at": _now()}
     if enabled is not None:
         values["enabled"] = enabled
     if preset is not None:
         values["preset"] = preset
-    with new_session() as s, s.begin():
-        s.execute(update(Repo).where(Repo.id == repo_id).values(**values))
+    mine = select(AccountInstallation.installation_id).where(
+        AccountInstallation.account_id == account_id
+    )
+    with tenant_session(account_id) as s:
+        s.execute(
+            update(Repo).where(Repo.id == repo_id, Repo.installation_id.in_(mine)).values(**values)
+        )
 
 
 def enabled_repo(full_name: str) -> RepoView | None:
@@ -228,3 +237,9 @@ def enabled_repo(full_name: str) -> RepoView | None:
     if row is None or row[1] or row[0].private:
         return None
     return _view(row[0], False)
+
+
+def repo_id(full_name: str) -> int | None:
+    """The repos row's ID for owner/name (any state), for linking a new job to it."""
+    with new_session() as s:
+        return s.scalar(select(Repo.id).where(Repo.full_name.ilike(full_name)).limit(1))

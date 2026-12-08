@@ -16,7 +16,7 @@ from warden.config import Settings, get_settings
 
 MIN_KEY_LENGTH = 32
 
-_bearer = HTTPBearer(auto_error=False, description="WARDEN_API_KEY")
+bearer_scheme = HTTPBearer(auto_error=False, description="WARDEN_API_KEY")
 
 
 class InsecureConfig(RuntimeError):
@@ -42,7 +42,7 @@ def api_docs_config(settings: Settings) -> dict[str, Any]:
 
 
 def require_api_key(
-    creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    creds: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> None:
     settings = get_settings()
     key = settings.warden_api_key

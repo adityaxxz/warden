@@ -30,6 +30,16 @@ allow:
     tools: post_comment
 """
 
+# 3.6: the same job, but a person must approve the pull request (the D-25 durable wait).
+ASK_POLICY = (
+    POLICY
+    + """ask:
+  - id: approve-pr
+    tools: open_pr
+    reason: A person approves every pull request.
+"""
+)
+
 TURNS: list[tuple[str, dict[str, Any]]] = [
     ("read_file", {"path": "src/names.ts"}),
     ("write_file", {"path": "src/names.ts", "content": FIXED}),
@@ -65,8 +75,8 @@ def respond(request: LLMRequest, _index: int) -> LLMResponse:
     )
 
 
-def new_repo() -> FakeRepo:
+def new_repo(policy: str = POLICY) -> FakeRepo:
     return FakeRepo(
-        {"src/names.ts": BROKEN, ".warden/policy.yaml": POLICY},
+        {"src/names.ts": BROKEN, ".warden/policy.yaml": policy},
         test_expectations={"src/names.ts": "_.map("},
     )

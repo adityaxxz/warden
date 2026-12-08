@@ -33,6 +33,7 @@ from warden.db import approvals as approvals_db
 from warden.db.jobs import (
     record_job_finished,
     record_job_started,
+    record_job_stats,
     record_job_status,
     record_policy_hash,
 )
@@ -46,6 +47,7 @@ from warden.policy import Decision, GateContext, Policy, PolicyError, evaluate, 
 from warden.policy.evaluator import FILE_WRITE_TOOLS
 from warden.policy.models import Bump
 from warden.tools.base import (
+    ApprovalNotifier,
     BehaviourSnapshot,
     CiLookup,
     Delivery,
@@ -326,6 +328,8 @@ def run_tool_step(
     tc = ToolCall.model_validate(call)
     key = f"{job_id}:{step}:{index}"
     decision: Decision | None = None
+    if stats:  # 3.6: the job page's running totals
+        record_job_stats(job_id, stats)
     with bind_job_id(job_id):
         try:
             args = parse_args(tc.name, tc.arguments)
@@ -432,20 +436,36 @@ class _Verdict(BaseModel):
 
 @DBOS.step()
 def open_approval_step(
-    step: int, index: int, call: dict[str, Any], rule_id: str, reason: str
+    step: int,
+    index: int,
+    call: dict[str, Any],
+    rule_id: str,
+    reason: str,
+    timeout_s: int = 0,
 ) -> None:
     job_id = DBOS.workflow_id or ""
+    key = f"{job_id}:{step}:{index}"
     tc = ToolCall.model_validate(call)
+    backend = get_backend(job_id)
+    summary = approvals_db.summarize(tc.name, tc.arguments, backend.changed_files())
     approvals_db.open_approval(
-        call_key=f"{job_id}:{step}:{index}",
+        call_key=key,
         job_id=job_id,
         tool=tc.name,
         rule_id=rule_id,
         reason=reason,
         request=approvals_db.request_json(tc.arguments),
+        summary=summary,
+        timeout_s=timeout_s,
     )
     record_job_status(job_id, "waiting_approval")
     log.info("approval requested", extra={"job_id": job_id, "tool": tc.name, "rule_id": rule_id})
+    if isinstance(backend, ApprovalNotifier):  # 3.6: tell the people who decide, once
+        url = f"{get_settings().dashboard_origin.rstrip('/')}/jobs/{job_id}"
+        try:
+            backend.notify_approval(f"{key}:approval", f"{summary}. Rule {rule_id}: {reason}", url)
+        except Exception:  # a failed comment must never stop the job from waiting
+            log.exception("approval comment failed", extra={"job_id": job_id})
 
 
 @DBOS.step()
@@ -892,7 +912,14 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
         out, decision = step_out.result, step_out.decision
         if decision is not None and decision.outcome == "ask":
             # Durable wait for a person (D-25). The row decides; the message only wakes us.
-            open_approval_step(step, index, call_json, decision.rule_id, decision.reason)
+            open_approval_step(
+                step,
+                index,
+                call_json,
+                decision.rule_id,
+                decision.reason,
+                limits.approval_timeout_s,
+            )
             topic = approval_topic(f"{DBOS.workflow_id}:{step}:{index}")
             DBOS.recv(topic, limits.approval_timeout_s)
             verdict = _Verdict.model_validate(settle_approval_step(step, index))

@@ -96,7 +96,7 @@ class Worker:
             self.proc.wait(timeout=30)
 
 
-def _migrate() -> None:
+def migrate() -> None:
     subprocess.run(
         [sys.executable, "-m", "alembic", "upgrade", "head"],
         cwd=API_DIR,
@@ -115,12 +115,12 @@ def _workflow_recorded(job_id: str) -> bool:
     return row is not None
 
 
-def _status(job_id: str) -> str | None:
+def job_status(job_id: str) -> str | None:
     job = get_job(job_id)
     return job.status if job else None
 
 
-def _wait(predicate: object, timeout: float) -> bool:
+def wait_for(predicate: object, timeout: float) -> bool:
     assert callable(predicate)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -140,7 +140,7 @@ def run_job(
         )
         store.seed(job_id, new_repo(), crash_after_effect=effect)
         worker.start(job_id)
-        _wait(lambda: not worker.alive() or _status(job_id) in TERMINAL, JOB_TIMEOUT_S)
+        wait_for(lambda: not worker.alive() or job_status(job_id) in TERMINAL, JOB_TIMEOUT_S)
         crashed = store.crash_triggered(job_id)
         if crashed:
             assert worker.proc is not None
@@ -152,17 +152,18 @@ def run_job(
         plan = f"SIGKILL after tool call {after} + {delay_ms} ms"
         store.seed(job_id, new_repo(), crash_after_effect=None)
         worker.start(job_id)
-        _wait(lambda: _workflow_recorded(job_id), JOB_TIMEOUT_S)
-        _wait(
-            lambda: len(list_audit(job_id)) >= after or _status(job_id) in TERMINAL, JOB_TIMEOUT_S
+        wait_for(lambda: _workflow_recorded(job_id), JOB_TIMEOUT_S)
+        wait_for(
+            lambda: len(list_audit(job_id)) >= after or job_status(job_id) in TERMINAL,
+            JOB_TIMEOUT_S,
         )
         time.sleep(delay_ms / 1000)
-        crashed = _status(job_id) not in TERMINAL
+        crashed = job_status(job_id) not in TERMINAL
         worker.kill()
 
     started = time.monotonic()
     worker.start()  # recovery only: no new jobs
-    finished = _wait(lambda: _status(job_id) in TERMINAL, JOB_TIMEOUT_S)
+    finished = wait_for(lambda: job_status(job_id) in TERMINAL, JOB_TIMEOUT_S)
     recovery_s = time.monotonic() - started
     worker.kill()
 
@@ -178,7 +179,7 @@ def run_job(
         kind=kind,
         plan=plan,
         crashed=crashed,
-        status=(_status(job_id) or "missing") if finished else f"timeout ({_status(job_id)})",
+        status=(job_status(job_id) or "missing") if finished else f"timeout ({job_status(job_id)})",
         effects=effects,
         duplicate_effects=sum(n - 1 for n in effects.values() if n > 1),
         replayed_attempts=sum(n - 1 for n in attempt_keys.values() if n > 1),
@@ -191,7 +192,7 @@ def run_job(
 def run(
     jobs: int, seed: int, workdir: Path, *, ignore_idempotency: bool = False
 ) -> list[JobOutcome]:
-    _migrate()
+    migrate()
     store = ChaosStore(workdir / "chaos.sqlite")
     worker = Worker(store.path, workdir / "worker.log", ignore_idempotency=ignore_idempotency)
     rng = random.Random(seed)  # noqa: S311  (seeded for reproducible runs, not crypto)

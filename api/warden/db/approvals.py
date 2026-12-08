@@ -2,7 +2,8 @@
 message wakes the job; the job reads the row, so a lost wake-up costs time, never correctness."""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from datetime import timedelta
 from typing import Literal
 
 from sqlalchemy import select, update
@@ -25,8 +26,28 @@ def request_json(args: Mapping[str, object]) -> str:
     return json.dumps(cut, sort_keys=True)
 
 
+def summarize(tool: str, args: Mapping[str, object], files: Sequence[str]) -> str:
+    """One line for the inbox and the PR comment: what would happen, to which files."""
+    target = next(
+        (str(args[k]) for k in ("branch", "path", "title") if isinstance(args.get(k), str)), ""
+    )
+    head = f"{tool} {target}".strip()
+    if not files:
+        return head
+    shown = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+    return f"{head}: {len(files)} file{'s' if len(files) != 1 else ''} changed ({shown})"[:500]
+
+
 def open_approval(
-    *, call_key: str, job_id: str, tool: str, rule_id: str, reason: str, request: str
+    *,
+    call_key: str,
+    job_id: str,
+    tool: str,
+    rule_id: str,
+    reason: str,
+    request: str,
+    summary: str = "",
+    timeout_s: int = 0,
 ) -> None:
     stmt = insert(Approval).values(
         call_key=call_key,
@@ -36,6 +57,9 @@ def open_approval(
         reason=reason,
         request=request,
         status="pending",
+        summary=summary,
+        # Silence counts as a rejection after this (D-25 amendment: 24 hours by default).
+        expires_at=func.now() + timedelta(seconds=timeout_s) if timeout_s > 0 else None,
     )
     with new_session() as s, s.begin():
         s.execute(stmt.on_conflict_do_nothing(index_elements=[Approval.call_key]))

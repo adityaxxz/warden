@@ -18,6 +18,7 @@ from typing import Any
 from dbos import DBOS
 from pydantic import BaseModel
 
+from warden.accounts import store as accounts
 from warden.agent.loop import AgentTask, record_advisor_step, run_agent_job
 from warden.config import get_settings
 from warden.db import upgrade as upgrade_db
@@ -248,6 +249,7 @@ def triage_step(trigger_json: dict[str, Any]) -> dict[str, Any]:
         bump="major",
         packages=bump.summary,
         release_notes=extract_release_notes(str(pr.get("body") or "")),
+        repo_id=accounts.repo_id(t.repo),  # 3.6: links the job to the dashboard's repo
     )
     upgrade_db.save_upgrade_job(row)
     return {"task": build_task(row, bump.slug).model_dump(mode="json")}

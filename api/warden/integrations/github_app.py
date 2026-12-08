@@ -11,7 +11,8 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
+from urllib.parse import quote
 
 import httpx
 import jwt
@@ -199,6 +200,19 @@ class RepoClient:
         )
         suites: list[dict[str, Any]] = body.get("check_suites", [])
         return suites
+
+    # --- people --------------------------------------------------------------------------------
+
+    def collaborator_role(self, login: str) -> str:
+        """The user's role on this repo: admin, maintain, write, triage, read or none (D-31
+        amendment: only the first three may decide approvals). Needs only Metadata read."""
+        data = self._call(
+            "GET", f"/collaborators/{quote(login, safe='')}/permission", allow_404=True
+        )
+        if not isinstance(data, dict):
+            return "none"
+        found = cast(dict[str, Any], data)
+        return str(found.get("role_name") or found.get("permission") or "none")
 
     # --- contents and git data --------------------------------------------------------------
 

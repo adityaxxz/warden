@@ -79,6 +79,14 @@ class Delivery(Protocol):
 
 
 @runtime_checkable
+class ApprovalNotifier(Protocol):
+    """A backend that can tell the people who decide (3.6): one comment on the Renovate PR per
+    approval, linking to the job page. Idempotent under the key; failures never block the job."""
+
+    def notify_approval(self, key: str, summary: str, job_url: str) -> None: ...
+
+
+@runtime_checkable
 class BehaviourSnapshot(Protocol):
     """A backend that can rerun the job's behaviour probes (D-40 push hold): "" when every probe
     behaves as on the old version or the job has no snapshot, else what still differs."""

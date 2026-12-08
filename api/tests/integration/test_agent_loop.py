@@ -9,7 +9,8 @@ import pytest
 from dbos import DBOS, SetWorkflowID
 from fastapi import HTTPException
 
-from warden import main
+from warden.accounts import job_routes
+from warden.accounts.tenant import ADMIN
 from warden.agent.loop import AgentResult, AgentTask, agent_workflow
 from warden.agent.prompt import NUDGE
 from warden.config import get_settings
@@ -342,7 +343,9 @@ def test_ask_waits_and_a_rejection_reaches_the_agent_without_executing(
     assert job is not None and job.status == "waiting_approval"
     assert len(fake.requests) == 2  # waiting costs no LLM calls
 
-    decided = main.reject(job_id, main.DecisionRequest(by="dev", note="not this week"))
+    decided = job_routes.reject(
+        job_id, ADMIN, job_routes.DecisionRequest(by="dev", note="not this week")
+    )
     assert decided.status == "rejected"
     result = collect()
 
@@ -356,7 +359,7 @@ def test_ask_waits_and_a_rejection_reaches_the_agent_without_executing(
         ("finish", "agent", "allow"),
     ]
     with pytest.raises(HTTPException) as e:  # nothing left to decide
-        main.approve(job_id)
+        job_routes.approve(job_id, ADMIN)
     assert e.value.status_code == 404
 
 
@@ -367,7 +370,7 @@ def test_approval_runs_the_call_once_with_its_original_key(
     repo = _repo()
     job_id, collect = _start_waiting(_task(bump="major"), repo)
     _pending(job_id)
-    main.approve(job_id)
+    job_routes.approve(job_id, ADMIN)
     collect()
 
     assert list(repo.prs) == [1]

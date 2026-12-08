@@ -3,6 +3,8 @@
 import httpx
 import pytest
 
+from tests.fake_github import FakeGitHub, make_private_key
+from warden.accounts import permissions
 from warden.accounts.presets import PRESETS
 from warden.auth.guards import RateLimiter
 from warden.config import Settings
@@ -58,3 +60,35 @@ def test_oauth_client_reads_pages_and_reports_a_bad_code() -> None:
         client.exchange_code("reused")
     with pytest.raises(RuntimeError, match="GITHUB_APP_CLIENT_ID"):
         GitHubUserClient.from_settings(Settings.model_validate({}))
+
+
+def test_collaborator_role_reads_github_and_only_write_or_more_may_decide() -> None:
+    gh = FakeGitHub("dev/app")
+    gh.roles.update({"boss": "admin", "lead": "maintain", "dev": "write", "qa": "triage"})
+    repo = gh.app(make_private_key()).repo("dev/app", 1)
+    assert [repo.collaborator_role(u) for u in ("boss", "lead", "dev", "qa", "guest")] == [
+        "admin",
+        "maintain",
+        "write",
+        "triage",
+        "read",
+    ]
+    assert {"admin", "maintain", "write"} == permissions.DECIDERS
+
+
+def test_decisions_always_ask_again_while_pages_use_a_short_cache() -> None:
+    answers = ["write", "read"]
+    calls: list[str] = []
+
+    def lookup(login: str, repo: str, installation: int) -> str:
+        calls.append(login)
+        return answers[len(calls) - 1]
+
+    permissions.set_role_lookup(lookup)
+    try:
+        assert permissions.may_decide("dev", "dev/app", 1, fresh=False)  # asks: write
+        assert permissions.may_decide("dev", "dev/app", 1, fresh=False)  # cached for the page
+        assert not permissions.may_decide("dev", "dev/app", 1, fresh=True)  # demoted: asks again
+        assert calls == ["dev", "dev"]
+    finally:
+        permissions.set_role_lookup(None)

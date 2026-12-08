@@ -1,5 +1,7 @@
 """Job row persistence. Every write is idempotent so DBOS step retries are safe."""
 
+from collections.abc import Mapping
+
 from sqlalchemy import func, update
 from sqlalchemy.dialects.postgresql import insert
 
@@ -41,3 +43,22 @@ def record_policy_hash(job_id: str, policy_hash: str) -> None:
 def get_job(job_id: str) -> Job | None:
     with new_session() as s:
         return s.get(Job, job_id)
+
+
+def record_job_stats(job_id: str, stats: Mapping[str, object]) -> None:
+    """3.6 summary: the agent's running totals (never lowered by a replayed older step)."""
+
+    def num(key: str) -> int:
+        value = stats.get(key)
+        return value if isinstance(value, int) else 0
+
+    with new_session() as s, s.begin():
+        s.execute(
+            update(Job)
+            .where(Job.id == job_id)
+            .values(
+                steps=func.greatest(Job.steps, num("steps")),
+                llm_requests=func.greatest(Job.llm_requests, num("llm_requests")),
+                tokens=func.greatest(Job.tokens, num("tokens")),
+            )
+        )

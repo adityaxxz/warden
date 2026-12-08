@@ -47,7 +47,7 @@ def patch_repo(repo_id: int, patch: RepoPatch, account: CurrentAccount) -> dict[
             raise HTTPException(403, "your account is on the beta waitlist")
         if repo.suspended:
             raise HTTPException(422, "the Warden app is suspended on this repository's account")
-    store.update_repo(repo_id, enabled=patch.enabled, preset=patch.preset)
+    store.update_repo(account.id, repo_id, enabled=patch.enabled, preset=patch.preset)
     updated = store.account_repo(account.id, repo_id)
     if updated is None:  # removed by a webhook between the two reads
         raise HTTPException(404, "repo not found")

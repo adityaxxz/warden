@@ -53,6 +53,8 @@ class FakeGitHub:
     ci_pending_for_pushes: bool = False
     deliveries: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])  # newest first
     redelivered: list[int] = field(default_factory=list[int])
+    # login -> repo role for the collaborator permission endpoint (D-31 amendment); default read.
+    roles: dict[str, str] = field(default_factory=dict[str, str])
     clock: Callable[[], float] = time.time  # token expiry follows the client's clock in tests
 
     def seed_commit(self, sha: str, files: dict[str, str]) -> None:
@@ -121,6 +123,10 @@ class FakeGitHub:
         self, method: str, rest: str, params: httpx.QueryParams, body: dict[str, Any]
     ) -> httpx.Response:
         ok = httpx.Response
+        if m := re.fullmatch(r"/collaborators/([^/]+)/permission", rest):
+            role = self.roles.get(m.group(1), "read")
+            legacy = {"maintain": "write", "triage": "read"}.get(role, role)
+            return ok(200, json={"permission": legacy, "role_name": role})
         if m := re.fullmatch(r"/pulls/(\d+)", rest):
             pr = self.pulls.get(int(m.group(1)))
             return ok(200, json=pr) if pr else ok(404, json={"message": "Not Found"})

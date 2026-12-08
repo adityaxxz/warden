@@ -351,15 +351,30 @@ class UpgradeBackend:
             for r in list_audit(self.job_id)
         )
 
-    def _post_comment(self, a: PostCommentArgs, key: str) -> ToolResult:
+    def _comment_once(self, pr_number: int, body: str, key: str) -> tuple[str, bool]:
+        """Post once per key (a hidden marker); (url, already posted)."""
         marker = comment_marker(key)
-        for c in self.github.issue_comments(a.pr_number):
+        for c in self.github.issue_comments(pr_number):
             if marker in str(c.get("body", "")):
-                return ToolResult(
-                    ok=True, output=f"comment already posted: {c['html_url']}", replayed=True
-                )
-        c = self.github.create_issue_comment(a.pr_number, f"{a.body}\n\n{marker}")
-        return ToolResult(ok=True, output=f"commented on PR #{a.pr_number}: {c['html_url']}")
+                return str(c["html_url"]), True
+        c = self.github.create_issue_comment(pr_number, f"{body}\n\n{marker}")
+        return str(c["html_url"]), False
+
+    def _post_comment(self, a: PostCommentArgs, key: str) -> ToolResult:
+        url, replayed = self._comment_once(a.pr_number, a.body, key)
+        if replayed:
+            return ToolResult(ok=True, output=f"comment already posted: {url}", replayed=True)
+        return ToolResult(ok=True, output=f"commented on PR #{a.pr_number}: {url}")
+
+    def notify_approval(self, key: str, summary: str, job_url: str) -> None:
+        """3.6: one comment on the Renovate PR when a person must approve (ApprovalNotifier)."""
+        body = (
+            "**Warden is waiting for your approval.**\n\n"
+            f"{summary}\n\n"
+            f"Approve or reject it on the job page: {job_url}\n"
+            "No answer within 24 hours counts as a rejection."
+        )
+        self._comment_once(self.target.pr_number, body, key)
 
     def _pr_body(self, agent_summary: str) -> str:
         row = upgrade_db.get_upgrade_job(self.job_id)
