@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 
 from warden.config import Settings
@@ -98,6 +98,14 @@ def save_workspace_file(job_id: str, path: str, content: str) -> None:
     with new_session() as s:
         s.execute(stmt)
         s.commit()
+
+
+def forget_workspace_file(job_id: str, path: str) -> None:
+    """D-42: drop a written file from the record (restoring an earlier state)."""
+    with new_session() as s, s.begin():
+        s.execute(
+            delete(WorkspaceFile).where(WorkspaceFile.job_id == job_id, WorkspaceFile.path == path)
+        )
 
 
 def workspace_files(job_id: str) -> dict[str, str]:

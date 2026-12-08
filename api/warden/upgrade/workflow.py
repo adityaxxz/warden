@@ -215,6 +215,9 @@ Call several tools in one reply when they do not depend on each other."""
         compaction_threshold=4_000,
         compact_history_only=True,
         deliver=True,
+        deliver_branch=branch,
+        deliver_title=f"Fix breaking changes from {row.title}",
+        deliver_pr=row.pr_number,
     )
 
 

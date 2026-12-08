@@ -107,3 +107,15 @@ def test_pr_body_without_evidence_says_so() -> None:
     body = render_pr_body("", facts)
     assert "(no summary given)" in body and "- (none recorded)" in body
     assert "not run" in body and "no result received" in body and "usage not recorded" in body
+
+
+def test_pr_body_lists_what_the_behaviour_probes_still_show() -> None:
+    # D-42: the reviewer sees the remaining differences; without a snapshot there is no section
+    left = "2 of 40 probes still behave differently from the old version:\n1. load_seed_orders"
+    with_probes = render_pr_body(
+        "fixed", PrFacts("r/x", 1, "p", "j", [], None, None, None, 0, 0, left)
+    )
+    assert "## Behaviour compared with the old version" in with_probes
+    assert "1. load_seed_orders" in with_probes and "some are intended" in with_probes
+    without = render_pr_body("fixed", PrFacts("r/x", 1, "p", "j", [], None, None, None, 0, 0))
+    assert "Behaviour compared" not in without

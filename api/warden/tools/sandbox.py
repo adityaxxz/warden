@@ -495,6 +495,29 @@ class SandboxBackend:
             db.save_workspace_file(self.job_id, path, content)
         return result
 
+    def restore(self, files: dict[str, str]) -> None:
+        """D-42: make the job's files exactly `files`: written files not in it go back to the
+        repo's version, the rest get their saved content (record and sandbox both)."""
+        current = db.workspace_files(self.job_id)
+        drop = sorted(p for p in current if p not in files)
+        for path in drop:
+            db.forget_workspace_file(self.job_id, path)
+        for path, content in files.items():
+            if current.get(path) != content:
+                db.save_workspace_file(self.job_id, path, content)
+
+        def run(h: SandboxHandle) -> None:
+            for path in drop:
+                q = shlex.quote(safe_path(path))
+                h.run(
+                    f"git checkout -- {q} 2>/dev/null || rm -f -- {q}", cwd=REPO_DIR, timeout_s=30
+                )
+            for path, content in files.items():
+                if current.get(path) != content:
+                    h.write(f"{REPO_DIR}/{safe_path(path)}", content)
+
+        self._call(run)
+
     # --- D-40: behaviour snapshots --------------------------------------------------------------
 
     def prepare_old(self) -> dict[str, str]:

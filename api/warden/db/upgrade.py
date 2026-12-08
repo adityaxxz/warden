@@ -32,6 +32,13 @@ def save_behaviour(job_id: str, probe: str, baseline: str) -> None:
         s.execute(stmt)
 
 
+def save_green(job_id: str, files: str) -> None:
+    """D-42: the job's files (JSON) at the latest passing run_tests."""
+    stmt = update(UpgradeJob).where(UpgradeJob.job_id == job_id).values(green_files=files)
+    with new_session() as s, s.begin():
+        s.execute(stmt)
+
+
 def record_push(*, sha: str, job_id: str, repo: str, branch: str) -> None:
     stmt = insert(PushedCommit).values(sha=sha, job_id=job_id, repo=repo, branch=branch)
     with new_session() as s, s.begin():

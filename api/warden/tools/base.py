@@ -64,6 +64,14 @@ class FlaggedLines(Protocol):
 
 
 @runtime_checkable
+class GreenState(Protocol):
+    """A backend that keeps the job's last working state (D-42) and can restore it: returns how
+    many files that state has, 0 when there is none."""
+
+    def restore_green(self) -> int: ...
+
+
+@runtime_checkable
 class Delivery(Protocol):
     """A backend whose job must end in a pull request (D-41): whether one is open."""
 

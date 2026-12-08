@@ -167,6 +167,8 @@ class UpgradeJob(Base):
     # old runs ({"old": {...}, "flaky": [...], "literals": [...]}); None without a snapshot.
     behaviour_probe: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     behaviour_baseline: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    # D-42: {path: content} of the job's files when run_tests last passed.
+    green_files: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

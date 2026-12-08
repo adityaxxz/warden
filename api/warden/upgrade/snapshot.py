@@ -360,8 +360,11 @@ def behaviour_note(changes: list[Change], literals: set[str], probes: int) -> st
         f"the old version and on the new one after the codemod. {len(changes)} now behave "
         "differently: the app should behave as it did before the upgrade, unless the guide says "
         "the new behaviour is intended. These breaks may not show as a compiler error or a "
-        "failing test. Fix the code so they behave as before; check_behaviour reruns the probes "
-        "on your current code. The first git_push is held once while any remain.\n"
+        "failing test. Check each against the guide: fix what it does not explain (a value that "
+        "is now rejected, data or a message the app relied on), and leave what it describes as "
+        "intended (renamed library codes or wording). check_behaviour reruns the probes on your "
+        "current code. Never trade passing tests for a probe: Warden keeps the last state whose "
+        "tests passed. The first git_push is held once while any remain.\n"
         + summary(changes, literals)
     )
 

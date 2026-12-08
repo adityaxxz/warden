@@ -1055,3 +1055,55 @@ def test_the_wrap_up_notice_comes_when_nothing_is_pushed_near_the_cap(
     third = " ".join(str(m.content) for m in fake.requests[2].messages)
     assert "Warden: 6 steps left and nothing pushed yet. If run_tests passes" in third
     assert "Warden opens a pull request only for a working upgrade" in third
+
+
+# --- D-42: the last working state is delivered, never a broken one -------------------------------
+
+
+def test_a_working_state_the_agent_later_broke_is_restored_and_delivered(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CI_START_GRACE_S", "1")
+    get_settings.cache_clear()
+    _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "c2"),  # passes: this is the last working state
+            tool_reply("write_file", "c3", path="src/errors.ts", content="x = err.errors\n"),
+            tool_reply("write_file", "c4", path="src/extra.ts", content="export {}\n"),
+            tool_reply("run_tests", "c5"),  # fails again
+            tool_reply("finish", "c6", status="failed", summary="ran out of ideas"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    result = _result(world.job_id)
+    assert result["status"] == "succeeded", result
+
+    gh = world.github
+    pushed = upgrade_db.latest_push(world.job_id, BRANCH)
+    tree = gh.trees[gh.commits[str(pushed)]["tree"]]
+    assert tree["src/errors.ts"] == "x = err.issues\n"  # the working version, not the broken one
+    assert "src/extra.ts" not in tree  # written after the last pass: put back
+    assert gh.count("pulls") == 1 and gh.count("comments") == 1
+    body = next(p for p in gh.pulls.values() if p["head"]["ref"] == BRANCH)["body"]
+    assert "Warden restored the job's last working state" in body
+
+    audit = list_audit(world.job_id)
+    actions = [r.action for r in audit if r.actor == "system"]
+    tail = actions[actions.index("run_tests") :] if "run_tests" in actions else []
+    assert tail == ["run_tests", "git_push", "wait_for_ci", "ci_result", "open_pr", "post_comment"]
+
+
+def test_no_working_state_means_no_pr(world: World) -> None:
+    _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.errors\n"),
+            tool_reply("run_tests", "c2"),  # never passes
+            tool_reply("finish", "c3", status="failed", summary="could not fix it"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "failed"
+    assert world.github.count("pulls") == 0 and world.github.count("commits") == 0
+    row = upgrade_db.get_upgrade_job(world.job_id)
+    assert row is not None and row.green_files is None

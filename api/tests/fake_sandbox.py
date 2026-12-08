@@ -119,8 +119,14 @@ class FakeSandbox:
                 )
             return CommandOutput(0, "\n".join(parts), "")
         if cmd.startswith("git checkout -- "):
-            for path in shlex.split(cmd)[3:]:
-                self.files[f"{REPO_DIR}/{path}"] = self.provider.repo_files[path]
+            # D-42 reverts with `git checkout -- f 2>/dev/null || rm -f -- f`: an untracked file
+            # (one the job created) is removed instead
+            words = shlex.split(cmd.split(" 2>/dev/null")[0].split(" || ")[0])
+            for path in words[3:]:
+                if path in self.provider.repo_files:
+                    self.files[f"{REPO_DIR}/{path}"] = self.provider.repo_files[path]
+                else:
+                    self.files.pop(f"{REPO_DIR}/{path}", None)
             return CommandOutput(0, "", "")
         if cmd.startswith("rm -f -- "):
             for path in shlex.split(cmd)[3:]:

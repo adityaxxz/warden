@@ -123,7 +123,23 @@ class UpgradeBackend:
             return ToolResult(ok=False, output=str(e))
         except GitHubError as e:
             return ToolResult(ok=False, output=f"{name} failed: {e}")
-        return self.workspace.execute(name, args, idempotency_key)
+        result = self.workspace.execute(name, args, idempotency_key)
+        if name == "run_tests" and result.ok and result.output.startswith("PASSED"):
+            # D-42: the last working state, restored if the job ends without a PR
+            upgrade_db.save_green(
+                self.job_id, json.dumps(workspace_db.workspace_files(self.job_id))
+            )
+        return result
+
+    def restore_green(self) -> int:
+        row = upgrade_db.get_upgrade_job(self.job_id)
+        if row is None or not row.green_files:
+            return 0
+        files: dict[str, str] = json.loads(row.green_files)
+        if not files:
+            return 0
+        self.workspace.restore(files)
+        return len(files)
 
     def guides(self) -> list[Guide]:
         """The job's official migration guides (D-30), fetched once per process."""
@@ -362,8 +378,18 @@ class UpgradeBackend:
             stats=job_stats.get(),
             sandbox_seconds=usage.seconds,
             sandbox_usd=usage.cost_usd,
+            behaviour=self._behaviour_for_pr(),
         )
         return render_pr_body(agent_summary, facts)
+
+    def _behaviour_for_pr(self) -> str | None:
+        """D-42: what the behaviour probes still show, for the reviewer (None: no snapshot)."""
+        try:
+            found = self._behaviour_changes()
+        except Exception:  # the PR never waits on a probe that cannot run
+            log.warning("behaviour check for the PR body failed", exc_info=True)
+            return None
+        return None if found is None else check_text(*found)
 
     def _release_notes(self, a: ReadReleaseNotesArgs) -> ToolResult:
         row = upgrade_db.get_upgrade_job(self.job_id)

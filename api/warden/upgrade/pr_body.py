@@ -19,6 +19,21 @@ class PrFacts:
     stats: JobStats | None
     sandbox_seconds: float
     sandbox_usd: float
+    behaviour: str | None = None  # D-42: what the behaviour probes still show
+
+
+def _behaviour(text: str | None) -> list[str]:
+    if text is None:
+        return []
+    return [
+        "## Behaviour compared with the old version",
+        "Warden ran probes of the app's functions and routes on the old and new version. Check "
+        "each difference below against the migration guide: some are intended by the new version.",
+        "```",
+        text.strip()[:2_500],
+        "```",
+        "",
+    ]
 
 
 def render_pr_body(agent_summary: str, f: PrFacts) -> str:
@@ -44,6 +59,7 @@ def render_pr_body(agent_summary: str, f: PrFacts) -> str:
             f"- Visible tests in the sandbox: {_clean(f.tests) or 'not run'}",
             f"- CI on this branch: {_clean(f.ci) or 'no result received'}",
             "",
+            *_behaviour(f.behaviour),
             "## Job",
             f"- Warden job `{f.job_id}`: every tool call, policy decision and approval is in its "
             "audit trail.",

@@ -40,7 +40,7 @@ from warden.llm.queue import call_llm
 from warden.llm.router import Policy as RoutePolicy
 from warden.llm.tokens import heuristic_input_tokens
 from warden.llm.types import LLMRequest, LLMResponse, Message, ProviderName, Purpose, ToolCall
-from warden.observability.audit import write_audit
+from warden.observability.audit import Actor, write_audit
 from warden.observability.logging import bind_job_id
 from warden.policy import Decision, GateContext, Policy, PolicyError, evaluate, load_policy
 from warden.policy.evaluator import FILE_WRITE_TOOLS
@@ -51,6 +51,7 @@ from warden.tools.base import (
     Delivery,
     DiffSource,
     FlaggedLines,
+    GreenState,
     GroupView,
     JobStats,
     ToolBackend,
@@ -225,6 +226,10 @@ class AgentTask(BaseModel):
     # pushed, Warden tells the agent to wrap up; finish(succeeded) is refused until a PR is
     # open, and open_pr itself only works once tests and CI pass on the pushed work.
     deliver: bool = False
+    # D-42: where Warden delivers the last working state when the job ends without a PR.
+    deliver_branch: str = ""
+    deliver_title: str = ""
+    deliver_pr: int = 0
 
 
 class AgentResult(BaseModel):
@@ -310,6 +315,7 @@ def run_tool_step(
     stats: dict[str, Any] | None = None,
     flagged: list[tuple[str, str]] | None = None,
     behaviour: bool = False,
+    actor: Actor = "agent",
 ) -> dict[str, Any]:
     """Validate, gate and (if allowed) execute one tool call, then audit it. With `flagged`
     (D-36), a git_push is held while any of those work-order lines is unchanged.
@@ -366,7 +372,7 @@ def run_tool_step(
         write_audit(
             job_id=job_id,
             step=step,
-            actor="agent",
+            actor=actor,
             action=tc.name,
             args=tc.arguments,
             decision=decision.outcome if decision else None,
@@ -464,6 +470,22 @@ def settle_approval_step(step: int, index: int) -> dict[str, Any]:
     return _Verdict(status=row.status, by=row.decided_by, note=row.note).model_dump()
 
 
+class _Restored(BaseModel):
+    files: int = 0
+
+
+@DBOS.step()
+def restore_green_step() -> dict[str, Any]:
+    """D-42: put the job's files back to the last state whose tests passed, unless a PR is
+    already open or there is no such state. Returns how many files that state has (0: nothing)."""
+    backend = get_backend(DBOS.workflow_id or "")
+    if not isinstance(backend, GreenState) or (
+        isinstance(backend, Delivery) and backend.delivered()
+    ):
+        return {"files": 0}
+    return {"files": backend.restore_green()}
+
+
 @DBOS.step()
 def run_approved_tool_step(
     step: int,
@@ -472,6 +494,7 @@ def run_approved_tool_step(
     output_chars: int,
     rule_id: str,
     stats: dict[str, Any],
+    actor: Actor = "agent",
 ) -> dict[str, Any]:
     """Execute a call a person approved, with the same idempotency key as the original call."""
     job_id = DBOS.workflow_id or ""
@@ -485,7 +508,7 @@ def run_approved_tool_step(
         write_audit(
             job_id=job_id,
             step=step,
-            actor="agent",
+            actor=actor,
             action=tc.name,
             args=tc.arguments,
             decision="allow",
@@ -837,6 +860,121 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
         ),
     )
 
+    def perform(
+        step: int,
+        index: int,
+        call_json: dict[str, Any],
+        stats: dict[str, Any],
+        hold: list[tuple[str, str]] | None = None,
+        check: bool = False,
+        actor: Actor = "agent",
+    ) -> ToolResult:
+        """One tool call through the gate, a person's approval and the CI wait (the agent's
+        calls and Warden's own wrap-up, D-42, take the same path)."""
+        step_out = _StepOut.model_validate(
+            run_tool_step(
+                step,
+                index,
+                call_json,
+                limits.tool_output_chars,
+                policy,
+                task.bump,
+                stats,
+                hold,
+                check,
+                actor,
+            )
+        )
+        out, decision = step_out.result, step_out.decision
+        if decision is not None and decision.outcome == "ask":
+            # Durable wait for a person (D-25). The row decides; the message only wakes us.
+            open_approval_step(step, index, call_json, decision.rule_id, decision.reason)
+            topic = approval_topic(f"{DBOS.workflow_id}:{step}:{index}")
+            DBOS.recv(topic, limits.approval_timeout_s)
+            verdict = _Verdict.model_validate(settle_approval_step(step, index))
+            if verdict.status == "approved":
+                out = ToolResult.model_validate(
+                    run_approved_tool_step(
+                        step,
+                        index,
+                        call_json,
+                        limits.tool_output_chars,
+                        decision.rule_id,
+                        stats,
+                        actor,
+                    )
+                )
+            else:
+                who = verdict.by or "nobody (the approval timed out)"
+                why = f": {verdict.note}" if verdict.note else ""
+                out = ToolResult(
+                    ok=False,
+                    output=f"{call_json['name']} was {verdict.status} by {who}{why}. "
+                    "It was not executed.",
+                )
+        if out.ok and out.wait_for:
+            # Durable wait for the check_suite webhook (3.3). Survives restarts; a result
+            # that arrived before this point is already buffered for the workflow.
+            topic = ci_topic(out.wait_for)
+            grace = min(limits.ci_start_grace_s, limits.ci_wait_timeout_s)
+            message = DBOS.recv(topic, grace)
+            if message is None:  # no result yet: does a CI run exist at all? (3.4)
+                message = ci_lookup_step(out.wait_for)
+                if message is None:
+                    message = {"no_ci": True, "sha": out.wait_for}
+                elif message.get("pending"):
+                    message = DBOS.recv(topic, limits.ci_wait_timeout_s - grace)
+                    if message is None:  # the webhook may have been lost (D-24)
+                        message = ci_lookup_step(out.wait_for)
+            text = describe_ci(
+                out.wait_for,
+                str(as_dict(message).get("repo", "")),
+                message,
+                limits.ci_wait_timeout_s,
+            )
+            record_ci_result_step(step, index, out.wait_for, text)
+            out = ToolResult(ok=True, output=text)
+        return out
+
+    def wrap_up(status: JobStatus, step: int, reason: str) -> AgentResult:
+        """D-42: a delivery job ending without a PR: Warden restores the last state whose tests
+        passed, checks it, pushes it, waits for CI and, if CI passes, opens the PR (the usual
+        policy and approval apply). Otherwise the job ends as it would have."""
+        if not task.deliver or not task.deliver_branch:
+            return end(status, step, reason)
+        restored = _Restored.model_validate(restore_green_step())
+        if not restored.files:
+            return end(status, step, reason)
+        n = step
+        stats = JobStats(steps=step, llm_requests=requests, tokens=tokens).model_dump()
+
+        def call(name: str, **args: object) -> ToolResult:
+            nonlocal n
+            n += 1
+            return perform(
+                n, 0, {"id": f"warden-{n}", "name": name, "arguments": args}, stats, actor="system"
+            )
+
+        why = f"{reason}; Warden delivered the last working state"
+        if not call("run_tests").output.startswith("PASSED"):
+            return end(status, n, f"{reason}; the last working state no longer passes")
+        if not call("git_push", branch=task.deliver_branch).ok:
+            return end(status, n, f"{reason}; pushing the last working state failed")
+        ci = call("wait_for_ci", branch=task.deliver_branch).output
+        if not (ci.startswith("CI success") or "runs CI on pull requests only" in ci):
+            return end(status, n, f"{reason}; CI did not pass on the last working state")
+        summary = (
+            f"The agent did not finish ({reason}). Warden restored the job's last working state "
+            f"(the files when the tests last passed: {restored.files} files), checked the tests "
+            "again, pushed it and CI passed."
+        )
+        pr = call("open_pr", branch=task.deliver_branch, title=task.deliver_title, body=summary)
+        if not pr.ok:
+            return end(status, n, f"{reason}; open_pr: {pr.output[:200]}")
+        if task.deliver_pr:
+            call("post_comment", pr_number=task.deliver_pr, body=f"Warden: {pr.output}")
+        return end("succeeded", n, None, f"{why}. {pr.output}")
+
     pushed = False
     first_step = step + 1
     for step in range(first_step, limits.max_steps + 1):
@@ -846,23 +984,25 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
         pending = ctx.pending_compaction()
         if pending is not None:
             if (why := over_cap(pending.request)) is not None:
-                return end("budget_exhausted", step - 1, why)
+                return wrap_up("budget_exhausted", step - 1, why)
             before = tokens
             try:
                 summary = llm(pending.request)
             except Exception as e:  # LLM layer errors arrive re-raised from the child workflow
-                return end("failed", step - 1, f"summarizer error: {type(e).__name__}: {e}"[:300])
+                return wrap_up(
+                    "failed", step - 1, f"summarizer error: {type(e).__name__}: {e}"[:300]
+                )
             record = ctx.apply(pending, summary.text, step=step, summary_tokens=tokens - before)
             compactions.append(record)
             log.info("context compaction", extra=record.model_dump())
 
         request = ctx.request(limits.max_output_tokens)
         if (why := over_cap(request)) is not None:
-            return end("budget_exhausted", step - 1, why)
+            return wrap_up("budget_exhausted", step - 1, why)
         try:
             response = llm(request)
         except Exception as e:  # LLM layer errors arrive re-raised from the child workflow
-            return end("failed", step - 1, f"llm error: {type(e).__name__}: {e}"[:300])
+            return wrap_up("failed", step - 1, f"llm error: {type(e).__name__}: {e}"[:300])
         ctx.append(Message(role="assistant", content=response.text, tool_calls=response.tool_calls))
         if not response.tool_calls:
             ctx.append(Message(role="user", content=NUDGE))
@@ -902,67 +1042,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             check = False
             if call.name == "git_push" and not held and (flagged or task.behaviour):
                 held, hold, check = True, flagged or None, task.behaviour
-            step_out = _StepOut.model_validate(
-                run_tool_step(
-                    step,
-                    index,
-                    call_json,
-                    limits.tool_output_chars,
-                    policy,
-                    task.bump,
-                    stats,
-                    hold,
-                    check,
-                )
-            )
-            out, decision = step_out.result, step_out.decision
-            if decision is not None and decision.outcome == "ask":
-                # Durable wait for a person (D-25). The row decides; the message only wakes us.
-                open_approval_step(step, index, call_json, decision.rule_id, decision.reason)
-                topic = approval_topic(f"{DBOS.workflow_id}:{step}:{index}")
-                DBOS.recv(topic, limits.approval_timeout_s)
-                verdict = _Verdict.model_validate(settle_approval_step(step, index))
-                if verdict.status == "approved":
-                    out = ToolResult.model_validate(
-                        run_approved_tool_step(
-                            step,
-                            index,
-                            call_json,
-                            limits.tool_output_chars,
-                            decision.rule_id,
-                            stats,
-                        )
-                    )
-                else:
-                    who = verdict.by or "nobody (the approval timed out)"
-                    why = f": {verdict.note}" if verdict.note else ""
-                    out = ToolResult(
-                        ok=False,
-                        output=f"{call.name} was {verdict.status} by {who}{why}. "
-                        "It was not executed.",
-                    )
-            if out.ok and out.wait_for:
-                # Durable wait for the check_suite webhook (3.3). Survives restarts; a result
-                # that arrived before this point is already buffered for the workflow.
-                topic = ci_topic(out.wait_for)
-                grace = min(limits.ci_start_grace_s, limits.ci_wait_timeout_s)
-                message = DBOS.recv(topic, grace)
-                if message is None:  # no result yet: does a CI run exist at all? (3.4)
-                    message = ci_lookup_step(out.wait_for)
-                    if message is None:
-                        message = {"no_ci": True, "sha": out.wait_for}
-                    elif message.get("pending"):
-                        message = DBOS.recv(topic, limits.ci_wait_timeout_s - grace)
-                        if message is None:  # the webhook may have been lost (D-24)
-                            message = ci_lookup_step(out.wait_for)
-                text = describe_ci(
-                    out.wait_for,
-                    str(as_dict(message).get("repo", "")),
-                    message,
-                    limits.ci_wait_timeout_s,
-                )
-                record_ci_result_step(step, index, out.wait_for, text)
-                out = ToolResult(ok=True, output=text)
+            out = perform(step, index, call_json, stats, hold, check)
             if task.progress_guard:
                 if call.name in FILE_WRITE_TOOLS and out.ok:
                     wrote = True
@@ -973,8 +1053,9 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                 pushed = True
             if call.name == FINISH and out.ok:
                 fin = FinishArgs.model_validate(call.arguments)
-                reason = None if fin.status == "succeeded" else f"agent gave up: {fin.summary}"
-                return end(fin.status, step, reason, fin.summary)
+                if fin.status != "succeeded":
+                    return wrap_up("failed", step, f"agent gave up: {fin.summary}")
+                return end(fin.status, step, None, fin.summary)
             ctx.append(
                 Message(
                     role="tool",
@@ -989,4 +1070,4 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             if idle_turns >= STALL_TURNS and not nudged:
                 ctx.append(Message(role="user", content=STALL_NUDGE.format(turns=idle_turns)))
                 nudged = True
-    return end("failed", limits.max_steps, f"step cap of {limits.max_steps} reached")
+    return wrap_up("failed", limits.max_steps, f"step cap of {limits.max_steps} reached")
