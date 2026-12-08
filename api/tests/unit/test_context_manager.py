@@ -329,3 +329,44 @@ def test_history_threshold_ignores_a_long_brief_but_the_ceiling_still_holds() ->
     for i in range(3):
         _turn(capped, i)
     assert capped.pending_compaction() is not None  # the whole request would be too big
+
+
+def test_under_a_ceiling_no_request_is_ever_too_big() -> None:
+    # D-41: live run 23 read 15 files in two turns; all of it was in the raw tail, so nothing could
+    # be folded and the request went over the cap.
+    cm = ContextManager(
+        mode="pinned",
+        goal="Fix the upgrade.",
+        rules=RULES,
+        tools=tool_specs(),
+        threshold=50_000,  # the history threshold alone would never compact
+        keep_raw_turns=4,
+        summary_max_output_tokens=256,
+        history_threshold=True,
+        ceiling=3_000,
+    )
+    for i in range(2):  # two turns of many big reads: everything is recent
+        calls = [
+            ToolCall(id=f"c{i}{k}", name="read_file", arguments={"path": f"f{k}"}) for k in range(5)
+        ]
+        cm.append(Message(role="assistant", tool_calls=calls))
+        for c in calls:
+            cm.append(Message(role="tool", content=BULK * 2, tool_call_id=c.id, name="read_file"))
+    raw = cm.tokens(cm._raw_view())  # pyright: ignore[reportPrivateUsage]
+    assert raw > 3_000
+    pending = cm.pending_compaction()
+    assert pending is not None  # over the ceiling: everything but the last turn may be folded
+    assert pending.boundary == max(i for i, m in enumerate(cm.history) if m.role == "assistant")
+    view = cm.view()
+    assert cm.tokens(view) <= 3_000  # the longest outputs are cut until it fits
+    assert any("cut to fit the context" in m.content for m in view if m.role == "tool")
+    assert all("cut to fit" not in m.content for m in cm.history)  # the record is untouched
+
+
+def test_the_ceiling_passes_the_routers_padded_estimate() -> None:
+    from warden.agent.loop import request_ceiling
+    from warden.config import get_settings
+
+    margin = get_settings().gemini_estimate_margin
+    ceiling = request_ceiling(12_000, 1_024)
+    assert int(ceiling * (1 + margin)) + 1_024 <= 12_000  # live run 23: 12,059 > 12,000

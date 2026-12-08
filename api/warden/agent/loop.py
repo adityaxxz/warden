@@ -131,7 +131,16 @@ def forget_after_write(seen: dict[str, int], call: ToolCall) -> None:
 
 
 DELIVERY_RESERVE = 6  # D-41: steps left when Warden asks for the push and PR
-CEILING_MARGIN = 500
+CEILING_MARGIN = 200
+
+
+def request_ceiling(max_context: int, max_output: int) -> int:
+    """Largest view, in heuristic tokens, that passes the router's context check: Gemini pads the
+    estimate by its margin and adds the output allowance (live run 23 hit 12,059 > 12,000)."""
+    margin = get_settings().gemini_estimate_margin
+    return int((max_context - max_output) / (1 + margin)) - CEILING_MARGIN
+
+
 NOT_DELIVERED = (
     "not finished: this job has not opened a pull request yet. Push your work (git_push), "
     "wait_for_ci, then open_pr. If the upgrade cannot be done, finish with status failed."
@@ -822,7 +831,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
         summarizer_instruction=task.summarizer_instruction,
         history_threshold=task.compact_history_only,
         ceiling=(
-            limits.max_context_tokens - limits.max_output_tokens - CEILING_MARGIN
+            request_ceiling(limits.max_context_tokens, limits.max_output_tokens)
             if task.compact_history_only
             else None
         ),

@@ -24,6 +24,9 @@ from warden.context.summarizer import summarizer_request
 from warden.llm.tokens import CHARS_PER_TOKEN, heuristic_input_tokens
 from warden.llm.types import LLMRequest, Message, ToolSpec
 
+FIT_MIN_CHARS = 400
+FIT_NOTE = "\n[... cut to fit the context; read it again if you need the rest]"
+
 ContextMode = Literal["none", "summarize", "pinned"]
 
 MAX_DONE_ITEMS = 12
@@ -126,8 +129,32 @@ class ContextManager:
         out.extend(self.history[compacted_upto:])
         return out
 
-    def view(self) -> list[Message]:
+    def _raw_view(self) -> list[Message]:
         return self._build_view(self.summary, self.compacted_upto, self.done, self.next_hint)
+
+    def view(self) -> list[Message]:
+        """What the model sees. Under a ceiling (D-41), the longest tool outputs are cut until the
+        request fits: compaction can only fold turns older than the raw tail, and a few big reads in
+        recent turns went over the request cap (live run 23)."""
+        return self._fit(self._raw_view())
+
+    def _fit(self, view: list[Message]) -> list[Message]:
+        if self.ceiling is None:
+            return view
+        out = list(view)
+        for _ in range(len(out)):
+            over = self.tokens(out) - self.ceiling
+            if over <= 0:
+                break
+            tools = [
+                i for i, m in enumerate(out) if m.role == "tool" and len(m.content) > FIT_MIN_CHARS
+            ]
+            if not tools:
+                break
+            i = max(tools, key=lambda k: len(out[k].content))
+            keep = max(FIT_MIN_CHARS, len(out[i].content) - int(over * CHARS_PER_TOKEN) - 200)
+            out[i] = out[i].model_copy(update={"content": out[i].content[:keep] + FIT_NOTE})
+        return out
 
     def request(self, max_output_tokens: int) -> LLMRequest:
         return LLMRequest(
@@ -149,26 +176,30 @@ class ContextManager:
 
     # --- compaction -----------------------------------------------------------------------------
 
-    def _boundary(self) -> int:
+    def _boundary(self, keep: int | None = None) -> int:
         """Start of the raw tail: the Nth-from-last assistant message, so a tool call is never
         separated from its results. Everything before it (and after earlier compactions) is
         eligible for the summary."""
-        if self.keep_raw_turns == 0:
+        keep = self.keep_raw_turns if keep is None else keep
+        if keep == 0:
             return len(self.history)
         starts = [i for i, m in enumerate(self.history) if m.role == "assistant"]
-        if len(starts) < self.keep_raw_turns:
+        if len(starts) < keep:
             return 0
-        return starts[-self.keep_raw_turns]
+        return starts[-keep]
 
     def pending_compaction(self) -> PendingCompaction | None:
         """The summarizer request to run now, or None when no compaction is due or possible."""
         if self.mode == "none":
             return None
-        before = self.tokens()
+        before = self.tokens(self._raw_view())
         counted = before - self.fixed_tokens if self.history_threshold else before
-        if counted <= self.threshold and (self.ceiling is None or before <= self.ceiling):
+        over_ceiling = self.ceiling is not None and before > self.ceiling
+        if counted <= self.threshold and not over_ceiling:
             return None
         boundary = self._boundary()
+        if over_ceiling and boundary <= self.compacted_upto:
+            boundary = self._boundary(1)  # everything but the last turn may be folded
         if boundary <= self.compacted_upto:
             return None  # over the threshold, but nothing old enough to fold in yet
         # Only compact if it shrinks the context even with a worst-case (full-length) summary.

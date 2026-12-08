@@ -35,4 +35,4 @@ allow:
 
 budget:
   max_steps: 40
-  max_tokens: 250000
+  max_tokens: 400000

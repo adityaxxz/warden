@@ -86,7 +86,9 @@ class Settings(BaseSettings):
     # 12K context budget would be about 360K. 250K fits the 30-step cap at the 6-8K a turn that
     # upgrade jobs use with their work order (150K ran out at about 20 turns, live runs 9 and 10);
     # Gemini's free tier limits requests per day, not tokens, so this costs no quota.
-    agent_job_token_cap: int = 250_000
+    # D-41: 40 steps at the 8-9K a turn that upgrade jobs use (brief, work order, behaviour) need
+    # about 350K; run 22 stopped at 242K of 250K near step 30.
+    agent_job_token_cap: int = 400_000
     # D-37 item phase (Warden walks the work order group by group before the loop). Off by
     # default (D-39): live runs 13, 14, 16, 17 scored below the plain loop with Flash-Lite.
     upgrade_item_phase: bool = False
