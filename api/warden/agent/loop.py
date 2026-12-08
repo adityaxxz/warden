@@ -477,12 +477,16 @@ class _Restored(BaseModel):
 @DBOS.step()
 def restore_green_step() -> dict[str, Any]:
     """D-42: put the job's files back to the last state whose tests passed, unless a PR is
-    already open or there is no such state. Returns how many files that state has (0: nothing)."""
-    backend = get_backend(DBOS.workflow_id or "")
+    already open, a person rejected this job's PR, or there is no such state. Returns how many
+    files that state has (0: nothing)."""
+    job_id = DBOS.workflow_id or ""
+    backend = get_backend(job_id)
     if not isinstance(backend, GreenState) or (
         isinstance(backend, Delivery) and backend.delivered()
     ):
         return {"files": 0}
+    if any(a.tool == "open_pr" and a.status != "approved" for a in approvals_db.for_job(job_id)):
+        return {"files": 0}  # a person said no to this job's PR (or let it expire): that stands
     return {"files": backend.restore_green()}
 
 

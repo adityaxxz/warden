@@ -1107,3 +1107,42 @@ def test_no_working_state_means_no_pr(world: World) -> None:
     assert world.github.count("pulls") == 0 and world.github.count("commits") == 0
     row = upgrade_db.get_upgrade_job(world.job_id)
     assert row is not None and row.green_files is None
+
+
+def test_a_rejected_pr_is_final_and_the_wrap_up_does_not_ask_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D-42 fix (live run 29): after a person rejects the PR, the agent gives up; the wrap-up must
+    # not restore the working state and ask for the same PR again.
+    monkeypatch.setenv("WARDEN_API_KEY", "k" * 40)
+    get_settings.cache_clear()
+    world.github.files["main"] = {".warden/policy.yaml": DEMO_POLICY}
+    _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "c2"),
+            tool_reply("git_push", "c3", branch=BRANCH),
+            tool_reply("wait_for_ci", "c4", branch=BRANCH),
+            tool_reply("open_pr", "c5", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c6", status="failed", summary="the reviewer said no"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    pushed = str(_wait_until(lambda: upgrade_db.latest_push(world.job_id, BRANCH)))
+    _post(ci_result(pushed, BRANCH, "success", suite_id=time.time_ns()), "check_suite")
+    _wait_until(lambda: approvals_db.pending(world.job_id))
+
+    async def reject() -> httpx.Response:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            return await c.post(
+                f"/jobs/{world.job_id}/reject",
+                json={"by": "dev", "note": "silent regressions"},
+                headers={"Authorization": f"Bearer {'k' * 40}"},
+            )
+
+    assert asyncio.run(reject()).json()["status"] == "rejected"
+    assert _result(world.job_id)["status"] == "failed"
+    assert world.github.count("pulls") == 0
+    assert len(approvals_db.for_job(world.job_id)) == 1  # asked once, never again
