@@ -59,9 +59,7 @@ export default function Landing() {
             </p>
             <div className="mt-8 flex flex-wrap gap-3">
               <a href={SIGN_IN_URL} className={buttonPrimary}>Sign in with GitHub</a>
-              <span className={`${buttonSecondary} cursor-not-allowed`} aria-disabled="true">
-                Watch a recorded run (soon)
-              </span>
+              <Link href="/demo" className={buttonSecondary}>Watch a recorded run</Link>
             </div>
           </div>
           <figure aria-label="A Warden job's steps" className="rounded-lg bg-side p-5 font-mono text-sm text-gray-200 shadow-lg">

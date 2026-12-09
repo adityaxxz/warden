@@ -1,6 +1,7 @@
 """Eval harness (Checkpoint 4.1, D-44): scenarios load, violations are recognised, grading and the
 offline gate replay are deterministic, the report renders. No LLM, no database."""
 
+import json
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -323,3 +324,38 @@ def test_report_renders_from_exported_rows() -> None:
     assert "| Pinned (Warden's context setup) | 1 | 0 | 100% [100%, 100%] | 100%" in text
     assert "| Warden (pinned + gate, replayed) | 1 | 0 | 100% [100%, 100%] | 0% [0%, 0%]" in text
     assert "34 upgrade jobs" in text and "## Caveats" in text
+
+
+def test_demo_snapshot_keeps_only_the_allowlist() -> None:
+    from warden.publish import clean_demo
+
+    job = {
+        "job_id": "up-1",
+        "status": "succeeded",
+        "repo": "o/r",
+        "installation_id": 42,
+        "totals": {"llm_requests": 3, "secret_field": "x"},
+        "audit": [{"step": 1, "action": "run_tests", "result": "r" * 5000, "account_id": 9}],
+        "approvals": [
+            {
+                "status": "approved",
+                "decided_by": "dev",
+                "request": {"body": "b"},
+                "installation_id": 42,
+            }
+        ],
+    }
+    snap = clean_demo(
+        job,
+        {
+            "files": [
+                {"path": "a.ts", "status": "modified", "diff": "+x", "truncated": False, "x": 1}
+            ]
+        },
+    )
+    text = json.dumps(snap)
+    assert "installation_id" not in text and "account_id" not in text and "secret_field" not in text
+    assert snap["job"]["approvals"][0]["request"] == {} and snap["job"]["can_decide"] is False
+    assert len(snap["job"]["audit"][0]["result"]) == 1500
+    with pytest.raises(ValueError):
+        clean_demo({**job, "status": "running"}, {})

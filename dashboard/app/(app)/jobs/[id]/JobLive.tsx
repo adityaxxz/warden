@@ -9,7 +9,8 @@ import type { Approval, AuditRow, JobDetail, JobDiff } from "@/lib/types";
 
 const POLL_MS = 4000;
 
-export function JobLive({ initial }: { initial: JobDetail }) {
+// `staticDiff` (the public /demo, D-34): a snapshot job with its diff included; nothing is fetched.
+export function JobLive({ initial, staticDiff }: { initial: JobDetail; staticDiff?: JobDiff }) {
   const [job, setJob] = useState(initial);
   const [stale, setStale] = useState(false);
   const live = LIVE_STATUSES.has(job.status);
@@ -64,7 +65,7 @@ export function JobLive({ initial }: { initial: JobDetail }) {
 
       <Totals job={job} />
       <Timeline audit={job.audit} createdAt={job.created_at} />
-      <Changes jobId={job.job_id} />
+      <Changes jobId={job.job_id} initial={staticDiff} />
     </div>
   );
 }
@@ -204,10 +205,11 @@ function Totals({ job }: { job: JobDetail }) {
   );
 }
 
-function Changes({ jobId }: { jobId: string }) {
-  const [diff, setDiff] = useState<JobDiff | null>(null);
+function Changes({ jobId, initial }: { jobId: string; initial?: JobDiff }) {
+  const [diff, setDiff] = useState<JobDiff | null>(initial ?? null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
+    if (initial) return;
     let cancelled = false;
     void apiFetch<JobDiff>(`/jobs/${encodeURIComponent(jobId)}/diff`).then((res) => {
       if (cancelled) return;
@@ -217,7 +219,7 @@ function Changes({ jobId }: { jobId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [jobId]);
+  }, [jobId, initial]);
 
   return (
     <Card>

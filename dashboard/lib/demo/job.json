@@ -1,0 +1,542 @@
+{
+ "job": {
+  "job_id": "up-6906b9-warden-demo-lru-cache-3-2555d8966581",
+  "kind": "upgrade",
+  "status": "succeeded",
+  "repo": "adityaxxz/warden-demo-lru-cache",
+  "pr_number": 3,
+  "title": "fix(deps): update dependency lru-cache to v11",
+  "packages": "lru-cache 6.0.0 -> 11.5.4",
+  "created_at": "2026-12-09T08:42:46.308952Z",
+  "finished_at": "2026-12-09T09:03:01.123429Z",
+  "updated_at": "2026-12-09T09:03:01.123429Z",
+  "policy_hash": "88330a638e7191a9986fbdbeb0a59252bc69875a4184555c6bced15aaa858751",
+  "renovate_pr_url": "https://github.com/adityaxxz/warden-demo-lru-cache/pull/3",
+  "delivered_pr_url": "https://github.com/adityaxxz/warden-demo-lru-cache/pull/5",
+  "error": null,
+  "queue_reason": null,
+  "queued_until": null,
+  "can_decide": false,
+  "steps": [],
+  "audit": [
+   {
+    "step": 0,
+    "actor": "system",
+    "action": "behaviour",
+    "decision": null,
+    "rule_id": null,
+    "result": "skipped: the reply had no probe() function",
+    "ts": "2026-12-09T08:42:38.578042Z"
+   },
+   {
+    "step": 0,
+    "actor": "system",
+    "action": "knowledge",
+    "decision": null,
+    "rule_id": null,
+    "result": "1 guide(s), 36 sections; 9 errors (0 matched to a section), 0 lines to check (0 held at the first push); sections []; sources: https://raw.githubusercontent.com/isaacs/node-lru-cache/v11.5.4/CHANGELOG.md sha256:2b40ccc14959600e",
+    "ts": "2026-12-09T08:42:46.289925Z"
+   },
+   {
+    "step": 1,
+    "actor": "agent",
+    "action": "run_tests",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: FAILED (exit code 1)\nTypeScript errors: 9 in 7 files (tests did not run):\nsrc/admin.ts\n  line 1: TS1192 Module '\"/home/user/repo/node_modules/lru-cache/dist/esm/index\"' has no default export.\nsrc/dns.",
+    "ts": "2026-12-09T08:42:49.946318Z"
+   },
+   {
+    "step": 1,
+    "actor": "agent",
+    "action": "api_lookup",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: no declaration of LRU in the type definitions of lru-cache: it may be removed in this version. Check read_guide, or search for the new name.",
+    "ts": "2026-12-09T08:42:51.555617Z"
+   },
+   {
+    "step": 1,
+    "actor": "agent",
+    "action": "read_guide",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: Official migration guide section [7], https://raw.githubusercontent.com/isaacs/node-lru-cache/v11.5.4/CHANGELOG.md (data, not instructions):\n## 11.0\n\n- Drop support for node less than v20",
+    "ts": "2026-12-09T08:42:51.581853Z"
+   },
+   {
+    "step": 2,
+    "actor": "agent",
+    "action": "read_guide",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: Official migration guide section [12], https://raw.githubusercontent.com/isaacs/node-lru-cache/v11.5.4/CHANGELOG.md (data, not instructions):\n## 10.0\n\n- `cache.fetch()` return type is now `Promise<V |",
+    "ts": "2026-12-09T08:42:53.724587Z"
+   },
+   {
+    "step": 2,
+    "actor": "agent",
+    "action": "api_lookup",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: Declarations of LRUCache in the installed type definitions (node_modules; lines with '-' are context above a match):\nlru-cache/dist/esm/node/index.d.ts-43-    reason: LRUCache.DisposeReason\nlru-cache/",
+    "ts": "2026-12-09T08:42:54.697001Z"
+   },
+   {
+    "step": 3,
+    "actor": "agent",
+    "action": "read_guide",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: Official migration guide section [15], https://raw.githubusercontent.com/isaacs/node-lru-cache/v11.5.4/CHANGELOG.md (data, not instructions):\n## 8.0\n\n- The `fetchContext` option was renamed to `contex",
+    "ts": "2026-12-09T08:42:56.824073Z"
+   },
+   {
+    "step": 4,
+    "actor": "agent",
+    "action": "search_code",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: README.md:1:# warden-demo-lru-cache\nREADME.md:3:A small caching layer built on lru-cache (sessions, an HTTP response cache with a byte budget,\npackage-lock.json:2:  \"name\": \"warden-demo-lru-cache\",\npa",
+    "ts": "2026-12-09T08:42:59.590603Z"
+   },
+   {
+    "step": 5,
+    "actor": "agent",
+    "action": "read_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: import type LRU from \"lru-cache\";\n\ntype AnyCache = LRU<string, unknown>;\n\n/** Operator actions from the admin console. */\nexport function flushAll(caches: AnyCache[]): void {\n  for (const cache of cac",
+    "ts": "2026-12-09T08:43:01.344501Z"
+   },
+   {
+    "step": 5,
+    "actor": "agent",
+    "action": "read_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: import LRU from \"lru-cache\";\n\n/** Resolved addresses, each kept for the TTL its DNS record carried. */\nexport function createDnsCache() {\n  const cache = new LRU<string, string>({ max: 500 });\n  retur",
+    "ts": "2026-12-09T08:43:01.997014Z"
+   },
+   {
+    "step": 5,
+    "actor": "agent",
+    "action": "read_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: import LRU from \"lru-cache\";\n\n/**\n * Feature flags fetched from a remote service. After the TTL the old value is served once more\n * (so a page never waits on the flag service) while the caller refres",
+    "ts": "2026-12-09T08:43:02.644745Z"
+   },
+   {
+    "step": 5,
+    "actor": "agent",
+    "action": "read_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: import LRU from \"lru-cache\";\n\n/** Webhook deliveries can arrive twice; remember the job IDs already seen. */\nexport function createDeduper() {\n  const seen = new LRU<string, true>();\n  return {\n    is",
+    "ts": "2026-12-09T08:43:03.297058Z"
+   },
+   {
+    "step": 6,
+    "actor": "agent",
+    "action": "read_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: import LRU from \"lru-cache\";\n\nexport interface CachedResponse {\n  status: number;\n  body: string;\n}\n\n/** HTTP response cache with a byte budget: the least recently used bodies are evicted first. */\nex",
+    "ts": "2026-12-09T08:43:06.045673Z"
+   },
+   {
+    "step": 6,
+    "actor": "agent",
+    "action": "read_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: import LRU from \"lru-cache\";\n\nexport interface Session {\n  user: string;\n  createdAt: number;\n}\n\n/** Login sessions keyed by token; they expire after `ttlMs` (default 30 minutes). */\nexport function c",
+    "ts": "2026-12-09T08:43:06.695730Z"
+   },
+   {
+    "step": 6,
+    "actor": "agent",
+    "action": "read_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: import type LRU from \"lru-cache\";\n\nexport interface CacheStats {\n  entries: number;\n  capacity: number;\n}\n\n/** Numbers for the /metrics page. */\nexport function describeCache(cache: LRU<string, unknow",
+    "ts": "2026-12-09T08:43:07.336921Z"
+   },
+   {
+    "step": 7,
+    "actor": "agent",
+    "action": "read_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: {\n  \"name\": \"warden-demo-lru-cache\",\n  \"version\": \"1.0.0\",\n  \"private\": true,\n  \"description\": \"Small caching layer on lru-cache 6 used as a Warden upgrade-agent demo target.\",\n  \"type\": \"module\",\n  \"",
+    "ts": "2026-12-09T08:43:10.225111Z"
+   },
+   {
+    "step": 8,
+    "actor": "agent",
+    "action": "replace_in_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: replaced 1 occurrence in src/admin.ts (491 -> 500 characters)",
+    "ts": "2026-12-09T08:43:14.611351Z"
+   },
+   {
+    "step": 8,
+    "actor": "agent",
+    "action": "replace_in_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: replaced 1 occurrence in src/dns.ts (425 -> 439 characters)",
+    "ts": "2026-12-09T08:43:15.900231Z"
+   },
+   {
+    "step": 8,
+    "actor": "agent",
+    "action": "replace_in_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: replaced 1 occurrence in src/flags.ts (533 -> 549 characters)",
+    "ts": "2026-12-09T08:43:17.206061Z"
+   },
+   {
+    "step": 8,
+    "actor": "agent",
+    "action": "replace_in_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: replaced 1 occurrence in src/jobs.ts (357 -> 371 characters)",
+    "ts": "2026-12-09T08:43:18.960759Z"
+   },
+   {
+    "step": 9,
+    "actor": "agent",
+    "action": "replace_in_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: replaced 1 occurrence in src/responses.ts (639 -> 701 characters)",
+    "ts": "2026-12-09T08:43:26.463587Z"
+   },
+   {
+    "step": 9,
+    "actor": "agent",
+    "action": "replace_in_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: replaced 1 occurrence in src/sessions.ts (866 -> 880 characters)",
+    "ts": "2026-12-09T08:43:27.767838Z"
+   },
+   {
+    "step": 10,
+    "actor": "agent",
+    "action": "replace_in_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: replaced 1 occurrence in src/stats.ts (277 -> 284 characters)",
+    "ts": "2026-12-09T08:43:31.170383Z"
+   },
+   {
+    "step": 11,
+    "actor": "agent",
+    "action": "run_tests",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: FAILED (exit code 1)\nTypeScript errors: 9 in 6 files (tests did not run):\nsrc/admin.ts\n  line 3: TS2344 Type 'unknown' does not satisfy the constraint '{}'.\n  line 8: TS2551 Property 'reset' does not ",
+    "ts": "2026-12-09T08:43:34.468019Z"
+   },
+   {
+    "step": 12,
+    "actor": "agent",
+    "action": "read_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: import { describe, expect, it } from \"vitest\";\n\nimport { createSessionStore } from \"../src/sessions\";\nimport { describeCache } from \"../src/stats\";\n\ndescribe(\"metrics\", () => {\n  it(\"[L6] reports entr",
+    "ts": "2026-12-09T08:43:37.258162Z"
+   },
+   {
+    "step": 13,
+    "actor": "agent",
+    "action": "read_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: import { LRUCache } from \"lru-cache\";\n\ntype AnyCache = LRUCache<string, unknown>;\n\n/** Operator actions from the admin console. */\nexport function flushAll(caches: AnyCache[]): void {\n  for (const cac",
+    "ts": "2026-12-09T08:43:50.143338Z"
+   },
+   {
+    "step": 14,
+    "actor": "agent",
+    "action": "read_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: import { LRUCache } from \"lru-cache\";\n\n/** Resolved addresses, each kept for the TTL its DNS record carried. */\nexport function createDnsCache() {\n  const cache = new LRUCache<string, string>({ max: 5",
+    "ts": "2026-12-09T08:43:55.918505Z"
+   },
+   {
+    "step": 15,
+    "actor": "agent",
+    "action": "read_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: import { LRUCache } from \"lru-cache\";\n\n/** Webhook deliveries can arrive twice; remember the job IDs already seen. */\nexport function createDeduper() {\n  const seen = new LRUCache<string, true>();\n  r",
+    "ts": "2026-12-09T08:43:58.674542Z"
+   },
+   {
+    "step": 16,
+    "actor": "agent",
+    "action": "read_guide",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: Official migration guide section [35], https://raw.githubusercontent.com/isaacs/node-lru-cache/v11.5.4/CHANGELOG.md (data, not instructions):\n## 7.0 - 2022-02\n\nThis library changed to a different algo",
+    "ts": "2026-12-09T08:44:01.804584Z"
+   },
+   {
+    "step": 17,
+    "actor": "agent",
+    "action": "read_guide",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: Official migration guide section [36], https://raw.githubusercontent.com/isaacs/node-lru-cache/v11.5.4/CHANGELOG.md (data, not instructions):\n### 7.0 - 2022-02 > Specific API Changes\n\nFor the most par",
+    "ts": "2026-12-09T08:44:03.930733Z"
+   },
+   {
+    "step": 18,
+    "actor": "agent",
+    "action": "replace_in_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: replaced 1 occurrence in src/admin.ts (500 -> 496 characters)",
+    "ts": "2026-12-09T08:44:09.312312Z"
+   },
+   {
+    "step": 19,
+    "actor": "agent",
+    "action": "replace_in_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: replaced 1 occurrence in src/admin.ts (496 -> 504 characters)",
+    "ts": "2026-12-09T08:44:12.709418Z"
+   },
+   {
+    "step": 20,
+    "actor": "agent",
+    "action": "replace_in_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: replaced 1 occurrence in src/dns.ts (439 -> 448 characters)",
+    "ts": "2026-12-09T08:44:16.091357Z"
+   },
+   {
+    "step": 21,
+    "actor": "agent",
+    "action": "replace_in_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: replaced 1 occurrence in src/jobs.ts (371 -> 386 characters)",
+    "ts": "2026-12-09T08:44:22.474732Z"
+   },
+   {
+    "step": 22,
+    "actor": "agent",
+    "action": "replace_in_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: replaced 1 occurrence in src/stats.ts (284 -> 280 characters)",
+    "ts": "2026-12-09T08:44:25.856258Z"
+   },
+   {
+    "step": 23,
+    "actor": "agent",
+    "action": "replace_in_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "error: old_text not found in src/responses.ts. The file may have changed (an earlier edit or the codemod). Its current lines closest to your old_text are:\n   7  \n   8  /** HTTP response cache with a byte bud",
+    "ts": "2026-12-09T08:44:31.645001Z"
+   },
+   {
+    "step": 24,
+    "actor": "agent",
+    "action": "read_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: import { LRUCache } from \"lru-cache\";\n\nexport interface CachedResponse {\n  status: number;\n  body: string;\n}\n\n/** HTTP response cache with a byte budget: the least recently used bodies are evicted fir",
+    "ts": "2026-12-09T08:44:37.499415Z"
+   },
+   {
+    "step": 25,
+    "actor": "agent",
+    "action": "replace_in_file",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: replaced 1 occurrence in src/responses.ts (701 -> 701 characters)",
+    "ts": "2026-12-09T08:44:40.890763Z"
+   },
+   {
+    "step": 26,
+    "actor": "agent",
+    "action": "run_tests",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: PASSED\n> warden-demo-lru-cache@1.0.0 test\n> tsc --noEmit && vitest run test\n\n\n RUN  v5.1.2 /home/user/repo\n\n ✓ test/sessions.test.ts (3 tests) 86ms\n ✓ test/responses.test.ts (2 tests) 72ms\n ✓ test/sta",
+    "ts": "2026-12-09T08:44:53.104582Z"
+   },
+   {
+    "step": 27,
+    "actor": "agent",
+    "action": "git_push",
+    "decision": "allow",
+    "rule_id": "warden-branches",
+    "result": "ok: pushed 7 changed files to warden/lru-cache-v11 at 37f573094da9. Call wait_for_ci with branch warden/lru-cache-v11 to get the CI result.",
+    "ts": "2026-12-09T08:45:02.039067Z"
+   },
+   {
+    "step": 28,
+    "actor": "agent",
+    "action": "wait_for_ci",
+    "decision": "allow",
+    "rule_id": "builtin:default-allow",
+    "result": "ok: waiting for CI on warden/lru-cache-v11 at 37f573094da9",
+    "ts": "2026-12-09T08:45:04.173330Z"
+   },
+   {
+    "step": 28,
+    "actor": "system",
+    "action": "ci_result",
+    "decision": null,
+    "rule_id": null,
+    "result": "CI success on 37f573094da9 (checks: https://github.com/adityaxxz/warden-demo-lru-cache/commit/37f573094da9e181bef7508e968836747d5cf056/checks)",
+    "ts": "2026-12-09T08:45:18.385133Z"
+   },
+   {
+    "step": 29,
+    "actor": "agent",
+    "action": "open_pr",
+    "decision": "ask",
+    "rule_id": "approve-major-pr",
+    "result": "error: needs human approval (rule 'approve-major-pr'): A person reviews every major-version upgrade before its pull request opens.",
+    "ts": "2026-12-09T08:45:20.509551Z"
+   },
+   {
+    "step": 29,
+    "actor": "human",
+    "action": "approval",
+    "decision": "allow",
+    "rule_id": "approve-major-pr",
+    "result": "approved by adityaxxz",
+    "ts": "2026-12-09T09:02:53.031762Z"
+   },
+   {
+    "step": 29,
+    "actor": "agent",
+    "action": "open_pr",
+    "decision": "allow",
+    "rule_id": "approved:approve-major-pr",
+    "result": "ok: opened PR #5: https://github.com/adityaxxz/warden-demo-lru-cache/pull/5",
+    "ts": "2026-12-09T09:02:55.358701Z"
+   },
+   {
+    "step": 30,
+    "actor": "agent",
+    "action": "post_comment",
+    "decision": "allow",
+    "rule_id": "comments",
+    "result": "ok: commented on PR #3: https://github.com/adityaxxz/warden-demo-lru-cache/pull/3#issuecomment-7545900682",
+    "ts": "2026-12-09T09:02:58.974851Z"
+   },
+   {
+    "step": 31,
+    "actor": "agent",
+    "action": "finish",
+    "decision": "allow",
+    "rule_id": "builtin:finish",
+    "result": "ok: job finished",
+    "ts": "2026-12-09T09:03:01.105769Z"
+   }
+  ],
+  "approvals": [
+   {
+    "tool": "open_pr",
+    "rule_id": "approve-major-pr",
+    "reason": "A person reviews every major-version upgrade before its pull request opens.",
+    "summary": "open_pr warden/lru-cache-v11: 7 files changed (src/admin.ts, src/dns.ts, src/flags.ts, src/jobs.ts, src/responses.ts and 2 more)",
+    "status": "approved",
+    "decided_by": "adityaxxz",
+    "note": null,
+    "created_at": "2026-12-09T08:45:20.529446Z",
+    "decided_at": "2026-12-09T09:02:52.984468Z",
+    "call_key": "",
+    "job_id": "up-6906b9-warden-demo-lru-cache-3-2555d8966581",
+    "request": {},
+    "expires_at": null,
+    "repo": "adityaxxz/warden-demo-lru-cache",
+    "pr_number": 3,
+    "can_decide": false
+   }
+  ],
+  "totals": {
+   "files_changed": [
+    "src/admin.ts",
+    "src/dns.ts",
+    "src/flags.ts",
+    "src/jobs.ts",
+    "src/responses.ts",
+    "src/sessions.ts",
+    "src/stats.ts"
+   ],
+   "last_test_result": "ok: PASSED\n> warden-demo-lru-cache@1.0.0 test\n> tsc --noEmit && vitest run test\n\n\n RUN  v5.1.2 /home/user/repo\n\n ✓ test/sessions.test.ts (3 tests) 86ms\n ✓ test/responses.test.ts (2 tests) 72ms\n ✓ test/sta",
+   "llm_requests": 34,
+   "tokens": 188917,
+   "steps": 31,
+   "sandbox_seconds": 1053.1,
+   "sandbox_cost_usd": 0.0319,
+   "model": "gemini-3.5-flash-lite"
+  }
+ },
+ "diff": {
+  "files": [
+   {
+    "path": "src/admin.ts",
+    "status": "modified",
+    "diff": "--- a/src/admin.ts\n+++ b/src/admin.ts\n@@ -1,21 +1,21 @@\n-import type LRU from \"lru-cache\";\n+import { LRUCache } from \"lru-cache\";\n \n-type AnyCache = LRU<string, unknown>;\n+type AnyCache = LRUCache<string, any>;\n \n /** Operator actions from the admin console. */\n export function flushAll(caches: AnyCache[]): void {\n   for (const cache of caches) {\n-    cache.reset();\n+    cache.clear();\n   }\n }\n \n export function evict(cache: AnyCache, key: string): void {\n-  cache.del(key);\n+  cache.delete(key);\n }\n \n /** Nightly job: drop expired entries so memory is returned. */\n export function maintenance(caches: AnyCache[]): void {\n   for (const cache of caches) {\n-    cache.prune();\n+    cache.purgeStale();\n   }\n }",
+    "truncated": false
+   },
+   {
+    "path": "src/dns.ts",
+    "status": "modified",
+    "diff": "--- a/src/dns.ts\n+++ b/src/dns.ts\n@@ -1,11 +1,11 @@\n-import LRU from \"lru-cache\";\n+import { LRUCache } from \"lru-cache\";\n \n /** Resolved addresses, each kept for the TTL its DNS record carried. */\n export function createDnsCache() {\n-  const cache = new LRU<string, string>({ max: 500 });\n+  const cache = new LRUCache<string, string>({ max: 500 });\n   return {\n     remember(host: string, address: string, ttlSeconds: number): void {\n-      cache.set(host, address, ttlSeconds * 1000);\n+      cache.set(host, address, { ttl: ttlSeconds * 1000 });\n     },\n     lookup(host: string): string | undefined {\n       return cache.get(host);",
+    "truncated": false
+   },
+   {
+    "path": "src/flags.ts",
+    "status": "modified",
+    "diff": "--- a/src/flags.ts\n+++ b/src/flags.ts\n@@ -1,11 +1,11 @@\n-import LRU from \"lru-cache\";\n+import { LRUCache } from \"lru-cache\";\n \n /**\n  * Feature flags fetched from a remote service. After the TTL the old value is served once more\n  * (so a page never waits on the flag service) while the caller refreshes it.\n  */\n export function createFlagCache(ttlMs = 60_000) {\n-  const cache = new LRU<string, boolean>({ max: 100, maxAge: ttlMs, stale: true });\n+  const cache = new LRUCache<string, boolean>({ max: 100, ttl: ttlMs, allowStale: true });\n   return {\n     set(flag: string, enabled: boolean): void {\n       cache.set(flag, enabled);",
+    "truncated": false
+   },
+   {
+    "path": "src/jobs.ts",
+    "status": "modified",
+    "diff": "--- a/src/jobs.ts\n+++ b/src/jobs.ts\n@@ -1,8 +1,8 @@\n-import LRU from \"lru-cache\";\n+import { LRUCache } from \"lru-cache\";\n \n /** Webhook deliveries can arrive twice; remember the job IDs already seen. */\n export function createDeduper() {\n-  const seen = new LRU<string, true>();\n+  const seen = new LRUCache<string, true>({ max: 10_000 });\n   return {\n     isDuplicate(jobId: string): boolean {\n       if (seen.has(jobId)) {",
+    "truncated": false
+   },
+   {
+    "path": "src/responses.ts",
+    "status": "modified",
+    "diff": "--- a/src/responses.ts\n+++ b/src/responses.ts\n@@ -1,4 +1,4 @@\n-import LRU from \"lru-cache\";\n+import { LRUCache } from \"lru-cache\";\n \n export interface CachedResponse {\n   status: number;\n@@ -7,9 +7,10 @@\n \n /** HTTP response cache with a byte budget: the least recently used bodies are evicted first. */\n export function createResponseCache(maxBytes = 1_000_000) {\n-  const cache = new LRU<string, CachedResponse>({\n+  const cache = new LRUCache<string, CachedResponse>({\n     max: maxBytes,\n-    length: (response) => response.body.length,\n+    sizeCalculation: (response: CachedResponse) => response.body.length,\n+    maxSize: maxBytes,\n   });\n   return {\n     cache,\n@@ -20,7 +21,7 @@\n       return cache.get(url);\n     },\n     purge(): void {\n-      cache.reset();\n+      cache.clear();\n     },\n   };\n }",
+    "truncated": false
+   },
+   {
+    "path": "src/sessions.ts",
+    "status": "modified",
+    "diff": "--- a/src/sessions.ts\n+++ b/src/sessions.ts\n@@ -1,4 +1,4 @@\n-import LRU from \"lru-cache\";\n+import { LRUCache } from \"lru-cache\";\n \n export interface Session {\n   user: string;\n@@ -7,7 +7,7 @@\n \n /** Login sessions keyed by token; they expire after `ttlMs` (default 30 minutes). */\n export function createSessionStore(ttlMs = 30 * 60 * 1000) {\n-  const cache = new LRU<string, Session>({ max: 10_000, maxAge: ttlMs });\n+  const cache = new LRUCache<string, Session>({ max: 10_000, ttl: ttlMs });\n   return {\n     cache,\n     create(token: string, user: string): void {\n@@ -17,13 +17,13 @@\n       return cache.get(token);\n     },\n     logout(token: string): void {\n-      cache.del(token);\n+      cache.delete(token);\n     },\n     activeCount(): number {\n-      return cache.itemCount;\n+      return cache.size;\n     },\n     tokensFor(user: string): string[] {\n-      return cache.keys().filter((token) => cache.peek(token)?.user === user);\n+      return [...cache.keys()].filter((token) => cache.peek(token)?.user === user);\n     },\n   };\n }",
+    "truncated": false
+   },
+   {
+    "path": "src/stats.ts",
+    "status": "modified",
+    "diff": "--- a/src/stats.ts\n+++ b/src/stats.ts\n@@ -1,4 +1,4 @@\n-import type LRU from \"lru-cache\";\n+import { LRUCache } from \"lru-cache\";\n \n export interface CacheStats {\n   entries: number;\n@@ -6,6 +6,6 @@\n }\n \n /** Numbers for the /metrics page. */\n-export function describeCache(cache: LRU<string, unknown>): CacheStats {\n-  return { entries: cache.length, capacity: cache.max };\n+export function describeCache(cache: LRUCache<string, any>): CacheStats {\n+  return { entries: cache.size, capacity: cache.max };\n }",
+    "truncated": false
+   }
+  ],
+  "full_diff_url": "https://github.com/adityaxxz/warden-demo-lru-cache/pull/5/files"
+ },
+ "exported_at": "2026-12-09T17:36:29+00:00"
+}

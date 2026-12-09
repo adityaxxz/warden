@@ -112,3 +112,19 @@ test("the sidebar stays put while the page scrolls", async ({ page }, info) => {
   const order = await page.locator("h2").allTextContents();
   expect(order.indexOf("Summary")).toBeLessThan(order.indexOf("Timeline"));
 });
+
+test("the recorded run plays signed out, from the landing page, with no API calls", async ({ page }) => {
+  const apiCalls: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().startsWith("http://localhost:8001")) apiCalls.push(r.url());
+  });
+  await page.goto("/");
+  await page.getByRole("link", { name: "Watch a recorded run" }).click();
+  await expect(page).toHaveURL(/\/demo$/);
+  await expect(page.getByRole("heading", { name: "A recorded run" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Approved by adityaxxz" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Timeline" })).toBeVisible();
+  await expect(page.getByText("approve-major-pr").first()).toBeVisible();
+  await expect(page.getByText("src/admin.ts").first()).toBeVisible();
+  expect(apiCalls).toEqual([]); // D-34: a static snapshot
+});
