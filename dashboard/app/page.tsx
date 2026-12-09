@@ -17,6 +17,13 @@ const TERMINAL: [string, string, string][] = [
   ["open_pr", "Fix zod v4 breaks", "ask · waiting for you"],
 ];
 
+const ARCH: [string, string][] = [
+  ["Model proposes", "Gemini suggests the next tool call; the repository's rules are pinned in its context."],
+  ["Policy gate", "Your .warden/policy.yaml decides: allow, ask a person, or deny. Deterministic, no model."],
+  ["Runs once", "Allowed calls run in an E2B sandbox or on GitHub with an idempotency key."],
+  ["Recorded", "The decision, the result and any approval go to the audit log you see on the job page."],
+];
+
 const STEPS = [
   ["Sign in with GitHub", "One GitHub screen signs you in and installs the Warden app on the public repos you pick."],
   ["Renovate opens a major bump", "When its CI fails, a signed webhook starts one durable job for that exact commit."],
@@ -97,6 +104,26 @@ export default function Landing() {
               </li>
             ))}
           </ol>
+          <figure className="mt-8 rounded-lg border border-line bg-card p-5">
+            <figcaption className="text-sm font-semibold">Every tool call takes the same path</figcaption>
+            <ol className="mt-4 flex flex-col gap-2 text-sm md:flex-row md:items-stretch">
+              {ARCH.map(([title, text], i) => (
+                <li key={title} className="flex flex-1 items-stretch gap-2">
+                  <div className="flex-1 rounded-md border border-line bg-bg p-3">
+                    <p className="font-semibold">{title}</p>
+                    <p className="mt-1 text-muted">{text}</p>
+                  </div>
+                  {i < ARCH.length - 1 ? (
+                    <span aria-hidden="true" className="hidden self-center text-accent md:block">→</span>
+                  ) : null}
+                </li>
+              ))}
+            </ol>
+            <p className="mt-4 text-sm text-muted">
+              Each step is a durable DBOS workflow step in Postgres: after a crash or deploy the job resumes
+              from its last finished step, and side effects carry an idempotency key, so nothing runs twice.
+            </p>
+          </figure>
         </section>
 
         <section className="mx-auto max-w-6xl px-4 py-12">

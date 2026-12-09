@@ -9,6 +9,11 @@ decides, executes, records, and never runs a side effect twice.
 **[Watch a recorded run](https://warden.adra.pw/demo)**: a real job on a public demo repo, replayed
 read-only (every step, policy decision, the diff and the human approval). No sign-in needed.
 
+![Warden in 45 seconds: sign in, enable a repository, see its policy, approve a pull request, then a real recorded run whose fix PR opened](docs/media/demo.gif)
+
+<sub>The dashboard part uses test data; the run at the end is a real job on a public demo repository
+(also at [warden.adra.pw/demo](https://warden.adra.pw/demo)).</sub>
+
 > Status: Phases 1 to 3 done (governed agent core, real GitHub/Renovate/sandbox integration, the
 > upgrade agent, the multi-user product). Phase 4 in progress: the rule-retention eval harness is
 > built (dev baseline recorded, pilot next), public `/demo` and `/benchmarks` pages are live, and
