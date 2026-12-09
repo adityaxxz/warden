@@ -5,6 +5,7 @@ import json
 from warden.upgrade.snapshot import (
     BUNDLE_CHARS,
     PROBE_FAILED,
+    PROBE_OWN,
     Change,
     behaviour_note,
     bundle,
@@ -13,8 +14,10 @@ from warden.upgrade.snapshot import (
     extract_code,
     guard,
     probe_request,
+    rank,
     signature,
     source_literals,
+    summary,
 )
 
 PROBE = """import request from "supertest";
@@ -133,3 +136,49 @@ def test_changes_that_fail_the_same_way_are_one_item_and_errors_are_shown_short(
     assert "3 now behave differently" in note and "check_behaviour reruns the probes" in note
     assert "none changed" in behaviour_note([], set(), 40)
     assert check_text([], set(), 40) == "All 40 probes behave as they did on the old version."
+
+
+def test_real_breaks_rank_above_the_probes_own_crashes() -> None:
+    # zod run 26's PR body: four probes broke on their own `.errors[0]` and filled the list, so the
+    # three real breaks (a lost message, two values now rejected) were "not shown"
+    lits = {"Age must be a number"}
+    own = [
+        Change(
+            f"error_code_{k}",
+            f"CODE_{k}",
+            {"<thrown>": f"TypeError: Cannot read properties of undefined (reading '{n}')"},
+        )
+        for n, k in enumerate(["a", "b", "c", "d"])
+    ]
+    renamed = [
+        Change("retries_code", "invalid_string", "invalid_format"),
+        Change("loglevel_code", "invalid_enum_value", "invalid_value"),
+    ]
+    lost = Change(
+        "profile_age_text",
+        {"name": "ZodError", "message": "Age must be a number"},
+        {"name": "ZodError", "message": "Invalid input: expected number"},
+    )
+    rejected = [
+        Change(
+            "price_no_max",
+            {"min": 0, "max": "<Infinity>"},
+            {"name": "ZodError", "message": "Infinity"},
+        ),
+        Change("seed_order_id", {"id": "x-1"}, {"name": "ZodError", "message": "Invalid UUID"}),
+    ]
+    route = Change(
+        "load ../src/app",
+        "<loaded fine>",
+        {"<thrown>": {"name": "TypeError", "message": "Unexpected ? at index 3"}},
+    )
+    changes = own + renamed + [lost] + rejected + [route]
+    assert [rank(c, lits) for c in changes] == [3, 3, 3, 3, 2, 2, 0, 1, 1, 1]
+
+    text = summary(changes, lits)
+    head = text.split("[")[0]
+    assert text.index("profile_age_text") < text.index("price_no_max") < text.index("retries_code")
+    assert "seed_order_id" in head and "load ../src/app" in head  # a real TypeError is not demoted
+    first_own = text.find("error_code_a")
+    assert first_own == -1 or text.index("retries_code") < first_own
+    assert PROBE_OWN not in head.split("retries_code")[0]

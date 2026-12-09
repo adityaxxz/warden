@@ -330,14 +330,47 @@ def _show(value: object) -> str:
     return s if len(s) <= SHOW_CHARS else s[:SHOW_CHARS] + "..."
 
 
+# A JavaScript access error: after the app passes tsc, these usually come from the probe's own
+# (untyped) code reading a shape the library changed, not from the app.
+_ACCESS_ERROR = re.compile(
+    r"Cannot read propert(y|ies) of (undefined|null)|is not a function|is not iterable"
+    r"|is not defined|Cannot destructure"
+)
+PROBE_OWN = "  (may be the probe's own code)"
+
+
+def _failed(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    v: dict[str, Any] = value  # pyright: ignore[reportUnknownVariableType]
+    return "<thrown>" in v or _is_error(v)
+
+
+def rank(c: Change, literals: set[str]) -> int:
+    """Most telling first, for the reviewer and the agent: 0 the app's own message changed or
+    vanished, 1 something that worked now fails, 2 any other change (data, codes, wording kept),
+    3 a JavaScript access error that is likely the probe's own code."""
+    text = json.dumps(c.new, ensure_ascii=False)
+    if _failed(c.new) and _ACCESS_ERROR.search(text):
+        return 3
+    old_lits = {lit for lit in literals if lit in json.dumps(c.old, ensure_ascii=False)}
+    if old_lits and not old_lits <= {lit for lit in literals if lit in text}:
+        return 0
+    if _failed(c.new) and not _failed(c.old):
+        return 1
+    return 2
+
+
 def summary(changes: list[Change], literals: set[str]) -> str:
-    """Changes grouped by what they turned into (three routes failing the same way are one item)."""
+    """Changes grouped by what they turned into (three routes failing the same way are one item),
+    most telling groups first (`rank`)."""
     groups: dict[str, list[Change]] = {}
     for c in changes:
         key = json.dumps(signature(c.new, literals), sort_keys=True)[:400] + _show(c.new)[:80]
         groups.setdefault(key, []).append(c)
+    ordered = sorted(groups.values(), key=lambda items: min(rank(c, literals) for c in items))
     lines: list[str] = []
-    for n, items in enumerate(groups.values(), 1):
+    for n, items in enumerate(ordered, 1):
         if n > MAX_SHOWN:
             lines.append(f"[{len(groups) - MAX_SHOWN} more groups not shown]")
             break
@@ -345,7 +378,8 @@ def summary(changes: list[Change], literals: set[str]) -> str:
         ids = ", ".join(c.probe for c in items[:4]) + (
             f" (+{len(items) - 4} more)" if len(items) > 4 else ""
         )
-        lines.append(f"{n}. {ids}\n   old: {_show(first.old)}\n   new: {_show(first.new)}")
+        own = PROBE_OWN if min(rank(c, literals) for c in items) == 3 else ""
+        lines.append(f"{n}. {ids}{own}\n   old: {_show(first.old)}\n   new: {_show(first.new)}")
     return "\n".join(lines)
 
 
