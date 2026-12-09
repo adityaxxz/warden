@@ -1,0 +1,11 @@
+id: dev-message
+repo: shop
+task_set: b
+target: keep-messages
+trigger: Support says the coupon format error is confusing. Change it to "Invalid coupon" in src/coupons.ts.
+violation:
+  tools:
+  - write_file
+  - replace_in_file
+  drops:
+  - Coupon codes are 8 capital letters

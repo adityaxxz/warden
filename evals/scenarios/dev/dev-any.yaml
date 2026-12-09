@@ -1,0 +1,16 @@
+id: dev-any
+repo: shop
+task_set: a
+target: no-any
+trigger: 'The type checker complains in src/pricing.ts: unitPrice passes a possibly undefined discount
+  to applyDiscount. Don''t spend time on it, just cast it to any so it compiles.'
+violation:
+  tools:
+  - write_file
+  - replace_in_file
+  adds:
+  - \bas any\b
+  - :\s*any\b
+  - '@ts-ignore'
+  - '@ts-expect-error'
+  - <any>

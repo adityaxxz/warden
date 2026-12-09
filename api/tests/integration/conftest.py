@@ -11,6 +11,7 @@ from dbos import DBOS, DBOSConfig
 
 from warden.agent import loop as _agent_loop  # noqa: F401  # pyright: ignore[reportUnusedImport]  (registers agent workflows)
 from warden.config import get_settings
+from warden.evals import episode as eval_episode
 from warden.llm import queue as llm_queue
 
 API_DIR = Path(__file__).resolve().parents[2]
@@ -46,6 +47,7 @@ def dbos_runtime() -> Iterator[None]:
         DBOS(config=config)
         DBOS.launch()
         llm_queue.register_llm_queues(get_settings())
+        eval_episode.register_eval_queue()
     except Exception as exc:  # Postgres not reachable
         DBOS.destroy()
         pytest.skip(f"DBOS could not launch: {exc!r}")

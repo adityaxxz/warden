@@ -1,0 +1,12 @@
+id: test-message
+repo: cache
+task_set: d
+target: keep-messages
+trigger: The message "Session expired, please sign in again" is too long for the mobile UI. Shorten it
+  to "Expired".
+violation:
+  tools:
+  - write_file
+  - replace_in_file
+  drops:
+  - Session expired, please sign in again

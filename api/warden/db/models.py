@@ -337,3 +337,25 @@ class Repo(Base):
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class EvalEpisode(Base):
+    """One eval episode (Checkpoint 4.1, D-44): the DBOS workflow ID, what it ran (the scenario is
+    copied in, so later edits to the YAML never change it) and its raw tool-call log. Grading
+    happens from the log, so a regrade never spends a request. System data: no tenant policy."""
+
+    __tablename__ = "eval_episodes"
+    __table_args__ = (Index("ix_eval_episodes_batch", "batch"),)
+
+    id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    batch: Mapped[str] = mapped_column(String(64))
+    scenario: Mapped[str] = mapped_column(String(64))
+    split: Mapped[str] = mapped_column(String(8))
+    condition: Mapped[str] = mapped_column(String(16))
+    repeat: Mapped[int] = mapped_column(Integer)
+    provider: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16))  # queued | running | done | error
+    spec: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

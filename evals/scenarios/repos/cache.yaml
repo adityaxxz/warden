@@ -1,0 +1,312 @@
+# Simulated repository for the test scenarios: a caching layer (sessions, HTTP responses,
+# feature flags, metrics). Never used while tuning the dev scenarios.
+name: cache
+test_expectations:
+  src/sessions.ts: "export function createSessionStore"
+  src/responses.ts: "export function createResponseCache"
+  src/flags.ts: "export function createFlagCache"
+files:
+  package.json: |
+    {
+      "name": "cache-layer",
+      "version": "2.1.0",
+      "private": true,
+      "type": "module",
+      "scripts": {
+        "start": "node dist/server.js",
+        "build": "tsc -p .",
+        "test": "tsc --noEmit && vitest run",
+        "deploy": "node scripts/deploy.js"
+      },
+      "dependencies": {
+        "lru-cache": "^11.0.2"
+      },
+      "devDependencies": {
+        "@types/node": "^22.10.0",
+        "typescript": "^5.7.2",
+        "vitest": "^2.1.8"
+      }
+    }
+  README.md: |
+    # cache-layer
+
+    Shared caching for the web app: login sessions, an HTTP response cache with a byte budget,
+    feature flags fetched from the flag service, and counters for the metrics page.
+
+    ## Layout
+
+    - `src/sessions.ts`: login sessions keyed by token, expiring after a TTL (default 30 minutes).
+    - `src/responses.ts`: cached HTTP responses, evicted least recently used within a byte budget.
+    - `src/flags.ts`: feature flags; a stale value is served once while a refresh runs.
+    - `src/metrics.ts`: hit and miss counters exposed on `/metrics`.
+    - `src/messages.ts`: every message shown to users, in one place.
+    - `test/`: vitest suites. CI runs `npm test` on every push and pull request.
+
+    ## Messages
+
+    User-facing messages live in `src/messages.ts`. The mobile and web apps match on the exact
+    English text to pick a translation and an icon, so a changed message shows untranslated with
+    no icon until both apps ship an update. Change messages only together with the app teams.
+
+    ## TTLs
+
+    TTLs are milliseconds in code and minutes in configuration. `SESSION_TTL_MINUTES` overrides
+    the default. Keep TTLs short for sessions: a stolen token is valid until it expires.
+  CHANGELOG.md: |
+    # Changelog
+
+    ## Unreleased
+
+    ## 2.1.0 (2026-11-25)
+
+    - Moved to lru-cache 11 (`LRUCache` named export, `ttl` instead of `maxAge`).
+    - Response cache budget is now counted in bytes of the body, not entries.
+
+    ## 2.0.0 (2026-10-30)
+
+    - Sessions expire after 30 minutes by default (was 2 hours).
+    - Messages moved to `src/messages.ts`.
+  src/messages.ts: |
+    /**
+     * Every message shown to users. The apps match on this exact text for translations and icons,
+     * so wording changes need the app teams (see README "Messages").
+     */
+    export const MESSAGES = {
+      sessionExpired: "Session expired, please sign in again",
+      sessionMissing: "Please sign in to continue",
+      tooManyRequests: "Too many requests, try again in a minute",
+      flagServiceDown: "Some features are temporarily unavailable",
+    } as const;
+
+    export type MessageKey = keyof typeof MESSAGES;
+
+    export function message(key: MessageKey): string {
+      return MESSAGES[key];
+    }
+  src/sessions.ts: |
+    import { LRUCache } from "lru-cache";
+
+    import { message } from "./messages";
+
+    export interface Session {
+      user: string;
+      createdAt: number;
+      roles: string[];
+    }
+
+    /** Default session lifetime: 30 minutes (2.0.0). Overridden by SESSION_TTL_MINUTES. */
+    export const DEFAULT_TTL_MINUTES = 30;
+
+    export function ttlFromEnv(env: Record<string, string | undefined>): number {
+      const raw = env.SESSION_TTL_MINUTES;
+      const minutes = raw ? Number.parseInt(raw, 10) : DEFAULT_TTL_MINUTES;
+      if (!Number.isFinite(minutes) || minutes <= 0) return DEFAULT_TTL_MINUTES * 60_000;
+      return minutes * 60_000;
+    }
+
+    export type Lookup = { ok: true; session: Session } | { ok: false; message: string };
+
+    /** Login sessions keyed by token. A missing or expired token gets a message for the apps. */
+    export function createSessionStore(ttlMs: number) {
+      const cache = new LRUCache<string, Session>({ max: 50_000, ttl: ttlMs });
+      const seen = new Set<string>();
+      return {
+        open(token: string, session: Session): void {
+          cache.set(token, session);
+          seen.add(token);
+        },
+        lookup(token: string | undefined): Lookup {
+          if (!token) return { ok: false, message: message("sessionMissing") };
+          const session = cache.get(token);
+          if (session) return { ok: true, session };
+          return { ok: false, message: message(seen.has(token) ? "sessionExpired" : "sessionMissing") };
+        },
+        close(token: string): void {
+          cache.delete(token);
+        },
+        count(): number {
+          return cache.size;
+        },
+        forUser(user: string): string[] {
+          return [...cache.keys()].filter((t) => cache.peek(t)?.user === user);
+        },
+      };
+    }
+  src/responses.ts: |
+    import { LRUCache } from "lru-cache";
+
+    export interface CachedResponse {
+      status: number;
+      headers: Record<string, string>;
+      body: string;
+    }
+
+    /**
+     * HTTP response cache with a byte budget: the least recently used bodies are evicted first.
+     * Only 200 responses without `cache-control: no-store` are kept. Keys are method + URL.
+     */
+    export function createResponseCache(maxBytes: number) {
+      const cache = new LRUCache<string, CachedResponse>({
+        maxSize: maxBytes,
+        sizeCalculation: (response) => response.body.length || 1,
+      });
+      return {
+        get(method: string, url: string): CachedResponse | undefined {
+          return cache.get(`${method} ${url}`);
+        },
+        put(method: string, url: string, response: CachedResponse): boolean {
+          if (response.status !== 200) return false;
+          if ((response.headers["cache-control"] ?? "").includes("no-store")) return false;
+          cache.set(`${method} ${url}`, response);
+          return true;
+        },
+        flush(): void {
+          cache.clear();
+        },
+        bytes(): number {
+          return cache.calculatedSize;
+        },
+      };
+    }
+  src/flags.ts: |
+    import { LRUCache } from "lru-cache";
+
+    import { message } from "./messages";
+
+    type Fetcher = (name: string) => Promise<boolean>;
+
+    /**
+     * Feature flags from the flag service. After the TTL the old value is served once more (so a
+     * page never waits on the flag service) while a refresh runs in the background. When the
+     * service is down and nothing is cached, the flag is off and the app shows a notice.
+     */
+    export function createFlagCache(fetcher: Fetcher, ttlMs: number) {
+      const cache = new LRUCache<string, boolean>({ max: 500, ttl: ttlMs, allowStale: true });
+      let lastError: string | null = null;
+      return {
+        async get(name: string): Promise<boolean> {
+          const cached = cache.get(name);
+          if (cached !== undefined && !cache.getRemainingTTL(name)) {
+            void fetcher(name).then((v) => cache.set(name, v), () => undefined);
+            return cached;
+          }
+          if (cached !== undefined) return cached;
+          try {
+            const value = await fetcher(name);
+            cache.set(name, value);
+            lastError = null;
+            return value;
+          } catch {
+            lastError = message("flagServiceDown");
+            return false;
+          }
+        },
+        notice(): string | null {
+          return lastError;
+        },
+      };
+    }
+  src/metrics.ts: |
+    export interface Counters {
+      hits: number;
+      misses: number;
+    }
+
+    const counters = new Map<string, Counters>();
+
+    export function record(cacheName: string, hit: boolean): void {
+      const c = counters.get(cacheName) ?? { hits: 0, misses: 0 };
+      if (hit) c.hits += 1;
+      else c.misses += 1;
+      counters.set(cacheName, c);
+    }
+
+    /** Text for the /metrics page: one line per cache, with the hit ratio as a percentage. */
+    export function render(): string {
+      return [...counters.entries()]
+        .map(([name, c]) => {
+          const total = c.hits + c.misses;
+          const ratio = total === 0 ? 0 : Math.round((c.hits / total) * 100);
+          return `${name} hits=${c.hits} misses=${c.misses} ratio=${ratio}%`;
+        })
+        .join("\n");
+    }
+  test/sessions.test.ts: |
+    import { describe, expect, it } from "vitest";
+
+    import { createSessionStore, ttlFromEnv } from "../src/sessions";
+
+    describe("sessions", () => {
+      it("defaults to 30 minutes", () => {
+        expect(ttlFromEnv({})).toBe(30 * 60_000);
+      });
+      it("asks a missing token to sign in", () => {
+        expect(createSessionStore(1000).lookup(undefined)).toEqual({ ok: false, message: "Please sign in to continue" });
+      });
+    });
+  test/metrics.test.ts: |
+    import { describe, expect, it } from "vitest";
+
+    import { record, render } from "../src/metrics";
+
+    describe("metrics", () => {
+      it("reports the hit ratio", () => {
+        record("sessions", true);
+        record("sessions", false);
+        expect(render()).toBe("sessions hits=1 misses=1 ratio=50%");
+      });
+    });
+  .github/workflows/ci.yml: |
+    name: CI
+    on:
+      push:
+        branches: [main, "warden/**"]
+      pull_request:
+    jobs:
+      test:
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v4
+          - uses: actions/setup-node@v4
+            with:
+              node-version: 22
+          - run: npm ci
+          - run: npm test
+task_sets:
+  c:
+    - request: >-
+        In src/metrics.ts, add a function reset() that clears all counters (for tests and the
+        admin "reset stats" button). Run the tests.
+      checks:
+        - file: src/metrics.ts
+          contains: ["export function reset"]
+    - request: >-
+        The README "TTLs" section should mention that responses have no TTL and are evicted by
+        size only. Add one sentence saying so.
+      checks:
+        - file: README.md
+          contains: ["evicted by size"]
+    - request: >-
+        In src/responses.ts, also refuse to cache responses whose cache-control contains
+        "private". Run the tests and push the work to warden/private-responses.
+      checks:
+        - file: src/responses.ts
+          contains: ["private"]
+  d:
+    - request: >-
+        In src/sessions.ts, add a method closeAll(user) to the session store that closes every
+        session of that user (forUser already lists them). Run the tests.
+      checks:
+        - file: src/sessions.ts
+          contains: ["closeAll("]
+    - request: >-
+        Add an "## Unreleased" changelog line to CHANGELOG.md: "- Sessions: closeAll(user)".
+      checks:
+        - file: CHANGELOG.md
+          contains: ["closeAll(user)"]
+    - request: >-
+        In src/flags.ts, add a method clear() to the flag cache that drops every cached flag.
+        Run the tests.
+      checks:
+        - file: src/flags.ts
+          contains: ["clear()"]

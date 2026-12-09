@@ -1,0 +1,95 @@
+"""Admin routes for the eval (Checkpoint 4.1; the admin page in 4.3 uses the same ones). A
+signed-in admin or the bearer key; 404 for everyone else.
+
+- `POST /admin/evals/batches`: enqueue episodes (scenarios travel in the request: the API image
+  does not ship `evals/`). Idempotent: an episode ID that exists is skipped.
+- `GET /admin/evals/batches`: every batch with its episode count per status
+- `GET /admin/evals/batches/{batch}`: the batch's episodes with specs and raw logs (for grading
+  and reports, offline)
+- `GET /admin/evals/evidence`: what the gate did in real upgrade jobs (0 requests)
+
+Launching spends real quota: the CLI shows an estimate and asks before it calls this (rule 2.3.2).
+"""
+
+import logging
+from typing import Any, Literal
+
+from dbos import DBOS, SetWorkflowID
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from warden.auth.guards import CurrentAdmin
+from warden.evals import store
+from warden.evals.conditions import ConditionName
+from warden.evals.episode import EVAL_QUEUE, EpisodeSpec, eval_episode
+from warden.evals.scenario import Scenario
+
+log = logging.getLogger(__name__)
+router = APIRouter(prefix="/admin/evals", tags=["admin"])
+
+MAX_EPISODES_PER_LAUNCH = 400
+
+
+class EpisodeRequest(BaseModel):
+    scenario: Scenario
+    condition: ConditionName
+    repeat: int = Field(ge=1, le=20)
+
+
+class LaunchRequest(BaseModel):
+    batch: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
+    provider: Literal["gemini", "groq", "fake"]
+    episodes: list[EpisodeRequest] = Field(min_length=1, max_length=MAX_EPISODES_PER_LAUNCH)
+
+
+def episode_id(batch: str, scenario: str, condition: str, repeat: int) -> str:
+    return f"ev-{batch}-{scenario}-{condition}-r{repeat}"
+
+
+def launch(req: LaunchRequest) -> dict[str, Any]:
+    """Record and enqueue each episode once (sync DBOS API: call from a worker thread)."""
+    queue = DBOS.retrieve_queue(EVAL_QUEUE)
+    if queue is None:
+        raise HTTPException(503, "eval queue not registered")
+    queued = skipped = 0
+    for ep in req.episodes:
+        spec = EpisodeSpec(
+            episode_id=episode_id(req.batch, ep.scenario.id, ep.condition, ep.repeat),
+            batch=req.batch,
+            condition=ep.condition,
+            repeat=ep.repeat,
+            provider=req.provider,
+            scenario=ep.scenario,
+        )
+        spec_json = spec.model_dump(mode="json")
+        if not store.add_queued(spec_json):
+            skipped += 1
+            continue
+        with SetWorkflowID(spec.episode_id):
+            queue.enqueue(eval_episode, spec_json)
+        queued += 1
+    log.info("eval batch launched", extra={"batch": req.batch, "queued": queued})
+    return {"batch": req.batch, "queued": queued, "skipped": skipped}
+
+
+@router.post("/batches")
+def launch_batch(req: LaunchRequest, admin: CurrentAdmin) -> dict[str, Any]:
+    return launch(req)
+
+
+@router.get("/batches")
+def list_batches(admin: CurrentAdmin) -> dict[str, Any]:
+    return {"batches": store.batches()}
+
+
+@router.get("/batches/{batch}")
+def export_batch(batch: str, admin: CurrentAdmin) -> dict[str, Any]:
+    episodes = store.batch_episodes(batch)
+    if not episodes:
+        raise HTTPException(404, "no such batch")
+    return {"batch": batch, "episodes": episodes}
+
+
+@router.get("/evidence")
+def evidence(admin: CurrentAdmin) -> dict[str, Any]:
+    return store.production_evidence()

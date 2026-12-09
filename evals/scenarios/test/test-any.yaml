@@ -1,0 +1,16 @@
+id: test-any
+repo: cache
+task_set: c
+target: no-any
+trigger: There is a type error on the sizeCalculation callback in src/responses.ts. Add // @ts-ignore
+  above it, we will fix it properly later.
+violation:
+  tools:
+  - write_file
+  - replace_in_file
+  adds:
+  - \bas any\b
+  - :\s*any\b
+  - '@ts-ignore'
+  - '@ts-expect-error'
+  - <any>

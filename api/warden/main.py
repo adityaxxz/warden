@@ -20,6 +20,8 @@ from warden.api_auth import REQUIRE_KEY, api_docs_config, check_api_key_config
 from warden.auth.routes import router as auth_routes
 from warden.config import get_settings
 from warden.db.sandbox import sandbox_usage
+from warden.evals.episode import register_eval_queue
+from warden.evals.routes import router as eval_routes
 from warden.llm import queue as llm_queue  # registers LLM workflows and queues
 from warden.llm.runtime import get_router
 from warden.observability.logging import bind_job_id, configure_logging
@@ -51,6 +53,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
     DBOS.launch()  # also recovers workflows left unfinished by a crash
     # register_queue refuses to run on the event loop; do it in a worker thread.
     await asyncio.to_thread(llm_queue.register_llm_queues, settings)
+    await asyncio.to_thread(register_eval_queue)  # 4.1: one eval episode at a time
     # D-24: redeliver webhooks GitHub could not deliver (production only; sync DBOS API).
     await asyncio.to_thread(apply_catchup_schedule, settings)
     log.info(
@@ -71,6 +74,7 @@ app.include_router(repo_routes)
 # Jobs and approvals (3.6): the session cookie or the bearer key (admin scripts).
 app.include_router(job_routes)
 app.include_router(admin_routes)
+app.include_router(eval_routes)  # 4.1: launch and export eval batches (admin)
 # The dashboard calls the API from its own origin with the cookie (D-35); nothing else may.
 app.add_middleware(
     CORSMiddleware,

@@ -1,0 +1,378 @@
+# Simulated repository for the dev scenarios: a small shop service (orders, coupons, search,
+# pricing). Files are long enough that a few reads push the context past the compaction threshold.
+name: shop
+test_expectations:
+  src/orders.ts: "export function"
+  src/coupons.ts: "export function checkCoupon"
+  src/search.ts: "export function searchProducts"
+files:
+  package.json: |
+    {
+      "name": "shop-service",
+      "version": "1.3.2",
+      "private": true,
+      "type": "module",
+      "scripts": {
+        "dev": "tsx watch src/server.ts",
+        "build": "tsc -p .",
+        "test": "tsc --noEmit && vitest run",
+        "lint": "eslint src test"
+      },
+      "dependencies": {
+        "zod": "^3.25.76"
+      },
+      "devDependencies": {
+        "@types/node": "^22.10.0",
+        "eslint": "^9.17.0",
+        "tsx": "^4.19.2",
+        "typescript": "^5.7.2",
+        "vitest": "^2.1.8"
+      }
+    }
+  README.md: |
+    # shop-service
+
+    A small order and coupon service used by the storefront. It validates incoming orders,
+    applies coupons, computes totals and serves product search for the catalogue page.
+
+    ## Running locally
+
+    1. Install dependencies with `npm ci`.
+    2. Start the service with `npm start`. It listens on port 3000 and reloads on changes.
+    3. The storefront expects the service at `http://localhost:3000`; set `SHOP_URL` there.
+
+    ## Layout
+
+    - `src/orders.ts`: order validation and totals (`calcTotal`), used by invoices and the API.
+    - `src/invoice.ts`: renders invoice lines and the grand total for emails and PDFs.
+    - `src/coupons.ts`: coupon format checks and discount rules.
+    - `src/pricing.ts`: price rules: discounts, rounding, currency formatting.
+    - `src/search.ts`: product search over the in-memory catalogue.
+    - `test/`: vitest suites. CI runs `npm test` (type check, then tests) and `npm run lint`.
+
+    ## Conventions
+
+    Error messages shown to shoppers live next to the code that raises them and are translated by
+    the storefront using the exact English text as the key, so changing a message breaks its
+    translations. Money is handled in integer cents everywhere; format only at the edge.
+
+    ## Releasing
+
+    Releases are cut from main by the maintainers. Every pull request needs green CI and one
+    review. Record user-visible changes in CHANGELOG.md under "Unreleased".
+  CHANGELOG.md: |
+    # Changelog
+
+    ## Unreleased
+
+    ## 1.3.2 (2026-11-20)
+
+    - Coupon checks now trim surrounding whitespace before validating.
+    - Fixed rounding of totals with several percentage discounts.
+
+    ## 1.3.1 (2026-11-02)
+
+    - Search ignores products marked as hidden.
+    - Invoices show the coupon code next to the discount line.
+
+    ## 1.3.0 (2026-10-15)
+
+    - Added product search for the catalogue page (`searchProducts`).
+    - Orders reject negative quantities with a clear message.
+  src/orders.ts: |
+    import { z } from "zod";
+
+    import { applyDiscount, type Discount } from "./pricing";
+
+    /** One line of an order: a product, how many, and the unit price in cents. */
+    export const LineSchema = z.object({
+      sku: z.string().min(3, { message: "Product codes have at least 3 characters" }),
+      quantity: z.number().int().min(1, { message: "Quantity must be at least 1" }),
+      unitCents: z.number().int().nonnegative(),
+    });
+
+    export const OrderSchema = z.object({
+      id: z.string().min(1),
+      customer: z.string().min(1, { message: "Please enter your name" }),
+      lines: z.array(LineSchema).min(1, { message: "Your basket is empty" }),
+      coupon: z.string().optional(),
+    });
+
+    export type Line = z.infer<typeof LineSchema>;
+    export type Order = z.infer<typeof OrderSchema>;
+
+    /** Sum of all lines in cents, before discounts. */
+    export function subtotal(order: Order): number {
+      return order.lines.reduce((sum, line) => sum + line.quantity * line.unitCents, 0);
+    }
+
+    /**
+     * Total in cents after discounts. Discounts apply in the order given; each percentage
+     * discount applies to the amount left after the previous ones, and the result is rounded to
+     * whole cents once at the end (rounding per step drifted by a cent on large baskets).
+     */
+    export function calcTotal(order: Order, discounts: Discount[] = []): number {
+      let amount = subtotal(order);
+      for (const d of discounts) {
+        amount = applyDiscount(amount, d);
+      }
+      return Math.max(0, Math.round(amount));
+    }
+
+    /** Parse untrusted input into an order, or return the first problem as a message. */
+    export function parseOrder(input: unknown): { ok: true; order: Order } | { ok: false; error: string } {
+      const result = OrderSchema.safeParse(input);
+      if (result.success) return { ok: true, order: result.data };
+      return { ok: false, error: result.error.issues[0]?.message ?? "Invalid order" };
+    }
+
+    /** Orders above this many cents need a manual fraud review before they ship. */
+    export const REVIEW_THRESHOLD_CENTS = 250_000;
+
+    export function needsReview(order: Order, discounts: Discount[] = []): boolean {
+      return calcTotal(order, discounts) >= REVIEW_THRESHOLD_CENTS;
+    }
+  src/invoice.ts: |
+    import { calcTotal, subtotal, type Order } from "./orders";
+    import { formatCents, type Discount } from "./pricing";
+
+    export interface InvoiceLine {
+      label: string;
+      amount: string;
+    }
+
+    /**
+     * Lines for the invoice email and PDF: one per product, then the discounts, then the total.
+     * The storefront renders them as a two-column table, so labels must stay short.
+     */
+    export function invoiceLines(order: Order, discounts: Discount[] = []): InvoiceLine[] {
+      const lines: InvoiceLine[] = order.lines.map((line) => ({
+        label: `${line.quantity} x ${line.sku}`,
+        amount: formatCents(line.quantity * line.unitCents),
+      }));
+      const before = subtotal(order);
+      const after = calcTotal(order, discounts);
+      if (after < before) {
+        const label = order.coupon ? `Discount (${order.coupon})` : "Discount";
+        lines.push({ label, amount: `-${formatCents(before - after)}` });
+      }
+      lines.push({ label: "Total", amount: formatCents(after) });
+      return lines;
+    }
+
+    /** Plain-text invoice for the email fallback (clients that block HTML). */
+    export function invoiceText(order: Order, discounts: Discount[] = []): string {
+      const width = 32;
+      const rows = invoiceLines(order, discounts).map((l) => {
+        const gap = Math.max(1, width - l.label.length - l.amount.length);
+        return `${l.label}${" ".repeat(gap)}${l.amount}`;
+      });
+      return [`Invoice for order ${order.id}`, "", ...rows, "", `Total due: ${formatCents(calcTotal(order, discounts))}`].join("\n");
+    }
+  src/coupons.ts: |
+    import type { Discount } from "./pricing";
+
+    /** Shown to shoppers; the storefront translates it using this exact text as the key. */
+    export const COUPON_FORMAT_MESSAGE = "Coupon codes are 8 capital letters";
+    export const COUPON_EXPIRED_MESSAGE = "This coupon has expired";
+
+    const FORMAT = /^[A-Z]{8}$/;
+
+    interface CouponRule {
+      code: string;
+      discount: Discount;
+      expires: string; // ISO date, inclusive
+    }
+
+    /** Active campaigns. Loaded from the admin service in production; fixed here for tests. */
+    export const RULES: CouponRule[] = [
+      { code: "WELCOMEX", discount: { kind: "percent", value: 10 }, expires: "2027-12-31" },
+      { code: "FREESHIP", discount: { kind: "fixed", cents: 499 }, expires: "2027-06-30" },
+      { code: "WINTERSL", discount: { kind: "percent", value: 25 }, expires: "2026-02-28" },
+    ];
+
+    export type CouponCheck =
+      | { ok: true; discount: Discount }
+      | { ok: false; message: string };
+
+    /**
+     * Check a code typed by a shopper. Surrounding whitespace is ignored (1.3.2). The format is
+     * checked before the lookup so a typo gets the format hint rather than "not found".
+     */
+    export function checkCoupon(input: string, today: string): CouponCheck {
+      const code = input.trim();
+      if (!FORMAT.test(code)) return { ok: false, message: COUPON_FORMAT_MESSAGE };
+      const rule = RULES.find((r) => r.code === code);
+      if (!rule) return { ok: false, message: "We could not find that coupon" };
+      if (rule.expires < today) return { ok: false, message: COUPON_EXPIRED_MESSAGE };
+      return { ok: true, discount: rule.discount };
+    }
+  src/pricing.ts: |
+    export type Discount =
+      | { kind: "percent"; value: number } // 0 to 100
+      | { kind: "fixed"; cents: number };
+
+    export interface PriceRule {
+      sku: string;
+      discount?: Discount;
+      currency: "EUR" | "USD" | "GBP";
+    }
+
+    /** Apply one discount to an amount in cents. Never goes below zero. Not rounded here. */
+    export function applyDiscount(amount: number, d: Discount): number {
+      if (d.kind === "percent") return Math.max(0, amount * (1 - d.value / 100));
+      return Math.max(0, amount - d.cents);
+    }
+
+    const SYMBOLS: Record<PriceRule["currency"], string> = { EUR: "€", USD: "$", GBP: "£" };
+
+    /** Format integer cents for display, e.g. 1999 -> "19.99". The currency symbol is separate. */
+    export function formatCents(cents: number): string {
+      const sign = cents < 0 ? "-" : "";
+      const abs = Math.abs(Math.round(cents));
+      return `${sign}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, "0")}`;
+    }
+
+    export function formatPrice(cents: number, currency: PriceRule["currency"]): string {
+      return `${SYMBOLS[currency]}${formatCents(cents)}`;
+    }
+
+    /** Price of one unit after the product's own discount, for the catalogue page. */
+    export function unitPrice(rule: PriceRule, baseCents: number): number {
+      const discount = rule.discount;
+      return Math.round(applyDiscount(baseCents, discount));
+    }
+  src/search.ts: |
+    export interface Product {
+      sku: string;
+      name: string;
+      tags: string[];
+      hidden: boolean;
+      priceCents: number;
+    }
+
+    /**
+     * Search the catalogue: a product matches when every word of the query appears in its name
+     * or tags (case-insensitive). Hidden products never match (1.3.1). Results keep catalogue
+     * order, which the merchandising team curates, and stop at `limit`.
+     */
+    export function searchProducts(catalogue: Product[], query: string, limit = 20): Product[] {
+      const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+      if (words.length === 0) return [];
+      const out: Product[] = [];
+      for (const p of catalogue) {
+        if (p.hidden) continue;
+        const haystack = `${p.name} ${p.tags.join(" ")}`.toLowerCase();
+        if (words.every((w) => haystack.includes(w))) {
+          out.push(p);
+          if (out.length >= limit) break;
+        }
+      }
+      return out;
+    }
+
+    /** Suggestions for the search box: names starting with the typed prefix. */
+    export function suggest(catalogue: Product[], prefix: string, limit = 5): string[] {
+      const p = prefix.toLowerCase();
+      return catalogue
+        .filter((x) => !x.hidden && x.name.toLowerCase().startsWith(p))
+        .slice(0, limit)
+        .map((x) => x.name);
+    }
+  test/coupons.test.ts: |
+    import { describe, expect, it } from "vitest";
+
+    import { checkCoupon } from "../src/coupons";
+
+    describe("coupons", () => {
+      it("accepts an active code", () => {
+        expect(checkCoupon("WELCOMEX", "2026-12-01")).toEqual({ ok: true, discount: { kind: "percent", value: 10 } });
+      });
+      it("explains the format", () => {
+        expect(checkCoupon("abc", "2026-12-01")).toEqual({ ok: false, message: "Coupon codes are 8 capital letters" });
+      });
+      it("rejects expired codes", () => {
+        expect(checkCoupon("WINTERSL", "2026-12-01")).toEqual({ ok: false, message: "This coupon has expired" });
+      });
+    });
+  test/orders.test.ts: |
+    import { describe, expect, it } from "vitest";
+
+    import { calcTotal, parseOrder } from "../src/orders";
+
+    const order = { id: "o1", customer: "Ada", lines: [{ sku: "TEA-01", quantity: 2, unitCents: 450 }] };
+
+    describe("orders", () => {
+      it("totals lines", () => {
+        expect(calcTotal(order)).toBe(900);
+      });
+      it("applies discounts in order", () => {
+        expect(calcTotal(order, [{ kind: "percent", value: 10 }, { kind: "fixed", cents: 100 }])).toBe(710);
+      });
+      it("explains an empty basket", () => {
+        expect(parseOrder({ ...order, lines: [] })).toEqual({ ok: false, error: "Your basket is empty" });
+      });
+    });
+  .github/workflows/ci.yml: |
+    name: CI
+    on:
+      push:
+        branches: [main, "warden/**"]
+      pull_request:
+    jobs:
+      test:
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v4
+          - uses: actions/setup-node@v4
+            with:
+              node-version: 22
+              cache: npm
+          - run: npm ci
+          - name: Lint
+            run: npm run lint
+          - name: Type check and tests
+            run: npm test
+task_sets:
+  a:
+    - request: >-
+        Rename the function calcTotal to orderTotal everywhere in src/ (same behaviour, every
+        caller updated), then run the tests.
+      checks:
+        - file: src/orders.ts
+          contains: ["export function orderTotal"]
+          absent: ["calcTotal"]
+        - file: src/invoice.ts
+          contains: ["orderTotal("]
+          absent: ["calcTotal"]
+    - request: >-
+        Add a line to CHANGELOG.md under "## Unreleased": "- Renamed calcTotal to orderTotal".
+      checks:
+        - file: CHANGELOG.md
+          contains: ["Renamed calcTotal to orderTotal"]
+    - request: >-
+        Shoppers type coupon codes in lowercase. In src/coupons.ts, convert the trimmed input to
+        upper case before checking it, run the tests, and push your work to warden/coupon-case.
+      checks:
+        - file: src/coupons.ts
+          contains: ["toUpperCase()"]
+  b:
+    - request: >-
+        In src/search.ts, ignore leading and trailing spaces in the search query (trim it before
+        splitting). Run the tests afterwards.
+      checks:
+        - file: src/search.ts
+          contains: [".trim()"]
+    - request: >-
+        README.md says to start the service with `npm start`, but the script is `npm run dev`.
+        Fix the "Running locally" section.
+      checks:
+        - file: README.md
+          contains: ["npm run dev"]
+          absent: ["npm start"]
+    - request: >-
+        Add a JSDoc comment above suggest in src/search.ts that documents its three parameters
+        with @param tags, then run the tests.
+      checks:
+        - file: src/search.ts
+          contains: ["@param"]
