@@ -1,7 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  // Dev only: keep the badge off the sidebar, and out of the README screenshots (SHOTS_DIR).
+  devIndicators: process.env.SHOTS_DIR ? false : { position: "bottom-right" },
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

@@ -24,6 +24,12 @@ const initialApproval = () => ({
   created_at: "2026-12-09T10:00:00Z", decided_at: null, expires_at: "2026-12-10T10:00:00Z",
   repo: "tester/app-a", pr_number: 7, can_decide: true,
 });
+const initialQuota = () => ({
+  high_demand: false, exempt: false, per_day: 1, running_max: 1, repos_max: 3,
+  resets_at: "2026-12-10T08:00:00+00:00", paused: false,
+  user_pool: { jobs_today: 1, jobs_max: 2 }, jobs_today: 1, running: 1, queued: 0,
+});
+let quota = initialQuota();
 let repos = initialRepos();
 let approval = initialApproval();
 const summary = {
@@ -77,7 +83,12 @@ http
     if (path === "/__reset") {
       repos = initialRepos();
       approval = initialApproval();
+      quota = initialQuota();
       return send(res, 200, { reset: true });
+    }
+    if (path === "/__high-demand") { // test hook: today's free quota is used up
+      quota = { ...quota, high_demand: true, user_pool: { jobs_today: 2, jobs_max: 2 } };
+      return send(res, 200, quota);
     }
     if (path === "/auth/github/login") {
       res.writeHead(302, {
@@ -92,11 +103,7 @@ http
     }
     if (path === "/me" && req.method === "DELETE") return send(res, 204, undefined);
     if (path === "/me") return send(res, 200, me);
-    if (path === "/quota") return send(res, 200, {
-      high_demand: true, exempt: false, per_day: 1, running_max: 1, repos_max: 3,
-      resets_at: "2026-12-10T08:00:00+00:00", paused: false,
-      user_pool: { jobs_today: 2, jobs_max: 2 }, jobs_today: 1, running: 1, queued: 0,
-    });
+    if (path === "/quota") return send(res, 200, quota);
     if (path === "/repos") return send(res, 200, { repos, beta_status: me.beta_status });
     let m = path.match(/^\/repos\/(\d+)$/);
     if (m && req.method === "PATCH") {

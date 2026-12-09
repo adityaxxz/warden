@@ -19,8 +19,11 @@ test("signed out goes to the landing page, and signing in lands on repositories"
   await expect(page.getByText("Private repos can't be enabled during the beta")).toBeVisible();
 });
 
-test("the sidebar shows today's jobs and the high-demand notice", async ({ page }) => {
+test("the sidebar shows today's jobs and the high-demand notice", async ({ page, request }) => {
   await signIn(page);
+  await expect(page.getByRole("status").filter({ hasText: "High demand" })).toHaveCount(0);
+  await request.post("http://localhost:8001/__high-demand");
+  await page.reload();
   const card = page.getByRole("region", { name: "Jobs today" });
   await expect(card).toContainText("Jobs today: 1 of 1");
   await expect(card).toContainText("Resets 10 Dec");

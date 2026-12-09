@@ -93,7 +93,7 @@ export function JobsTable({ jobs, approvals }: { jobs: JobSummary[]; approvals: 
         </div>
       )}
       <p className="text-xs text-muted">
-        During the beta each account has a daily job cap; jobs over it wait and start after the reset.
+        During the beta each person has 1 job a day; jobs over it wait in a queue and start after the reset.
       </p>
     </div>
   );
