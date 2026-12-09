@@ -219,11 +219,9 @@ def test_failing_renovate_pr_is_fixed_after_ci_passes(world: World) -> None:
     assert (gh.count("commits"), gh.count("pulls"), gh.count("comments")) == (1, 1, 1)
 
 
-def test_a_job_over_the_daily_cap_queues_then_runs_after_the_reset(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """D-32 end to end: a non-admin owner already used today's job; the next webhook's job is
-    queued (status and reason on its row), sleeps durably through the reset and then runs."""
+def _queued_behind_a_used_day(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A non-admin owner already used today's job; the webhook's job is queued (status and reason
+    on its row). Leaves a 20-second "day" clock set: callers reset it with capacity.set_clock."""
     monkeypatch.setenv("REPO_ALLOWLIST", "")  # a real user's repo, not the dev override
     monkeypatch.setenv("GEMINI_DAILY_REQUESTS_USER_JOBS", str(45 * 10_000))
     get_settings.cache_clear()
@@ -240,23 +238,37 @@ def test_a_job_over_the_daily_cap_queues_then_runs_after_the_reset(
     day = 20  # a 20-second "day": start early in one so the reset comes after the queueing
     time.sleep(day - time.time() % day + 0.5)
     capacity.set_clock(None, QuotaCalendar(day_seconds=day))
-    try:
-        earlier = f"earlier-{iid}"
-        upgrade_db.save_upgrade_job(
-            UpgradeJob(
-                job_id=earlier,
-                repo=REPO,
-                installation_id=iid,
-                pr_number=9,
-                head_sha="c" * 40,
-                head_ref="renovate/x",
-                base_branch="main",
-                title="t",
-                bump="major",
-                packages="p",
-            )
+    earlier = f"earlier-{iid}"
+    upgrade_db.save_upgrade_job(
+        UpgradeJob(
+            job_id=earlier,
+            repo=REPO,
+            installation_id=iid,
+            pr_number=9,
+            head_sha="c" * 40,
+            head_ref="renovate/x",
+            base_branch="main",
+            title="t",
+            bump="major",
+            packages="p",
         )
-        assert capacity.admit(earlier).admitted  # today's one job, already finished
+    )
+    assert capacity.admit(earlier).admitted  # today's one job, already finished
+    suite = failing_renovate_suite(sha=world.sha)
+    suite["installation"]["id"] = iid
+    assert _post(suite, "check_suite")["result"] == "upgrade_started"
+    queued = _wait_until(lambda: (j := get_job(world.job_id)) and j.status == "queued" and j)
+    row = upgrade_db.get_upgrade_job(world.job_id)
+    assert queued and row is not None and row.queue_reason is not None
+    assert "Daily limit reached" in row.queue_reason and row.queued_until is not None
+    assert world.sandbox.created == 0  # a queued job uses no sandbox and no LLM requests
+
+
+def test_a_job_over_the_daily_cap_queues_then_runs_after_the_reset(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-32 end to end: the queued job sleeps durably through the reset and then runs."""
+    try:
         _script(
             [
                 tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
@@ -267,20 +279,33 @@ def test_a_job_over_the_daily_cap_queues_then_runs_after_the_reset(
                 tool_reply("finish", "c6", status="succeeded", summary="fixed"),
             ]
         )
-        suite = failing_renovate_suite(sha=world.sha)
-        suite["installation"]["id"] = iid
-        assert _post(suite, "check_suite")["result"] == "upgrade_started"
-        queued = _wait_until(lambda: (j := get_job(world.job_id)) and j.status == "queued" and j)
-        row = upgrade_db.get_upgrade_job(world.job_id)
-        assert queued and row is not None and row.queue_reason is not None
-        assert "Daily limit reached" in row.queue_reason and row.queued_until is not None
-        assert world.sandbox.created == 0  # a queued job uses no sandbox and no LLM requests
-
+        _queued_behind_a_used_day(world, monkeypatch)
         pushed = str(_wait_until(lambda: upgrade_db.latest_push(world.job_id, BRANCH), 60))
         _post(ci_result(pushed, BRANCH, "success", suite_id=time.time_ns()), "check_suite")
         assert _result(world.job_id)["status"] == "succeeded"
         after = upgrade_db.get_upgrade_job(world.job_id)
         assert after is not None and after.pool == "user_jobs" and after.queue_reason is None
+    finally:
+        capacity.set_clock(None)
+
+
+def test_a_queued_job_whose_pr_moved_on_stops_instead_of_running(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Renovate push while the job waited: after the reset it stops, uses no job of the day and
+    no sandbox, and says why."""
+    try:
+        _script([tool_reply("finish", "c1", status="failed", summary="must not run")])
+        _queued_behind_a_used_day(world, monkeypatch)
+        world.github.pulls[1]["head"]["sha"] = "d" * 40  # Renovate rebased the PR
+        result = _result(world.job_id)
+        assert result["status"] == "skipped" and "moved on to dddddddddddd" in result["reason"]
+        row = upgrade_db.get_upgrade_job(world.job_id)
+        assert row is not None and row.admitted_at is None and row.queued_until is None
+        assert row.queue_reason is not None and "moved on" in row.queue_reason
+        job = get_job(world.job_id)
+        assert job is not None and job.status == "skipped"
+        assert world.sandbox.created == 0
     finally:
         capacity.set_clock(None)
 

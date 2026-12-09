@@ -249,6 +249,12 @@ def _mark(s: Session, job_id: str, values: dict[str, object]) -> None:
     s.execute(update(UpgradeJob).where(UpgradeJob.job_id == job_id).values(**values))
 
 
+def stop_queued(job_id: str, reason: str) -> None:
+    """A queued job ends without running (its PR moved on or closed while it waited)."""
+    with new_session() as s, s.begin():
+        _mark(s, job_id, {"queued_until": None, "queue_reason": reason})
+
+
 def admit(job_id: str) -> Admission:
     """Decide whether the job may start now. Writes the outcome on its upgrade_jobs row."""
     settings = get_settings()

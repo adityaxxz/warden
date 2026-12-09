@@ -312,11 +312,48 @@ def skip_job_step(reason: str) -> None:
 MAX_ADMISSION_CHECKS = 2_000
 
 
+def _pr_moved_on(job: UpgradeJob) -> str:
+    """Why a job that waited in the queue must not run: its Renovate PR was closed, merged or got
+    a new commit meanwhile (a new commit with failing CI starts its own job). Empty if unchanged.
+    A GitHub error lets the job go on: its own tools then meet the same error."""
+    try:
+        pr = github_app().repo(job.repo, job.installation_id).get_pull(job.pr_number)
+    except Exception as e:
+        log.warning(
+            "queued job: PR check failed", extra={"error": f"{type(e).__name__}: {e}"[:200]}
+        )
+        return ""
+    if pr.get("state") != "open":
+        return "The Renovate PR was closed or merged while this job waited, so it stopped."
+    head = str(pr["head"]["sha"])
+    if head != job.head_sha:
+        return (
+            f"The Renovate PR moved on to {head[:12]} while this job waited, so it stopped; "
+            "that commit gets its own job if its CI fails."
+        )
+    return ""
+
+
 @DBOS.step()
 def admission_step() -> dict[str, Any]:
     """D-32: may this job start now? Records the job as running, queued (with why and until when)
-    or skipped. Before the codemod, so a queued job uses no sandbox time and no LLM requests."""
+    or skipped. Before the codemod, so a queued job uses no sandbox time and no LLM requests. A job
+    that waited first checks its PR is still open at the same commit."""
     job_id = DBOS.workflow_id or ""
+    job = upgrade_db.get_upgrade_job(job_id)
+    if job is not None and job.admitted_at is None and job.queued_until is not None:
+        moved = _pr_moved_on(job)
+        if moved:
+            capacity.stop_queued(job_id, moved)
+            record_job_finished(job_id, "skipped", moved)
+            log.info("admission", extra={"admitted": False, "reason": moved})
+            return {
+                "admitted": False,
+                "purpose": "user",
+                "wait_s": 0,
+                "reason": moved,
+                "give_up": True,
+            }
     decision = capacity.admit(job_id)
     record_job_started(job_id, "upgrade")
     if decision.admitted:
