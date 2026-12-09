@@ -59,9 +59,11 @@ Screens from the dashboard (captured against the test API, synthetic data).
 | | |
 |---|---|
 | ![Repositories: enable a repo, pick a policy preset, see the effective policy](docs/screenshots/repos.png) | ![Jobs: one per Renovate PR whose CI failed, with the approval inbox](docs/screenshots/jobs.png) |
-| **Repositories.** Switch repos on (up to 3 in the beta), pick the standard or strict preset, see the policy that applies. | **Jobs.** One job per failing Renovate major PR; jobs waiting for you are at the top. The sidebar shows today's jobs. |
+| **Repositories.** Switch repos on (up to 3 in the beta), pick the standard or strict preset, and see the rules that apply, grouped as never, ask and allowed. | **Jobs.** One job per failing Renovate major PR; jobs waiting for you are at the top. The sidebar shows today's jobs. |
 | ![Job page: approval card, timeline of gate decisions, totals and the diff](docs/screenshots/job.png) | ![Settings: sessions and account deletion](docs/screenshots/settings.png) |
-| **Job.** Approve or reject the PR, with every gate decision in the timeline, the cost of the run and the diff. | **Settings.** Sign out everywhere, or delete the account and what Warden holds for it. |
+| **Job.** Approve or reject the PR, with the cost of the run, every gate decision in the timeline and the diff. | **Settings.** Sign out everywhere, or delete the account and what Warden holds for it. |
+| ![Admin: every account with status, last seen and sessions; allow, waitlist, block, sign out; the user-jobs switch](docs/screenshots/admin.png) | |
+| **Admin** (admins only). Every account with its status, last seen and sessions; allow, waitlist or block, sign out everywhere, and pause user jobs. | |
 
 ## Results
 - **Upgrade agent** (frozen setup, 3 runs per repo, scored against hidden tests the agent never

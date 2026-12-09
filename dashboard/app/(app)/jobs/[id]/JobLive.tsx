@@ -62,8 +62,8 @@ export function JobLive({ initial }: { initial: JobDetail }) {
         <DecisionCard approval={decided} />
       ) : null}
 
-      <Timeline audit={job.audit} createdAt={job.created_at} />
       <Totals job={job} />
+      <Timeline audit={job.audit} createdAt={job.created_at} />
       <Changes jobId={job.job_id} />
     </div>
   );

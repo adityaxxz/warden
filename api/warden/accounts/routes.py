@@ -14,7 +14,7 @@ from warden.accounts.presets import PRESETS
 from warden.auth.guards import CurrentAccount
 from warden.config import get_settings
 from warden.integrations.github_app import GitHubError
-from warden.policy.loader import POLICY_PATH
+from warden.policy.loader import POLICY_PATH, PolicyError, load_policy
 
 router = APIRouter()
 
@@ -85,8 +85,33 @@ def repo_policy(repo_id: int, account: CurrentAccount) -> dict[str, Any]:
     except GitHubError as e:
         raise HTTPException(503, "GitHub is unreachable; try again shortly") from e
     if text is not None:
-        return {"source": "file", "path": POLICY_PATH, "text": text}
-    return {"source": "preset", "preset": repo.preset, "text": PRESETS[repo.preset]}
+        return {"source": "file", "path": POLICY_PATH, "text": text, **_structured(text)}
+    preset = PRESETS[repo.preset]
+    return {"source": "preset", "preset": repo.preset, "text": preset, **_structured(preset)}
+
+
+def _structured(text: str) -> dict[str, Any]:
+    """The rules as the gate reads them, for the dashboard's policy card. A file that does not
+    parse gets the loader's error: jobs on it would fail the same way."""
+    try:
+        policy = load_policy(text).policy
+    except PolicyError as e:
+        return {"rules": [], "budget": {}, "error": str(e)}
+    rules = [
+        {
+            "decision": decision,
+            "id": rule.id,
+            "tools": rule.tools,
+            "branches": rule.branches,
+            "paths": rule.paths,
+            "bump": rule.bump,
+            "files_changed_over": rule.files_changed_over,
+            "reason": rule.reason,
+        }
+        for decision, group in (("deny", policy.deny), ("ask", policy.ask), ("allow", policy.allow))
+        for rule in group
+    ]
+    return {"rules": rules, "budget": policy.budget.model_dump(exclude_none=True), "error": None}
 
 
 @router.get("/quota")

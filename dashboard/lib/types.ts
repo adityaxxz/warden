@@ -21,9 +21,23 @@ export type Repo = {
   suspended: boolean;
 };
 
+export type PolicyRule = {
+  decision: "deny" | "ask" | "allow";
+  id: string;
+  tools: string[];
+  branches: string[] | null;
+  paths: string[] | null;
+  bump: string[] | null;
+  files_changed_over: number | null;
+  reason: string | null;
+};
+
+// The rules come parsed by the same loader jobs use; `error` when the committed file is invalid.
+type PolicyRules = { rules: PolicyRule[]; budget: Record<string, number>; error: string | null };
+
 export type RepoPolicy =
-  | { source: "file"; path: string; text: string }
-  | { source: "preset"; preset: string; text: string };
+  | ({ source: "file"; path: string; text: string } & PolicyRules)
+  | ({ source: "preset"; preset: string; text: string } & PolicyRules);
 
 export type JobSummary = {
   job_id: string;
@@ -39,6 +53,27 @@ export type JobSummary = {
   queue_reason?: string | null;
   queued_until?: string | null;
 };
+
+// GET /admin/accounts (Checkpoint 3.9): admins only.
+export type AdminAccount = {
+  id: number;
+  github_id: number;
+  login: string;
+  avatar_url: string;
+  role: string;
+  beta_status: "allowed" | "waitlist" | "blocked" | string;
+  joined_at: string;
+  last_seen_at: string | null;
+  active_sessions: number;
+  installations: number;
+  enabled_repos: number;
+  jobs_today: number;
+  jobs_total: number;
+  signed_in_now: boolean;
+  active_this_week: boolean;
+};
+
+export type AdminAccounts = { accounts: AdminAccount[]; signups_open: boolean; paused: boolean };
 
 // GET /quota (D-32): this person's jobs today against the caps, and the shared state.
 export type Quota = {

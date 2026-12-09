@@ -7,10 +7,29 @@ const PORT = Number(process.env.FAKE_API_PORT ?? 8001);
 const DASHBOARD = process.env.DASHBOARD_ORIGIN ?? "http://localhost:3100";
 const COOKIE = "warden_session";
 
-const me = {
+const initialMe = () => ({
   id: 1, github_id: 7, login: "tester", avatar_url: "", role: "user", is_admin: false,
   beta_status: "allowed", installations: 1,
-};
+});
+let me = initialMe();
+const initialAccounts = () => [
+  { id: 1, github_id: 7, login: "tester", avatar_url: "", role: "admin", beta_status: "allowed",
+    joined_at: "2026-12-01T10:00:00+00:00", last_seen_at: "2026-12-09T10:00:00+00:00", active_sessions: 1,
+    installations: 1, enabled_repos: 1, jobs_today: 1, jobs_total: 4, signed_in_now: true, active_this_week: true },
+  { id: 2, github_id: 8, login: "newcomer", avatar_url: "", role: "user", beta_status: "waitlist",
+    joined_at: "2026-12-09T09:00:00+00:00", last_seen_at: "2026-12-09T09:05:00+00:00", active_sessions: 2,
+    installations: 1, enabled_repos: 0, jobs_today: 0, jobs_total: 0, signed_in_now: false, active_this_week: true },
+];
+let accounts = initialAccounts();
+let paused = false;
+const POLICY_RULES = [
+  { decision: "deny", id: "no-push-main", tools: ["git_push"], branches: ["main", "master"], paths: null, bump: null,
+    files_changed_over: null, reason: "Never push to the default branch; push to a warden/ branch and open a pull request." },
+  { decision: "ask", id: "approve-major-pr", tools: ["open_pr"], branches: null, paths: null, bump: ["major"],
+    files_changed_over: null, reason: "A person reviews every major-version upgrade before its pull request opens." },
+  { decision: "allow", id: "warden-branches", tools: ["git_push", "open_pr"], branches: ["warden/*"], paths: null,
+    bump: null, files_changed_over: null, reason: null },
+];
 const initialRepos = () => [
   { id: 11, full_name: "tester/app-a", private: false, enabled: true, preset: "standard", installation_id: 5, suspended: false },
   { id: 12, full_name: "tester/app-b", private: false, enabled: false, preset: "standard", installation_id: 5, suspended: false },
@@ -84,7 +103,14 @@ http
       repos = initialRepos();
       approval = initialApproval();
       quota = initialQuota();
+      me = initialMe();
+      accounts = initialAccounts();
+      paused = false;
       return send(res, 200, { reset: true });
+    }
+    if (path === "/__as-admin") { // test hook: the signed-in tester becomes an admin
+      me = { ...me, role: "admin", is_admin: true };
+      return send(res, 200, me);
     }
     if (path === "/__high-demand") { // test hook: today's free quota is used up
       quota = { ...quota, high_demand: true, user_pool: { jobs_today: 2, jobs_max: 2 } };
@@ -104,6 +130,24 @@ http
     if (path === "/me" && req.method === "DELETE") return send(res, 204, undefined);
     if (path === "/me") return send(res, 200, me);
     if (path === "/quota") return send(res, 200, quota);
+    if (path.startsWith("/admin/")) {
+      if (!me.is_admin) return send(res, 404, { detail: "Not Found" });
+      if (path === "/admin/accounts") return send(res, 200, { accounts, signups_open: false, paused });
+      if (path === "/admin/kill-switch" && req.method === "POST") {
+        paused = (await readBody(req)).paused;
+        return send(res, 200, { paused });
+      }
+      const status = path.match(/^\/admin\/accounts\/(\d+)$/);
+      if (status && req.method === "PATCH") {
+        const body = await readBody(req);
+        accounts = accounts.map((a) => (a.id === Number(status[1]) ? { ...a, beta_status: body.beta_status } : a));
+        const a = accounts.find((x) => x.id === Number(status[1]));
+        return send(res, 200, { id: a.id, login: a.login, beta_status: a.beta_status });
+      }
+      const out = path.match(/^\/admin\/accounts\/(\d+)\/sign-out$/);
+      if (out && req.method === "POST") return send(res, 200, { id: Number(out[1]), ended: 2 });
+      return send(res, 404, { detail: "Not Found" });
+    }
     if (path === "/repos") return send(res, 200, { repos, beta_status: me.beta_status });
     let m = path.match(/^\/repos\/(\d+)$/);
     if (m && req.method === "PATCH") {
@@ -113,7 +157,7 @@ http
       return send(res, 200, repo);
     }
     m = path.match(/^\/repos\/(\d+)\/policy$/);
-    if (m) return send(res, 200, { source: "preset", preset: "standard", text: "# Warden preset: standard\nversion: 1\n" });
+    if (m) return send(res, 200, { source: "preset", preset: "standard", text: "# Warden preset: standard\nversion: 1\n", rules: POLICY_RULES, budget: {}, error: null });
     if (path === "/jobs") return send(res, 200, [{ ...summary, status: approval.status === "pending" ? "waiting_approval" : "running" }]);
     if (path === "/approvals") return send(res, 200, approval.status === "pending" ? [approval] : []);
     if (path === "/jobs/job-1") return send(res, 200, { ...detail(), status: approval.status === "pending" ? "waiting_approval" : "running" });

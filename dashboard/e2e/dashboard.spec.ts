@@ -37,6 +37,12 @@ test("a repository can be enabled and its effective policy shown", async ({ page
   await page.getByRole("button", { name: "Enable tester/app-b" }).click();
   await expect(row.getByText("Watching")).toBeVisible();
   await page.getByRole("button", { name: "Show the policy for tester/app-a" }).click();
+  const never = page.getByRole("region", { name: "Never" });
+  await expect(never.getByText("no-push-main")).toBeVisible();
+  await expect(never.getByText("when branch main, master")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Ask a person first" }).getByText("approve-major-pr")).toBeVisible();
+  await expect(page.getByText("Standard preset")).toBeVisible();
+  await page.getByText("View the YAML").click();
   await expect(page.getByText("# Warden preset: standard")).toBeVisible();
 });
 
@@ -66,4 +72,43 @@ test("deleting the account needs the login typed and says what is erased", async
   await page.getByLabel(/Type your GitHub login/).fill("tester");
   await confirm.click();
   await expect(page).toHaveURL(/\/$/);
+});
+
+test("the admin page is a 404 for users and manages accounts for admins", async ({ page, request }) => {
+  await signIn(page);
+  await expect(page.getByRole("link", { name: "Admin" })).toHaveCount(0);
+  // Streaming fixes the status at 200 (Next 16 Cache Components), so the page shows the same
+  // not-found screen as any missing page, marked noindex; the API itself 404s every /admin route.
+  await page.goto("/admin");
+  await expect(page.getByRole("heading", { name: "Not found" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pause user jobs" })).toHaveCount(0);
+
+  await request.post("http://localhost:8001/__as-admin");
+  await page.goto("/admin");
+  await expect(page.getByRole("link", { name: "Admin" })).toBeVisible();
+  const row = page.getByRole("row", { name: /newcomer/ });
+  await expect(row.getByText("Waitlist", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: /Waitlisted/ }).click();
+  await expect(page.getByRole("row", { name: /tester/ })).toHaveCount(0);
+  await page.getByRole("tab", { name: /All/ }).click();
+  await page.getByRole("button", { name: "Allow newcomer" }).click();
+  await expect(row.getByText("Allowed", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Sign out newcomer everywhere" }).click();
+  await expect(page.getByText("newcomer: ended 2 session(s).")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Allow tester" })).toHaveCount(0); // admins have no status actions
+  await page.getByRole("button", { name: "Pause user jobs" }).click();
+  await expect(page.getByRole("button", { name: "Resume user jobs" })).toBeVisible();
+});
+
+test("the sidebar stays put while the page scrolls", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "the sidebar stacks above the content on a phone");
+  await signIn(page);
+  await page.goto("/jobs/job-1");
+  const nav = page.getByRole("navigation", { name: "Main" });
+  const before = await nav.boundingBox();
+  await page.mouse.wheel(0, 2000);
+  await expect.poll(async () => (await nav.boundingBox())?.y).toBe(before?.y);
+  // and the summary comes before the timeline on the job page
+  const order = await page.locator("h2").allTextContents();
+  expect(order.indexOf("Summary")).toBeLessThan(order.indexOf("Timeline"));
 });

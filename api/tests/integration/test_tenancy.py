@@ -394,11 +394,28 @@ def test_the_effective_policy_is_the_committed_file_else_the_preset(
         preset = _call("GET", f"/repos/{a.repo_id}/policy", cookies=a.cookie).json()
         gh.files["main"] = {".warden/policy.yaml": "version: 1\n"}
         committed = _call("GET", f"/repos/{a.repo_id}/policy", cookies=a.cookie).json()
+        gh.files["main"] = {".warden/policy.yaml": "deny: [oops\n"}
+        broken = _call("GET", f"/repos/{a.repo_id}/policy", cookies=a.cookie).json()
     finally:
         upgrade.set_collaborators(None, None)
     assert (preset["source"], preset["preset"]) == ("preset", "standard")
     assert preset["text"].startswith("# Warden preset: standard")
-    assert committed == {"source": "file", "path": ".warden/policy.yaml", "text": "version: 1\n"}
+    assert committed == {
+        "source": "file",
+        "path": ".warden/policy.yaml",
+        "text": "version: 1\n",
+        "rules": [],
+        "budget": {},
+        "error": None,
+    }
+    # the rules as the gate reads them, for the dashboard's policy card
+    by_id = {r["id"]: r for r in preset["rules"]}
+    assert by_id["no-push-main"]["decision"] == "deny"
+    assert by_id["no-push-main"]["branches"] == ["main", "master"]
+    assert by_id["approve-major-pr"]["decision"] == "ask"
+    assert by_id["approve-major-pr"]["bump"] == ["major"]
+    assert by_id["warden-branches"]["decision"] == "allow"
+    assert broken["rules"] == [] and "policy.yaml" in broken["error"]
 
 
 def test_a_cancelled_job_shows_as_cancelled_not_running(tenants: tuple[Tenant, Tenant]) -> None:

@@ -6,14 +6,21 @@ it does not exist (the routes answer 404, never 403, for another account's IDs).
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from warden.accounts.tenant import tenant_session
-from warden.db.models import Account, AccountInstallation, Installation, Repo
+from warden.db.models import (
+    Account,
+    AccountInstallation,
+    Installation,
+    Repo,
+    UpgradeJob,
+    UserSession,
+)
 from warden.db.session import new_session
 
 ROLES = ("user", "admin")
@@ -274,6 +281,105 @@ def repo_id(full_name: str) -> int | None:
     """The repos row's ID for owner/name (any state), for linking a new job to it."""
     with new_session() as s:
         return s.scalar(select(Repo.id).where(Repo.full_name.ilike(full_name)).limit(1))
+
+
+@dataclass(frozen=True)
+class AccountRow:
+    """One line of the admin Users screen (3.9). Only what Warden stores; no GitHub tokens."""
+
+    id: int
+    github_id: int
+    login: str
+    avatar_url: str
+    role: str
+    beta_status: str
+    joined_at: datetime
+    last_seen_at: datetime | None
+    active_sessions: int
+    installations: int
+    enabled_repos: int
+    jobs_today: int
+    jobs_total: int
+    signed_in_now: bool  # a session used in the last 15 minutes
+    active_this_week: bool
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            **{k: getattr(self, k) for k in self.__dataclass_fields__},
+            "joined_at": self.joined_at.isoformat(),
+            "last_seen_at": self.last_seen_at.isoformat() if self.last_seen_at else None,
+        }
+
+
+def _within(seen: datetime | None, now: datetime, span: timedelta) -> bool:
+    """An account with no sessions has no last-seen time (the subquery gives NULL)."""
+    return seen is not None and now - seen <= span
+
+
+def admin_accounts(day_start: datetime) -> list[AccountRow]:
+    """Every account that has signed in, newest first, with its activity (system role: admins
+    see across tenants)."""
+    now = _now()
+    live = UserSession.account_id == Account.id
+    q = select(
+        Account,
+        select(func.max(UserSession.last_seen_at)).where(live).scalar_subquery(),
+        select(func.count())
+        .select_from(UserSession)
+        .where(live, UserSession.expires_at > now)
+        .scalar_subquery(),
+        select(func.count())
+        .select_from(AccountInstallation)
+        .where(AccountInstallation.account_id == Account.id)
+        .scalar_subquery(),
+        select(func.count())
+        .select_from(Repo)
+        .where(Repo.enabled_by == Account.id, Repo.enabled.is_(True))
+        .scalar_subquery(),
+        select(func.count())
+        .select_from(UpgradeJob)
+        .where(UpgradeJob.account_id == Account.id, UpgradeJob.admitted_at >= day_start)
+        .scalar_subquery(),
+        select(func.count())
+        .select_from(UpgradeJob)
+        .where(UpgradeJob.account_id == Account.id)
+        .scalar_subquery(),
+    ).order_by(Account.created_at.desc(), Account.id.desc())
+    with new_session() as s:
+        return [
+            AccountRow(
+                a.id,
+                a.github_id,
+                a.login,
+                a.avatar_url,
+                a.role,
+                a.beta_status,
+                a.created_at,
+                seen,
+                int(active or 0),
+                int(inst or 0),
+                int(repos or 0),
+                int(today or 0),
+                int(total or 0),
+                _within(seen, now, timedelta(minutes=15)),
+                _within(seen, now, timedelta(days=7)),
+            )
+            for a, seen, active, inst, repos, today, total in s.execute(q).all()
+        ]
+
+
+def set_status_by_id(account_id: int, status: str) -> Account | None:
+    """Admin: allow, waitlist or block one account (3.9). Admins always stay allowed."""
+    with new_session() as s, s.begin():
+        row = s.execute(
+            update(Account)
+            .where(Account.id == account_id, Account.role != "admin")
+            .values(beta_status=status, updated_at=_now())
+            .returning(Account)
+        ).scalar_one_or_none()
+        if row is not None:
+            s.expunge(row)
+        return row
 
 
 def set_beta_status(login: str, status: str) -> Account | None:

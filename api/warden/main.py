@@ -10,9 +10,9 @@ from typing import Any, Literal
 from dbos import DBOS, DBOSConfig, SetWorkflowID
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from warden.accounts import capacity
+from warden.accounts.admin_routes import router as admin_routes
 from warden.accounts.job_routes import router as job_routes
 from warden.accounts.routes import router as repo_routes
 from warden.agent import loop as _agent_loop  # noqa: F401  # pyright: ignore[reportUnusedImport]  (registers agent workflows)
@@ -70,6 +70,7 @@ app.include_router(auth_routes)
 app.include_router(repo_routes)
 # Jobs and approvals (3.6): the session cookie or the bearer key (admin scripts).
 app.include_router(job_routes)
+app.include_router(admin_routes)
 # The dashboard calls the API from its own origin with the cookie (D-35); nothing else may.
 app.add_middleware(
     CORSMiddleware,
@@ -109,19 +110,6 @@ def budget() -> dict[str, Any]:
             "credit_remaining_usd": round(settings.e2b_credit_usd - usage.cost_usd, 4),
         },
     }
-
-
-class KillSwitch(BaseModel):
-    paused: bool
-    by: str = Field(default="admin", min_length=1, max_length=100)
-
-
-@app.post("/admin/kill-switch", dependencies=REQUIRE_KEY)
-def kill_switch(req: KillSwitch) -> dict[str, bool]:
-    """D-32: stop (or allow again) new user jobs; running ones finish. Admin jobs are not held."""
-    capacity.set_paused(req.paused, req.by)
-    log.info("kill switch", extra={"paused": req.paused, "by": req.by})
-    return {"paused": capacity.is_paused()}
 
 
 @app.post("/jobs", status_code=202, dependencies=REQUIRE_KEY)

@@ -20,16 +20,15 @@ export function statusOf(status: string): { label: string; tone: Tone } {
 export const LIVE_STATUSES = new Set(["running", "starting", "pending", "waiting_approval", "queued"]);
 export const FINISHED_STATUSES = new Set(["succeeded", "failed", "skipped", "budget_exhausted", "cancelled"]);
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "9 Dec, 09:40 UTC". Formatted by hand so the server and every browser print the same text
+ * (locale data differs between Node and browsers, which breaks hydration). */
 export function when(iso: string | null): string {
   if (!iso) return "not yet";
-  return new Date(iso).toLocaleString("en-GB", {
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "UTC",
-    timeZoneName: "short",
-  });
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}, ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
 }
 
 /** "zod 3.25.76 -> 4.6.7" becomes "zod 3 → 4". */

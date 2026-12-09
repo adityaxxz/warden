@@ -8,6 +8,8 @@ import { apiFetch } from "@/lib/client";
 import { upgradeLabel } from "@/lib/format";
 import type { JobSummary, Repo, RepoPolicy } from "@/lib/types";
 
+import { PolicyCard } from "./PolicyCard";
+
 const PRESETS = {
   standard:
     "Push only to warden/ branches; never edit workflows or tests; a person approves every major-version PR and any change over 20 files.",
@@ -141,24 +143,8 @@ export function ReposTable({
         </table>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <h2 className="font-semibold">Effective policy{selected ? ` for ${selected.full_name}` : ""}</h2>
-          {!selected ? (
-            <p className="mt-2 text-sm text-muted">Select a repository to see the rules a job on it would follow.</p>
-          ) : policyError ? (
-            <p className="mt-2 text-sm text-red-ink">{policyError}</p>
-          ) : !policy ? (
-            <p className="mt-2 text-sm text-muted">Loading…</p>
-          ) : (
-            <>
-              <p className="mt-2 text-sm text-muted">
-                {policy.source === "file" ? `From ${policy.path} on the default branch.` : `The ${policy.preset} preset (no .warden/policy.yaml committed).`}
-              </p>
-              <pre className="mt-3 max-h-96 overflow-auto rounded-md bg-side p-3 font-mono text-xs text-gray-100">{policy.text}</pre>
-            </>
-          )}
-        </Card>
+      <div className="grid gap-4 lg:grid-cols-3">
+        <PolicyCard repo={selected} policy={policy} error={policyError} />
         <Card>
           <h2 className="font-semibold">Presets</h2>
           <dl className="mt-3 space-y-3 text-sm">

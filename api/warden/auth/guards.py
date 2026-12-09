@@ -6,6 +6,7 @@
   cross-site POSTs; this is the second lock.
 - `current_viewer` (3.6): the bearer key (admin scripts, D-20) or a signed-in account. Routes
   shared by both take it and pass it to the tenant data layer.
+- `current_admin` (3.9): a signed-in admin or the bearer key; 404 for everyone else.
 - `rate_limit`: a small per-IP window on /auth/* (in memory; one API process, D-17).
 """
 
@@ -62,6 +63,29 @@ def current_viewer(
 
 
 CurrentViewer = Annotated[Viewer, Depends(current_viewer)]
+
+
+def current_admin(
+    request: Request,
+    creds: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+    warden_session: Annotated[str | None, Cookie()] = None,
+) -> str:
+    """Admin routes (3.9): a signed-in admin (ADMIN_GITHUB_IDS, with the CSRF check) or the bearer
+    key. Everyone else gets 404, so the routes do not show they exist. Returns who acted."""
+    if creds is None and warden_session is not None:
+        account = sessions.account_for(warden_session)
+        if account is None or account.role != "admin":
+            raise HTTPException(404, "Not Found")
+        check_origin(request)
+        return account.login
+    try:
+        require_api_key(creds)
+    except HTTPException as e:
+        raise HTTPException(404, "Not Found") from e
+    return "api-key"
+
+
+CurrentAdmin = Annotated[str, Depends(current_admin)]
 
 
 def client_ip(request: Request) -> str:

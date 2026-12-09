@@ -10,7 +10,9 @@ import type { Approval, Me, Quota } from "@/lib/types";
 export default function AppLayout({ children }: { children: ReactNode }) {
   return (
     <div className="flex min-h-screen flex-col md:flex-row">
-      <nav aria-label="Main" className="flex flex-col gap-6 bg-side px-4 py-5 text-white md:w-60 md:shrink-0">
+      {/* The dark column runs the full page height; the nav inside stays in view while the page scrolls. */}
+      <div className="bg-side md:w-60 md:shrink-0">
+      <nav aria-label="Main" className="flex flex-col gap-6 px-4 py-5 text-white md:sticky md:top-0 md:h-screen md:overflow-y-auto">
         <Link href="/jobs" className="rounded">
           <Logo light />
         </Link>
@@ -33,6 +35,9 @@ export default function AppLayout({ children }: { children: ReactNode }) {
               Settings
             </Link>
           </li>
+          <Suspense fallback={null}>
+            <AdminLink />
+          </Suspense>
         </ul>
         <div className="space-y-4 md:mt-auto">
           <Suspense fallback={null}>
@@ -43,6 +48,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
           </Suspense>
         </div>
       </nav>
+      </div>
       <main className="min-w-0 flex-1 px-4 py-6 md:px-10 md:py-8">
         <div className="mx-auto max-w-5xl space-y-4">
           <Suspense fallback={null}>
@@ -64,6 +70,19 @@ async function ApprovalBadge() {
       {count}
       <span className="sr-only"> waiting for approval</span>
     </span>
+  );
+}
+
+// Shown to admins only; the page itself 404s for everyone else (Checkpoint 3.9).
+async function AdminLink() {
+  const res = await apiGet<Me>("/me").catch(() => null);
+  if (!res?.data?.is_admin) return null;
+  return (
+    <li>
+      <Link href="/admin" className="block rounded px-3 py-2 hover:bg-white/10">
+        Admin
+      </Link>
+    </li>
   );
 }
 
