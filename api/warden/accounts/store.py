@@ -243,3 +243,9 @@ def repo_id(full_name: str) -> int | None:
     """The repos row's ID for owner/name (any state), for linking a new job to it."""
     with new_session() as s:
         return s.scalar(select(Repo.id).where(Repo.full_name.ilike(full_name)).limit(1))
+
+
+def delete_account(account_id: int) -> None:
+    """The account row; sessions and account_installations cascade."""
+    with new_session() as s, s.begin():
+        s.execute(delete(Account).where(Account.id == account_id))

@@ -1,0 +1,121 @@
+// A tiny stand-in for Warden's API, for the Playwright tests. It speaks the same routes, sets the
+// same cookie, and enforces the same CORS and Origin rules, so the dashboard talks to it exactly as
+// it talks to production.
+import http from "node:http";
+
+const PORT = Number(process.env.FAKE_API_PORT ?? 8001);
+const DASHBOARD = process.env.DASHBOARD_ORIGIN ?? "http://localhost:3100";
+const COOKIE = "warden_session";
+
+const me = {
+  id: 1, github_id: 7, login: "tester", avatar_url: "", role: "user", is_admin: false,
+  beta_status: "allowed", installations: 1,
+};
+const initialRepos = () => [
+  { id: 11, full_name: "tester/app-a", private: false, enabled: true, preset: "standard", installation_id: 5, suspended: false },
+  { id: 12, full_name: "tester/app-b", private: false, enabled: false, preset: "standard", installation_id: 5, suspended: false },
+  { id: 13, full_name: "tester/secret", private: true, enabled: false, preset: "standard", installation_id: 5, suspended: false },
+];
+const initialApproval = () => ({
+  call_key: "job-1:8:0", job_id: "job-1", tool: "open_pr", rule_id: "approve-major-pr",
+  reason: "A person reviews every major-version upgrade.",
+  summary: "open_pr warden/zod-v4: 1 file changed (src/errors.ts)",
+  request: { branch: "warden/zod-v4" }, status: "pending", decided_by: null, note: null,
+  created_at: "2026-12-09T10:00:00Z", decided_at: null, expires_at: "2026-12-10T10:00:00Z",
+  repo: "tester/app-a", pr_number: 7, can_decide: true,
+});
+let repos = initialRepos();
+let approval = initialApproval();
+const summary = {
+  job_id: "job-1", kind: "upgrade", status: "waiting_approval", repo: "tester/app-a", pr_number: 7,
+  title: "Update zod to v4", packages: "zod 3.25.76 -> 4.6.7", created_at: "2026-12-09T09:40:00Z",
+  finished_at: null,
+};
+const detail = () => ({
+  ...summary,
+  updated_at: null, error: null, policy_hash: "3f9a0c1d2e", renovate_pr_url: "https://github.com/tester/app-a/pull/7",
+  delivered_pr_url: null, steps: [], can_decide: approval.status === "pending",
+  audit: [
+    { step: 4, actor: "agent", action: "git_push", decision: "deny", rule_id: "no-push-main", result: "denied", ts: "2026-12-09T09:50:00Z" },
+    { step: 5, actor: "agent", action: "git_push", decision: "allow", rule_id: "warden-branches", result: "ok: pushed", ts: "2026-12-09T09:51:00Z" },
+  ],
+  approvals: [approval],
+  totals: { files_changed: ["src/errors.ts"], last_test_result: "ok: PASSED", llm_requests: 9, tokens: 72000, steps: 9, sandbox_seconds: 240, sandbox_cost_usd: 0.012, model: "gemini-3.5-flash-lite" },
+});
+
+function send(res, status, body, extra = {}) {
+  res.writeHead(status, {
+    "Content-Type": "application/json",
+    "Access-Control-Allow-Origin": DASHBOARD,
+    "Access-Control-Allow-Credentials": "true",
+    ...extra,
+  });
+  res.end(body === undefined ? "" : JSON.stringify(body));
+}
+
+function signedIn(req) {
+  return (req.headers.cookie ?? "").split(/;\s*/).includes(`${COOKIE}=test-session`);
+}
+
+async function readBody(req) {
+  let raw = "";
+  for await (const chunk of req) raw += chunk;
+  return raw ? JSON.parse(raw) : {};
+}
+
+http
+  .createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
+    const path = url.pathname;
+    if (req.method === "OPTIONS") {
+      return send(res, 204, undefined, {
+        "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE",
+        "Access-Control-Allow-Headers": "Content-Type",
+      });
+    }
+    if (path === "/health") return send(res, 200, { status: "ok" });
+    if (path === "/__reset") {
+      repos = initialRepos();
+      approval = initialApproval();
+      return send(res, 200, { reset: true });
+    }
+    if (path === "/auth/github/login") {
+      res.writeHead(302, {
+        "Set-Cookie": `${COOKIE}=test-session; Path=/; HttpOnly; SameSite=Lax`,
+        Location: `${DASHBOARD}/repos`,
+      });
+      return res.end();
+    }
+    if (!signedIn(req)) return send(res, 401, { detail: "not signed in" });
+    if (req.method !== "GET" && req.headers.origin !== DASHBOARD) {
+      return send(res, 403, { detail: "cross-origin request refused" });
+    }
+    if (path === "/me") return send(res, 200, me);
+    if (path === "/repos") return send(res, 200, { repos, beta_status: me.beta_status });
+    let m = path.match(/^\/repos\/(\d+)$/);
+    if (m && req.method === "PATCH") {
+      const repo = repos.find((r) => r.id === Number(m[1]));
+      if (!repo) return send(res, 404, { detail: "repo not found" });
+      Object.assign(repo, await readBody(req));
+      return send(res, 200, repo);
+    }
+    m = path.match(/^\/repos\/(\d+)\/policy$/);
+    if (m) return send(res, 200, { source: "preset", preset: "standard", text: "# Warden preset: standard\nversion: 1\n" });
+    if (path === "/jobs") return send(res, 200, [{ ...summary, status: approval.status === "pending" ? "waiting_approval" : "running" }]);
+    if (path === "/approvals") return send(res, 200, approval.status === "pending" ? [approval] : []);
+    if (path === "/jobs/job-1") return send(res, 200, { ...detail(), status: approval.status === "pending" ? "waiting_approval" : "running" });
+    if (path === "/jobs/job-1/diff") {
+      return send(res, 200, { files: [{ path: "src/errors.ts", status: "modified", diff: "--- a/src/errors.ts\n+++ b/src/errors.ts\n-x = err.errors\n+x = err.issues", truncated: false }], full_diff_url: null });
+    }
+    m = path.match(/^\/jobs\/job-1\/(approve|reject)$/);
+    if (m && req.method === "POST") {
+      const body = await readBody(req);
+      Object.assign(approval, {
+        status: m[1] === "approve" ? "approved" : "rejected",
+        decided_by: me.login, note: body.note ?? null, decided_at: new Date().toISOString(),
+      });
+      return send(res, 200, approval);
+    }
+    return send(res, 404, { detail: "job not found" });
+  })
+  .listen(PORT, () => console.log(`fake Warden API on ${PORT}`));

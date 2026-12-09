@@ -1,0 +1,47 @@
+import { Suspense } from "react";
+
+import { Notice, PageTitle } from "@/components/ui";
+import { apiGet, requireAccount } from "@/lib/api";
+import type { JobSummary, Repo } from "@/lib/types";
+
+import { ReposTable } from "./ReposTable";
+
+export const metadata = { title: "Repositories · Warden" };
+
+export default function ReposPage() {
+  return (
+    <>
+      <PageTitle title="Repositories">
+        Warden watches enabled repositories for Renovate major-version PRs whose CI fails.
+      </PageTitle>
+      <Suspense fallback={<p className="text-muted">Loading repositories…</p>}>
+        <ReposBody />
+      </Suspense>
+    </>
+  );
+}
+
+async function ReposBody() {
+  const me = await requireAccount();
+  const [repos, jobs] = await Promise.all([
+    apiGet<{ repos: Repo[]; beta_status: string }>("/repos"),
+    apiGet<JobSummary[]>("/jobs?limit=200"),
+  ]);
+  if (!repos.data) return <Notice tone="red">Could not load repositories: {repos.detail}</Notice>;
+  const lastJob: Record<string, JobSummary> = {};
+  for (const j of jobs.data ?? []) {
+    const key = j.repo?.toLowerCase();
+    if (key && !lastJob[key]) lastJob[key] = j; // newest first
+  }
+  return (
+    <div className="space-y-4">
+      {me.beta_status !== "allowed" ? (
+        <Notice tone="amber">
+          Your account is on the beta waitlist. You can look around, but repositories can be enabled
+          once you are let in.
+        </Notice>
+      ) : null}
+      <ReposTable repos={repos.data.repos} lastJob={lastJob} canEnable={me.beta_status === "allowed"} />
+    </div>
+  );
+}

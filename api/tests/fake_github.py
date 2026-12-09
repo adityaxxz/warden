@@ -181,7 +181,8 @@ class FakeGitHub:
                 suites.append({"app": {"slug": "vercel"}, "status": "queued"})  # other apps' noise
             return ok(200, json={"total_count": len(suites), "check_suites": suites})
         if m := re.fullmatch(r"/contents/(.+)", rest):
-            text = self.files.get(params.get("ref", ""), {}).get(m.group(1))
+            # No ref: the default branch, like GitHub.
+            text = self.files.get(params.get("ref") or "main", {}).get(m.group(1))
             if text is None:
                 return ok(404, json={"message": "Not Found"})
             return ok(200, json={"content": base64.b64encode(text.encode()).decode()})

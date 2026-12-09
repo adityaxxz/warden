@@ -17,6 +17,7 @@ import pytest
 from dbos import DBOS, SetWorkflowID, WorkflowHandle
 from sqlalchemy import func, select, text, update
 
+from tests.fake_github import FakeGitHub, make_private_key
 from warden.accounts import store
 from warden.accounts.permissions import set_role_lookup
 from warden.accounts.tenant import TENANT_ROLE, tenant_session
@@ -40,6 +41,7 @@ from warden.db.session import new_session
 from warden.integrations.github_app import GitHubError
 from warden.main import app
 from warden.observability.audit import write_audit
+from warden.upgrade import workflow as upgrade
 
 ORIGIN = "https://warden.example"
 KEY = "k" * 40
@@ -149,9 +151,11 @@ def _call(
 FOREIGN = [
     ("GET", "/jobs/{job}"),
     ("GET", "/jobs/{job}/approvals"),
+    ("GET", "/jobs/{job}/diff"),
     ("POST", "/jobs/{job}/approve"),
     ("POST", "/jobs/{job}/reject"),
     ("PATCH", "/repos/{repo}"),
+    ("GET", "/repos/{repo}/policy"),
 ]
 
 
@@ -325,3 +329,58 @@ def test_row_level_security_hides_other_tenants_even_without_a_filter(
         s.execute(text(f"SET LOCAL ROLE {TENANT_ROLE}"))
         assert s.scalar(select(func.count()).select_from(Job)) == 0
         assert s.scalar(select(func.count()).select_from(Approval)) == 0
+
+
+def test_the_diff_preview_compares_the_jobs_files_with_the_renovate_head(
+    tenants: tuple[Tenant, Tenant],
+) -> None:
+    a, _ = tenants
+    gh = FakeGitHub(a.repo)
+    gh.files["a" * 40] = {"src/errors.ts": "x = err.errors\n"}  # the Renovate PR's head commit
+    save_workspace_file(a.job_id, "src/new.ts", "export {}\n")
+    upgrade.set_collaborators(gh.app(make_private_key()), None)
+    try:
+        r = _call("GET", f"/jobs/{a.job_id}/diff", cookies=a.cookie)
+    finally:
+        upgrade.set_collaborators(None, None)
+    assert r.status_code == 200, r.text
+    files = {f["path"]: f for f in r.json()["files"]}
+    assert files["src/errors.ts"]["status"] == "modified"
+    assert "-x = err.errors" in files["src/errors.ts"]["diff"]
+    assert "+x = err.issues" in files["src/errors.ts"]["diff"]
+    assert files["src/new.ts"]["status"] == "added"
+    assert r.json()["full_diff_url"] is None  # no fix PR yet
+
+
+def test_sign_out_everywhere_and_delete_account(tenants: tuple[Tenant, Tenant]) -> None:
+    a, b = tenants
+    other_device = {sessions.COOKIE: sessions.create(a.account_id, 1)}
+    out = _call("POST", "/auth/logout-everywhere", cookies=a.cookie, headers={"Origin": ORIGIN})
+    assert out.status_code == 204
+    assert _call("GET", "/me", cookies=a.cookie).status_code == 401
+    assert _call("GET", "/me", cookies=other_device).status_code == 401
+
+    assert _call("DELETE", "/me", cookies=b.cookie).status_code == 403  # Origin required
+    gone = _call("DELETE", "/me", cookies=b.cookie, headers={"Origin": ORIGIN})
+    assert gone.status_code == 204
+    assert _call("GET", "/me", cookies=b.cookie).status_code == 401
+    assert store.get_account(b.account_id) is None
+    with new_session() as s:  # the installation's job stays until the app is uninstalled
+        assert s.get(UpgradeJob, b.job_id) is not None
+
+
+def test_the_effective_policy_is_the_committed_file_else_the_preset(
+    tenants: tuple[Tenant, Tenant],
+) -> None:
+    a, _ = tenants
+    gh = FakeGitHub(a.repo)
+    upgrade.set_collaborators(gh.app(make_private_key()), None)
+    try:
+        preset = _call("GET", f"/repos/{a.repo_id}/policy", cookies=a.cookie).json()
+        gh.files["main"] = {".warden/policy.yaml": "version: 1\n"}
+        committed = _call("GET", f"/repos/{a.repo_id}/policy", cookies=a.cookie).json()
+    finally:
+        upgrade.set_collaborators(None, None)
+    assert (preset["source"], preset["preset"]) == ("preset", "standard")
+    assert preset["text"].startswith("# Warden preset: standard")
+    assert committed == {"source": "file", "path": ".warden/policy.yaml", "text": "version: 1\n"}

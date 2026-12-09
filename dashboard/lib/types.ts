@@ -1,0 +1,100 @@
+// Shapes returned by the Warden API (api/warden/accounts/*, api/warden/auth/routes.py).
+
+export type Me = {
+  id: number;
+  github_id: number;
+  login: string;
+  avatar_url: string;
+  role: string;
+  is_admin: boolean;
+  beta_status: "waitlist" | "allowed" | string;
+  installations: number;
+};
+
+export type Repo = {
+  id: number;
+  full_name: string;
+  private: boolean;
+  enabled: boolean;
+  preset: "standard" | "strict";
+  installation_id: number;
+  suspended: boolean;
+};
+
+export type RepoPolicy =
+  | { source: "file"; path: string; text: string }
+  | { source: "preset"; preset: string; text: string };
+
+export type JobSummary = {
+  job_id: string;
+  kind: string | null;
+  status: string;
+  repo: string | null;
+  pr_number: number | null;
+  title: string | null;
+  packages: string | null;
+  created_at: string | null;
+  finished_at: string | null;
+};
+
+export type Step = {
+  step_id: number;
+  name: string;
+  started_at: string | null;
+  completed_at: string | null;
+  error: string | null;
+};
+
+export type AuditRow = {
+  step: number;
+  actor: string;
+  action: string;
+  decision: "allow" | "ask" | "deny" | null;
+  rule_id: string | null;
+  result: string | null;
+  ts: string;
+};
+
+export type Approval = {
+  call_key: string;
+  job_id: string;
+  tool: string;
+  rule_id: string;
+  reason: string;
+  summary: string;
+  request: Record<string, unknown>;
+  status: "pending" | "approved" | "rejected" | "expired";
+  decided_by: string | null;
+  note: string | null;
+  created_at: string | null;
+  decided_at: string | null;
+  expires_at: string | null;
+  repo: string | null;
+  pr_number: number | null;
+  can_decide: boolean;
+};
+
+export type JobDetail = JobSummary & {
+  updated_at: string | null;
+  error: string | null;
+  policy_hash: string | null;
+  renovate_pr_url: string | null;
+  delivered_pr_url: string | null;
+  steps: Step[];
+  audit: AuditRow[];
+  approvals: Approval[];
+  can_decide: boolean;
+  totals: {
+    files_changed: string[];
+    last_test_result: string | null;
+    llm_requests: number;
+    tokens: number;
+    steps: number;
+    sandbox_seconds: number;
+    sandbox_cost_usd: number;
+    model: string | null;
+  };
+};
+
+export type FileDiff = { path: string; status: "modified" | "added"; diff: string; truncated: boolean };
+export type JobDiff = { files: FileDiff[]; full_diff_url: string | null };

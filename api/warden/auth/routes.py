@@ -172,3 +172,25 @@ def me(account: CurrentAccount) -> dict[str, Any]:
         "beta_status": account.beta_status,
         "installations": store.installation_count(account.id),
     }
+
+
+@router.post("/auth/logout-everywhere", status_code=204)
+def logout_everywhere(account: CurrentAccount) -> Response:
+    """Settings: end every session of this account, on every device (Origin checked)."""
+    ended = sessions.end_all(account.id)
+    log.info("signed out everywhere", extra={"account_id": account.id, "sessions": ended})
+    response = Response(status_code=204)
+    response.delete_cookie(sessions.COOKIE, path="/", domain=get_settings().session_cookie_domain)
+    return response
+
+
+@router.delete("/me", status_code=204)
+def delete_me(account: CurrentAccount) -> Response:
+    """Delete the account: its sessions and installation links go with it (cascade). Jobs and repos
+    belong to the installation, which teammates may share; uninstalling the app on GitHub removes
+    those (durable cleanup, 3.5). Signing in again creates a fresh account."""
+    store.delete_account(account.id)
+    log.info("account deleted", extra={"account_id": account.id})
+    response = Response(status_code=204)
+    response.delete_cookie(sessions.COOKIE, path="/", domain=get_settings().session_cookie_domain)
+    return response

@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from warden.accounts import jobs, permissions
+from warden.accounts.diffs import FileDiff, file_diffs
 from warden.accounts.jobs import ApprovalView, JobDetail, JobSummary
 from warden.accounts.tenant import Viewer
 from warden.agent.loop import approval_topic
@@ -63,6 +64,27 @@ def read_job(job_id: str, viewer: CurrentViewer) -> JobDetail:
     if any(a.status == "pending" for a in detail.approvals):
         detail.can_decide = _shown_may_decide(viewer, detail.repo, detail.installation_id)
     return detail
+
+
+class DiffView(BaseModel):
+    files: list[FileDiff]
+    full_diff_url: str | None
+
+
+@router.get("/jobs/{job_id}/diff")
+def job_diff(job_id: str, viewer: CurrentViewer) -> DiffView:
+    """The job page's Changes section: per-file previews; the full diff lives on the fix PR."""
+    files = jobs.job_files(viewer, job_id)
+    if files is None:
+        raise HTTPException(404, NOT_FOUND)
+    try:
+        previews = file_diffs(files)
+    except GitHubError as e:
+        raise HTTPException(
+            503, "GitHub is unreachable; the changes will show when it is back"
+        ) from e
+    pr = files.delivered_pr_url
+    return DiffView(files=previews, full_diff_url=f"{pr}/files" if pr else None)
 
 
 @router.get("/jobs/{job_id}/approvals")

@@ -1,0 +1,23 @@
+import Link from "next/link";
+
+export const metadata = { title: "Terms · Warden" };
+
+export default function Terms() {
+  return (
+    <main className="mx-auto max-w-2xl px-4 py-12">
+      <Link href="/" className="text-sm text-accent underline">Back to Warden</Link>
+      <h1 className="mt-4 text-3xl font-semibold">Terms</h1>
+      <div className="mt-6 space-y-4 text-muted">
+        <p>
+          Warden is an open-source beta (MIT licence), provided as is, without warranty. It only
+          proposes changes: every pull request it opens is yours to review before merging, and it
+          asks before acting where your policy says so.
+        </p>
+        <p>
+          Access is invite-only during the beta and may be paused or withdrawn. Use it only on
+          public repositories you are allowed to change.
+        </p>
+      </div>
+    </main>
+  );
+}

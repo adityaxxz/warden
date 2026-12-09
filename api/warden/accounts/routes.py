@@ -10,7 +10,10 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
 
 from warden.accounts import store
+from warden.accounts.presets import PRESETS
 from warden.auth.guards import CurrentAccount
+from warden.integrations.github_app import GitHubError
+from warden.policy.loader import POLICY_PATH
 
 router = APIRouter()
 
@@ -52,3 +55,25 @@ def patch_repo(repo_id: int, patch: RepoPatch, account: CurrentAccount) -> dict[
     if updated is None:  # removed by a webhook between the two reads
         raise HTTPException(404, "repo not found")
     return updated.as_dict()
+
+
+def _committed_policy(full_name: str, installation_id: int) -> str | None:
+    # Imported here: warden.upgrade imports the accounts store, so a top-level import would cycle.
+    from warden.upgrade.workflow import github_app
+
+    return github_app().repo(full_name, installation_id).file_text(POLICY_PATH, None)
+
+
+@router.get("/repos/{repo_id}/policy")
+def repo_policy(repo_id: int, account: CurrentAccount) -> dict[str, Any]:
+    """The policy a job on this repo would enforce: the committed file wins, else the preset."""
+    repo = store.account_repo(account.id, repo_id)
+    if repo is None:
+        raise HTTPException(404, "repo not found")
+    try:
+        text = _committed_policy(repo.full_name, repo.installation_id)
+    except GitHubError as e:
+        raise HTTPException(503, "GitHub is unreachable; try again shortly") from e
+    if text is not None:
+        return {"source": "file", "path": POLICY_PATH, "text": text}
+    return {"source": "preset", "preset": repo.preset, "text": PRESETS[repo.preset]}

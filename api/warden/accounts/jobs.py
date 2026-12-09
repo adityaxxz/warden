@@ -171,6 +171,16 @@ def _visible(viewer: Viewer, job_id: str) -> Select[UpgradeJob]:
     return _scope(select(UpgradeJob).where(UpgradeJob.job_id == job_id), viewer)
 
 
+def _delivered_url(audit: list[AuditLog]) -> str | None:
+    """The fix PR's URL, from the last successful open_pr."""
+    opened = next(
+        (a for a in reversed(audit) if a.action == "open_pr" and (a.result or "")[:3] == "ok:"),
+        None,
+    )
+    found = _URL.search(opened.result or "") if opened else None
+    return found.group(0) if found else None
+
+
 def _ms(epoch_ms: int | None) -> datetime | None:
     return datetime.fromtimestamp(epoch_ms / 1000, UTC) if epoch_ms is not None else None
 
@@ -212,12 +222,7 @@ def get_job(viewer: Viewer, job_id: str) -> JobDetail | None:
     settings = get_settings()
     usage = sandbox_usage(settings, job_id)
     tests = next((a.result for a in reversed(audit) if a.action == "run_tests"), None)
-    opened = next(
-        (a for a in reversed(audit) if a.action == "open_pr" and (a.result or "")[:3] == "ok:"),
-        None,
-    )
-    found = _URL.search(opened.result or "") if opened else None
-    delivered = found.group(0) if found else None
+    delivered = _delivered_url(audit)
     base = _summary(up, job, job_id)
     return JobDetail(
         **base.model_dump(),
@@ -315,3 +320,36 @@ def decide(
     with scoped_session(viewer) as s:
         row = s.execute(stmt).scalar_one_or_none()
         return approval_view(row) if row is not None else None
+
+
+class JobFiles(BaseModel):
+    repo: str
+    installation_id: int
+    head_sha: str
+    files: dict[str, str]  # path -> the job's latest content
+    delivered_pr_url: str | None
+
+
+def job_files(viewer: Viewer, job_id: str) -> JobFiles | None:
+    """What the job changed (Warden's own record, D-07), for the diff preview."""
+    with scoped_session(viewer) as s:
+        up = s.execute(_visible(viewer, job_id)).scalar_one_or_none()
+        if up is None:
+            return None
+        rows = s.execute(
+            select(WorkspaceFile.path, WorkspaceFile.content).where(WorkspaceFile.job_id == job_id)
+        ).all()
+        audit = list(
+            s.scalars(
+                select(AuditLog)
+                .where(AuditLog.job_id == job_id, AuditLog.action == "open_pr")
+                .order_by(AuditLog.ts, AuditLog.id)
+            )
+        )
+        return JobFiles(
+            delivered_pr_url=_delivered_url(audit),
+            repo=up.repo,
+            installation_id=up.installation_id,
+            head_sha=up.head_sha,
+            files={path: content for path, content in rows},
+        )

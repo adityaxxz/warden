@@ -1,0 +1,42 @@
+@import "tailwindcss";
+
+/* Section 11.2 visual language. Text colours meet 4.5:1 on their grounds. */
+@theme inline {
+  --color-ground: #f6f7f9;
+  --color-card: #ffffff;
+  --color-line: #e5e7eb;
+  --color-ink: #111827;
+  --color-muted: #4b5563;
+  --color-side: #111827;
+  --color-accent: #0e7490;
+  --color-accent-dark: #155e75;
+  --color-amber-ink: #b45309;
+  --color-amber-ground: #fef3c7;
+  --color-green-ink: #065f46;
+  --color-green-ground: #ecfdf5;
+  --color-red-ink: #991b1b;
+  --color-red-ground: #fee2e2;
+  --color-grey-ink: #374151;
+  --color-grey-ground: #eef2f6;
+  --font-sans: var(--font-inter);
+  --font-heading: var(--font-space-grotesk);
+  --font-mono: var(--font-jetbrains-mono);
+}
+
+body {
+  background: var(--color-ground);
+  color: var(--color-ink);
+  font-family: var(--font-inter), system-ui, sans-serif;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-space-grotesk), system-ui, sans-serif;
+}
+
+/* Visible focus for keyboard users everywhere. */
+:focus-visible {
+  outline: 3px solid var(--color-accent);
+  outline-offset: 2px;
+}

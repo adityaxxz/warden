@@ -216,9 +216,10 @@ class RepoClient:
 
     # --- contents and git data --------------------------------------------------------------
 
-    def file_text(self, path: str, ref: str) -> str | None:
+    def file_text(self, path: str, ref: str | None) -> str | None:
+        """A file's text at `ref`; None means the repository's default branch."""
         body: dict[str, Any] | None = self._call(
-            "GET", f"/contents/{path}", params={"ref": ref}, allow_404=True
+            "GET", f"/contents/{path}", params={"ref": ref} if ref else None, allow_404=True
         )
         if body is None:
             return None

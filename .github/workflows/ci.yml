@@ -25,6 +25,33 @@ jobs:
           printf 'IMAGE_TAG=ci\nWARDEN_DOMAIN=example.com\n' > .env
           docker compose config --quiet
 
+  dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Types
+        run: npm run typecheck
+      - name: Build
+        run: npm run build
+        env:
+          API_URL: https://api.example.test
+          NEXT_PUBLIC_API_URL: https://api.example.test
+      - name: End-to-end (fake API)
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+
   api:
     runs-on: ubuntu-latest
     defaults:
