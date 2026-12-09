@@ -6,6 +6,7 @@ const STATUS: Record<string, { label: string; tone: Tone }> = {
   failed: { label: "Failed", tone: "red" },
   budget_exhausted: { label: "Budget used up", tone: "red" },
   skipped: { label: "Skipped", tone: "grey" },
+  cancelled: { label: "Cancelled", tone: "grey" },
   running: { label: "Running", tone: "teal" },
   starting: { label: "Starting", tone: "teal" },
   pending: { label: "Starting", tone: "teal" },
@@ -17,7 +18,7 @@ export function statusOf(status: string): { label: string; tone: Tone } {
 }
 
 export const LIVE_STATUSES = new Set(["running", "starting", "pending", "waiting_approval", "queued"]);
-export const FINISHED_STATUSES = new Set(["succeeded", "failed", "skipped", "budget_exhausted"]);
+export const FINISHED_STATUSES = new Set(["succeeded", "failed", "skipped", "budget_exhausted", "cancelled"]);
 
 export function when(iso: string | null): string {
   if (!iso) return "not yet";

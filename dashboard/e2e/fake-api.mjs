@@ -90,6 +90,7 @@ http
     if (req.method !== "GET" && req.headers.origin !== DASHBOARD) {
       return send(res, 403, { detail: "cross-origin request refused" });
     }
+    if (path === "/me" && req.method === "DELETE") return send(res, 204, undefined);
     if (path === "/me") return send(res, 200, me);
     if (path === "/repos") return send(res, 200, { repos, beta_status: me.beta_status });
     let m = path.match(/^\/repos\/(\d+)$/);

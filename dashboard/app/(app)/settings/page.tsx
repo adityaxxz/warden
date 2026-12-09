@@ -30,7 +30,7 @@ async function SettingsBody() {
           <div><dt className="text-muted">Beta access</dt><dd>{me.beta_status === "allowed" ? "Allowed" : "On the waitlist"}</dd></div>
         </dl>
       </Card>
-      <AccountActions />
+      <AccountActions login={me.login} />
       <Card>
         <h2 className="text-lg font-semibold">API tokens for MCP clients</h2>
         <p className="mt-2 text-sm text-muted">Coming with Warden&apos;s MCP server: tokens to start jobs and approve from Claude or Cursor.</p>

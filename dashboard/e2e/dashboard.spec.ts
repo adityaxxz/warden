@@ -42,3 +42,17 @@ test("a pending approval is approved from the job page", async ({ page }) => {
   await page.getByText("src/errors.ts (modified)").click();
   await expect(page.getByText("+x = err.issues")).toBeVisible();
 });
+
+test("deleting the account needs the login typed and says what is erased", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/settings");
+  await expect(page.getByText("This cannot be undone")).toBeVisible();
+  await page.getByRole("button", { name: "Delete account" }).click();
+  const confirm = page.getByRole("button", { name: "Delete my account and its data" });
+  await expect(confirm).toBeDisabled();
+  await page.getByLabel(/Type your GitHub login/).fill("someone-else");
+  await expect(confirm).toBeDisabled();
+  await page.getByLabel(/Type your GitHub login/).fill("tester");
+  await confirm.click();
+  await expect(page).toHaveURL(/\/$/);
+});

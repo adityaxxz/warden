@@ -101,6 +101,26 @@ class JobDetail(JobSummary):
     installation_id: int | None = None
 
 
+_LIVE_ROWS = frozenset({"running", "waiting_approval"})
+# A job row says "running" until Warden's own code records the end; a workflow cancelled from
+# outside (DBOS cancel) or that died for good never gets there, so DBOS has the last word.
+_ENDED = {"CANCELLED": "cancelled", "ERROR": "failed", "MAX_RECOVERY_ATTEMPTS_EXCEEDED": "failed"}
+
+
+def _reconcile[T: JobSummary](rows: list[T]) -> list[T]:
+    live = [r.job_id for r in rows if r.status in _LIVE_ROWS]
+    if live:
+        ended = {
+            wf.workflow_id: _ENDED[wf.status]
+            for wf in DBOS.list_workflows(workflow_ids=live, load_input=False, load_output=False)
+            if wf.status in _ENDED
+        }
+        for r in rows:
+            if r.job_id in ended:
+                r.status = ended[r.job_id]
+    return rows
+
+
 def _scope[*Ts](stmt: Select[*Ts], viewer: Viewer) -> Select[*Ts]:
     """The explicit filter (first guard). The statement must involve UpgradeJob."""
     if viewer.account_id is None:
@@ -164,7 +184,8 @@ def list_jobs(
     )
     with scoped_session(viewer) as s:
         rows = s.execute(stmt.limit(limit)).all()
-        return [_summary(up, job, (job.id if job else up.job_id)) for up, job in rows]
+        found = [_summary(up, job, (job.id if job else up.job_id)) for up, job in rows]
+    return _reconcile(found)
 
 
 def _visible(viewer: Viewer, job_id: str) -> Select[UpgradeJob]:
@@ -223,7 +244,7 @@ def get_job(viewer: Viewer, job_id: str) -> JobDetail | None:
     usage = sandbox_usage(settings, job_id)
     tests = next((a.result for a in reversed(audit) if a.action == "run_tests"), None)
     delivered = _delivered_url(audit)
-    base = _summary(up, job, job_id)
+    (base,) = _reconcile([_summary(up, job, job_id)])
     return JobDetail(
         **base.model_dump(),
         updated_at=job.updated_at if job else None,

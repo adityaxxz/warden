@@ -249,3 +249,21 @@ def delete_account(account_id: int) -> None:
     """The account row; sessions and account_installations cascade."""
     with new_session() as s, s.begin():
         s.execute(delete(Account).where(Account.id == account_id))
+
+
+def own_personal_installations(account_id: int, login: str) -> list[int]:
+    """Installations linked to the account that are its own personal one (GitHub account type
+    User, same login): deleting the account erases their data too. Organization installations
+    belong to everyone in the org and keep their history."""
+    with new_session() as s:
+        return list(
+            s.scalars(
+                select(Installation.id)
+                .join(AccountInstallation, AccountInstallation.installation_id == Installation.id)
+                .where(
+                    AccountInstallation.account_id == account_id,
+                    Installation.account_type == "User",
+                    Installation.account_login.ilike(login),
+                )
+            )
+        )

@@ -170,12 +170,17 @@ function Timeline({ audit, createdAt }: { audit: AuditRow[]; createdAt: string |
 
 function Totals({ job }: { job: JobDetail }) {
   const t = job.totals;
+  // Running totals are recorded from 9 Dec 2026 (3.6); older jobs ran without them.
+  const recorded = t.steps > 0 || !job.audit.some((a) => a.actor === "agent");
+  const count = (n: number) => (recorded ? n.toLocaleString("en-US") : "Not recorded");
+  const tests = t.last_test_result;
   const items: [string, string][] = [
     ["Files changed", String(t.files_changed.length)],
-    ["Visible tests", t.last_test_result ? (t.last_test_result.startsWith("ok") ? "Passing" : "Failing") : "Not run"],
-    ["LLM requests", String(t.llm_requests)],
-    ["Tokens", t.tokens.toLocaleString("en-US")],
-    ["Agent steps", String(t.steps)],
+    // run_tests results read "ok: PASSED ..." or "ok: FAILED (exit code N) ..."
+    ["Visible tests", !tests ? "Not run" : tests.startsWith("ok: PASSED") ? "Passing" : "Failing"],
+    ["LLM requests", count(t.llm_requests)],
+    ["Tokens", count(t.tokens)],
+    ["Agent steps", count(t.steps)],
     ["Sandbox", `${Math.round(t.sandbox_seconds / 60)} min · $${t.sandbox_cost_usd.toFixed(3)}`],
   ];
   return (

@@ -14,10 +14,12 @@ import secrets
 import threading
 from typing import Annotated, Any
 
+from dbos import DBOS, SetWorkflowID
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 
 from warden.accounts import store
+from warden.accounts.sync import cleanup_workflow_id, installation_cleanup_workflow
 from warden.auth import sessions
 from warden.auth.guards import CurrentAccount, check_origin, rate_limit
 from warden.config import Settings, get_settings
@@ -186,11 +188,16 @@ def logout_everywhere(account: CurrentAccount) -> Response:
 
 @router.delete("/me", status_code=204)
 def delete_me(account: CurrentAccount) -> Response:
-    """Delete the account: its sessions and installation links go with it (cascade). Jobs and repos
-    belong to the installation, which teammates may share; uninstalling the app on GitHub removes
-    those (durable cleanup, 3.5). Signing in again creates a fresh account."""
+    """Delete the account: its sessions and installation links go with it (cascade). The data of
+    the user's own personal installation (repos, jobs, approvals, audit, files) is erased by the
+    same durable cleanup an uninstall runs; organization installations keep their history.
+    Signing in again creates a fresh account."""
+    own = store.own_personal_installations(account.id, account.login)
+    for installation_id in own:
+        with SetWorkflowID(cleanup_workflow_id(installation_id)):
+            DBOS.start_workflow(installation_cleanup_workflow, installation_id)
     store.delete_account(account.id)
-    log.info("account deleted", extra={"account_id": account.id})
+    log.info("account deleted", extra={"account_id": account.id, "installations_erased": own})
     response = Response(status_code=204)
     response.delete_cookie(sessions.COOKIE, path="/", domain=get_settings().session_cookie_domain)
     return response

@@ -7,6 +7,7 @@ Real Postgres and an in-process DBOS; the API over ASGI with session cookies.
 
 import asyncio
 import secrets
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -360,13 +361,27 @@ def test_sign_out_everywhere_and_delete_account(tenants: tuple[Tenant, Tenant]) 
     assert _call("GET", "/me", cookies=a.cookie).status_code == 401
     assert _call("GET", "/me", cookies=other_device).status_code == 401
 
+    # A's installation becomes an organization's that B is a member of: B's delete must keep it.
+    store.upsert_installation(a.installation, "acme", "Organization", suspended=False)
+    store.link_account(b.account_id, [b.installation, a.installation])
+
     assert _call("DELETE", "/me", cookies=b.cookie).status_code == 403  # Origin required
     gone = _call("DELETE", "/me", cookies=b.cookie, headers={"Origin": ORIGIN})
     assert gone.status_code == 204
     assert _call("GET", "/me", cookies=b.cookie).status_code == 401
     assert store.get_account(b.account_id) is None
-    with new_session() as s:  # the installation's job stays until the app is uninstalled
-        assert s.get(UpgradeJob, b.job_id) is not None
+
+    def erased() -> bool:  # B's own personal installation: the durable uninstall cleanup ran
+        with new_session() as s:
+            return s.get(UpgradeJob, b.job_id) is None and s.get(Repo, b.repo_id) is None
+
+    deadline = time.monotonic() + 20
+    while not erased() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert erased()
+    with new_session() as s:  # the organization's history stays
+        assert s.get(UpgradeJob, a.job_id) is not None and s.get(Repo, a.repo_id) is not None
+        assert s.get_one(Approval, a.call_key).status == "pending"
 
 
 def test_the_effective_policy_is_the_committed_file_else_the_preset(
@@ -384,3 +399,16 @@ def test_the_effective_policy_is_the_committed_file_else_the_preset(
     assert (preset["source"], preset["preset"]) == ("preset", "standard")
     assert preset["text"].startswith("# Warden preset: standard")
     assert committed == {"source": "file", "path": ".warden/policy.yaml", "text": "version: 1\n"}
+
+
+def test_a_cancelled_job_shows_as_cancelled_not_running(tenants: tuple[Tenant, Tenant]) -> None:
+    a, _ = tenants
+    with SetWorkflowID(a.job_id):
+        DBOS.start_workflow(waits_for_a_decision, approval_topic(a.call_key))
+    DBOS.cancel_workflow(a.job_id)  # from outside: Warden's "job finished" code never runs
+    with new_session() as s:
+        assert s.get_one(Job, a.job_id).status == "waiting_approval"  # the row alone is stale
+    page = _call("GET", f"/jobs/{a.job_id}", cookies=a.cookie).json()
+    assert page["status"] == "cancelled"
+    listed = {j["job_id"]: j["status"] for j in _call("GET", "/jobs", cookies=a.cookie).json()}
+    assert listed[a.job_id] == "cancelled"
