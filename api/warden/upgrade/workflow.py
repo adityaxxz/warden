@@ -307,9 +307,9 @@ def skip_job_step(reason: str) -> None:
     record_job_finished(job_id, "skipped", reason)
 
 
-# D-32: a queued job asks again after each durable sleep; the step gives up after
-# USER_JOB_MAX_QUEUE_S, so this bound is only a backstop.
-MAX_ADMISSION_CHECKS = 2_000
+# D-32: a queued job asks again after each durable sleep and is never dropped for a limit (it stops
+# only if its PR closed or moved on). This bound (years of 10-minute checks) only stops a runaway.
+MAX_ADMISSION_CHECKS = 100_000
 
 
 def _pr_moved_on(job: UpgradeJob) -> str:

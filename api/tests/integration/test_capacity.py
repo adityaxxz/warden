@@ -8,6 +8,7 @@ Real Postgres; admission decided by `capacity.admit` with a controllable clock a
 
 import asyncio
 import secrets
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -28,6 +29,7 @@ from warden.main import app
 
 ORIGIN = "https://warden.example"
 DAY_S = 3_600  # a short "day" so a reset can be simulated by moving the clock
+LIVE: set[str] = set()
 
 
 class Clock:
@@ -60,11 +62,17 @@ def clock(dbos_runtime: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[Clock
     monkeypatch.setattr(capacity, "_gemini_left", lambda: None)  # no Gemini ledger in tests
     c = Clock()
     capacity.set_clock(c, QuotaCalendar(day_seconds=DAY_S))
+    LIVE.clear()  # queued test jobs are not real workflows: tests say which ones still wait
+    monkeypatch.setattr(capacity, "_waiting_workflows", _still_waiting)
     capacity.set_paused(False, "test")
     yield c
     capacity.set_clock(None)
     capacity.set_paused(False, "test")
     get_settings.cache_clear()
+
+
+def _still_waiting(job_ids: list[str]) -> set[str]:
+    return {j for j in job_ids if j in LIVE}
 
 
 def _owner(tag: str, *, admin: bool = False, status: str = "allowed") -> Owner:
@@ -233,15 +241,59 @@ def test_organization_members_each_have_their_own_allowance(clock: Clock) -> Non
     assert capacity.repo_may_run(org + 1, org)
 
 
-def test_a_job_queued_too_long_gives_up(clock: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
-    owner = _owner("stale")
+def test_a_queued_job_is_never_dropped(clock: Clock) -> None:
+    """D-32: however long the switch stays on, a queued job keeps waiting."""
+    owner = _owner("patient")
     capacity.set_paused(True, "test")
     job = _job(owner)
-    monkeypatch.setenv("USER_JOB_MAX_QUEUE_S", "60")
-    get_settings.cache_clear()
-    clock.at += timedelta(seconds=120)
+    clock.at += timedelta(days=30)
     decision = capacity.admit(job)
-    assert decision.give_up and "Renovate's next push starts a new job" in decision.reason
+    assert not decision.admitted and not decision.give_up and decision.wait_s > 0
+
+
+def _queue(owner: Owner, n: int) -> str:
+    """A job that queued (kill switch on) and whose workflow still waits."""
+    capacity.set_paused(True, "test")
+    job = _job(owner, n)
+    assert not capacity.admit(job).admitted
+    LIVE.add(job)
+    clock_tick()
+    return job
+
+
+def clock_tick() -> None:  # created_at comes from the database clock: keep the order strict
+    time.sleep(0.01)
+
+
+def test_a_persons_oldest_queued_job_goes_first(clock: Clock) -> None:
+    owner = _owner("fifo")
+    older, newer = _queue(owner, 1), _queue(owner, 2)
+    capacity.set_paused(False, "test")
+    jumped = capacity.admit(newer)  # wakes first, but the older one is still waiting
+    assert not jumped.admitted and "older job of yours" in jumped.reason
+    assert capacity.admit(older).admitted
+    LIVE.discard(older)
+    assert "Daily limit reached" in capacity.admit(newer).reason  # tomorrow, then
+
+
+def test_older_jobs_from_other_people_take_the_shared_slots_first(
+    clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with new_session() as s:
+        used = capacity.user_jobs_today(s, capacity.day_bounds(clock.at, get_settings())[0])
+    monkeypatch.setenv("GEMINI_DAILY_REQUESTS_USER_JOBS", str(45 * (used + 1)))  # one slot left
+    get_settings.cache_clear()
+    alice, bob = _owner("firstalice"), _owner("secondbob")
+    first, second = _queue(alice, 1), _queue(bob, 1)
+    capacity.set_paused(False, "test")
+    waiting = capacity.admit(second)
+    assert not waiting.admitted and "2nd in line" in waiting.reason
+    with new_session() as s:
+        row = s.get_one(UpgradeJob, second)
+        assert row.queue_reason == waiting.reason  # the job page shows its place in line
+    assert capacity.admit(first).admitted
+    LIVE.discard(first)
+    assert "shared free quota" in capacity.admit(second).reason  # the last slot went to alice
 
 
 def test_the_repo_cap_and_the_blocked_message(clock: Clock) -> None:

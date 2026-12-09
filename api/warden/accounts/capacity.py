@@ -249,6 +249,49 @@ def _mark(s: Session, job_id: str, values: dict[str, object]) -> None:
     s.execute(update(UpgradeJob).where(UpgradeJob.job_id == job_id).values(**values))
 
 
+def _ordinal(n: int) -> str:
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def _waiting_workflows(job_ids: list[str]) -> set[str]:
+    """Which of these jobs' workflows still wait (PENDING or ENQUEUED in DBOS)."""
+    return {
+        wf.workflow_id
+        for wf in DBOS.list_workflows(workflow_ids=job_ids, load_input=False, load_output=False)
+        if wf.status in ("PENDING", "ENQUEUED")
+    }
+
+
+def _older_waiting(s: Session, job: UpgradeJob, me: int, start: datetime) -> set[int]:
+    """People with a queued job older than this one that could start now: their own oldest job
+    goes first, and others' take the shared slots in order of arrival (D-32, first come first
+    served). Someone who already ran today or has a job running cannot start now, so they do not
+    hold up others; a cancelled or crashed workflow holds up no one."""
+    rows = s.execute(
+        select(UpgradeJob.job_id, UpgradeJob.account_id).where(
+            UpgradeJob.admitted_at.is_(None),
+            UpgradeJob.queued_until.is_not(None),
+            UpgradeJob.account_id.is_not(None),
+            (UpgradeJob.created_at < job.created_at)
+            | ((UpgradeJob.created_at == job.created_at) & (UpgradeJob.job_id < job.job_id)),
+        )
+    ).all()
+    if not rows:
+        return set()
+    live = _waiting_workflows([r[0] for r in rows])
+    people = {acc for jid, acc in rows if jid in live and acc is not None}
+    mine = {me} & people
+    settings = get_settings()
+    free = {
+        p
+        for p in people - mine
+        if running_jobs(s, p) < settings.user_jobs_running
+        and jobs_today(s, p, start) < settings.user_jobs_per_day
+    }
+    return mine | free
+
+
 def stop_queued(job_id: str, reason: str) -> None:
     """A queued job ends without running (its PR moved on or closed while it waited)."""
     with new_session() as s, s.begin():
@@ -268,23 +311,14 @@ def admit(job_id: str) -> Admission:
             return Admission(True, "dev" if job.pool == "eval_dev" else "user")
         owner = owner_of_repo(s, _repo(s, job), job.installation_id)
 
+        charged = owner.account_id if owner is not None else None
+
         def wait(seconds: int, reason: str) -> Admission:
-            if at - job.created_at > timedelta(seconds=settings.user_job_max_queue_s):
-                days = settings.user_job_max_queue_s // 86_400
-                gave_up = (
-                    f"{reason} It waited more than {days} days, so it stopped; "
-                    "Renovate's next push starts a new job."
-                )
-                _mark(s, job_id, {"queued_until": None, "queue_reason": gave_up})
-                return Admission(False, reason=gave_up, give_up=True)
-            _mark(
-                s,
-                job_id,
-                {"queued_until": at + timedelta(seconds=seconds), "queue_reason": reason},
-            )
+            """Queued, never dropped (D-32): sleep, then ask again."""
+            until = at + timedelta(seconds=seconds)
+            _mark(s, job_id, {"queued_until": until, "queue_reason": reason, "account_id": charged})
             return Admission(False, wait_s=seconds, reason=reason)
 
-        charged = owner.account_id if owner is not None else None
         # Admins, and the development allowlist (REPO_ALLOWLIST), skip the caps.
         if (owner is not None and owner.admin) or job.repo.lower() in settings.allowed_repos:
             _mark(
@@ -317,10 +351,23 @@ def admit(job_id: str) -> Admission:
                 f"Daily limit reached ({settings.user_jobs_per_day} job a day); "
                 "starts after the reset.",
             )
+        ahead = _older_waiting(s, job, me, start)
+        if me in ahead:  # first come, first served within a person's own jobs
+            return wait(
+                settings.admission_recheck_s,
+                "An older job of yours is waiting too; it goes first.",
+            )
         if high_demand(s, settings, start, admin=False):
             return wait(
                 until_reset,
                 "Today's shared free quota for user jobs is used up; starts after the reset.",
+            )
+        # ... and across people: older waiting jobs that could start now take the slots first.
+        room = user_slots(settings) - user_jobs_today(s, start)
+        if len(ahead) >= room:
+            return wait(
+                settings.admission_recheck_s,
+                f"In line for today's shared quota: {_ordinal(len(ahead) + 1)} in line.",
             )
         _mark(
             s,

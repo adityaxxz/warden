@@ -190,8 +190,6 @@ class Settings(BaseSettings):
     user_job_request_estimate: int = 45
     # How often a queued job checks again while another job runs or the switch is on.
     admission_recheck_s: int = 600
-    # A job queued longer than this gives up (Renovate's next push starts a fresh one).
-    user_job_max_queue_s: int = 3 * 86_400
     # Sandbox seconds one job may use across all its sandboxes (the E2B credit is one-time).
     sandbox_job_max_s: int = 7_200
 
