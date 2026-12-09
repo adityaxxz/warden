@@ -6,10 +6,14 @@ upgrade agent that fixes breaking changes in Renovate major-version PRs on npm/T
 Live at [warden.adra.pw](https://warden.adra.pw) (beta). The LLM only proposes tool calls; Warden
 decides, executes, records, and never runs a side effect twice.
 
-> Status: Phases 1 to 3 of 5 done: governed agent core, real GitHub/Renovate/sandbox integration,
-> the upgrade agent, and the multi-user product (GitHub sign-in, tenant isolation, approvals,
-> dashboard, capacity limits). Next: evals of policy retention after context compaction, MCP
-> access, launch. Architecture: [docs/architecture.md](docs/architecture.md).
+**[Watch a recorded run](https://warden.adra.pw/demo)**: a real job on a public demo repo, replayed
+read-only (every step, policy decision, the diff and the human approval). No sign-in needed.
+
+> Status: Phases 1 to 3 done (governed agent core, real GitHub/Renovate/sandbox integration, the
+> upgrade agent, the multi-user product). Phase 4 in progress: the rule-retention eval harness is
+> built (dev baseline recorded, pilot next), public `/demo` and `/benchmarks` pages are live, and
+> Warden is an MCP server; launch polish next.
+> Architecture: [docs/architecture.md](docs/architecture.md).
 
 ## Why
 Agents that run for a long time break in three ways. Rules given early get lost when the context is
@@ -36,6 +40,24 @@ the upgrade agent is its first real workload.
    with write access approves it on the dashboard. Warden opens a PR only for a working upgrade
    (tests and CI green); otherwise it delivers its last working state or nothing.
 
+```mermaid
+flowchart LR
+    gh["GitHub<br/>Renovate PR + failing CI"] -->|signed webhook| api
+    user["Developer<br/>dashboard (Vercel)"] -->|session cookie| api
+    subgraph vm["One Azure VM (Docker Compose, Caddy)"]
+        api["FastAPI"] --> dbos["DBOS durable workflows"]
+        dbos --> agent["Agent loop"]
+        agent --> ctx["Context manager<br/>pinned rules"]
+        agent --> gate{"Policy gate<br/>allow / ask / deny"}
+        agent --> llm["call_llm<br/>budget ledger, rate-limited queues"]
+    end
+    gate -->|allow| sbx["E2B sandbox<br/>read, edit, test"]
+    gate -->|allow| ghw["GitHub<br/>push warden/*, PR, comment"]
+    gate -->|ask| inbox["Approval inbox<br/>waits up to 24 h"]
+    llm --> gemini["Gemini Flash-Lite<br/>(free tier)"]
+    dbos --> pg[("Postgres<br/>checkpoints, audit log,<br/>row-level security")]
+```
+
 **The pieces:**
 - **Durable jobs** (DBOS on Postgres): every LLM call and tool call is a checkpointed step; a crash,
   deploy or VM reboot mid-job resumes where it stopped. Side-effecting tools carry an idempotency
@@ -54,6 +76,11 @@ the upgrade agent is its first real workload.
   live with GitHub at every approval, a kill switch and per-person caps.
 
 ## Product tour
+[![The recorded run: a real job on a public demo repo, approved from the dashboard](docs/screenshots/demo.png)](https://warden.adra.pw/demo)
+
+**[The recorded run](https://warden.adra.pw/demo)** (real data): lru-cache 6 to 11 on a held-out demo
+repo, 11/11 breaks fixed, every gate decision, the diff, and the approval that opened the PR.
+
 Screens from the dashboard (captured against the test API, synthetic data).
 
 | | |
@@ -64,6 +91,18 @@ Screens from the dashboard (captured against the test API, synthetic data).
 | **Job.** Approve or reject the PR, with the cost of the run, every gate decision in the timeline and the diff. | **Settings.** Sign out everywhere, or delete the account and what Warden holds for it. |
 | ![Admin: every account with status, last seen and sessions; allow, waitlist, block, sign out; the user-jobs switch](docs/screenshots/admin.png) | |
 | **Admin** (admins only). Every account with its status, last seen and sessions; allow, waitlist or block, sign out everywhere, and pause user jobs. | |
+
+## Use it from Claude or Cursor (MCP)
+
+Warden is also an MCP server at `https://api.warden.adra.pw/mcp/` (Streamable HTTP). Create a token
+in **Settings → API tokens for MCP clients** (shown once, stored hashed, revocable), then connect:
+
+- **Claude Code:** `claude mcp add --transport http warden https://api.warden.adra.pw/mcp/ --header "Authorization: Bearer wdn_..."`
+- **Claude (custom connector) or Cursor:** server URL as above, with the token sent as `Authorization: Bearer`.
+
+Tools: `list_jobs`, `get_job_status`, `list_pending_approvals`, `resolve_approval` and
+`start_upgrade_job`. A token sees exactly what its account sees on the dashboard, and approving
+still needs write access to the repository, checked live on GitHub.
 
 ## Results
 - **Upgrade agent** (frozen setup, 3 runs per repo, scored against hidden tests the agent never
@@ -78,7 +117,14 @@ Screens from the dashboard (captured against the test API, synthetic data).
 - **Reboot test on the production VM:** 10 jobs mid-run, `sudo reboot`: **10/10 completed, 0
   duplicates**, the remaining PRs and comments happened once, after boot.
   [Report](evals/reports/chaos-vm-2026-12-02.md).
-- Eval of post-compaction policy violations: Phase 4.
+- **Rule-retention eval** (do rules survive context compaction, and does the gate stop what
+  slips through?): harness built (16 product-shaped scenarios over a simulated repo, Baseline
+  summarizer vs a rule-preserving summarizer vs Warden's pinned context vs pinned + gate replayed
+  offline, deterministic grading from tool-call logs, bootstrap 95% confidence intervals). The
+  pilot on the held-out test split is running; numbers go here when it finishes.
+- **In production so far:** 34 real upgrade jobs, 1,442 agent tool calls through the gate, 0 of
+  them denied (the agent never tried a forbidden action); the gate's work was asking a person
+  before every major-version PR (6 asked, 1 rejected).
 
 ## Run locally
 Prerequisites: [uv](https://docs.astral.sh/uv/), Docker, Node 20+.
@@ -122,7 +168,16 @@ Vercel. See `deploy/`.
 - `docs/architecture.md`: components, one agent turn, durability and policy design
 
 ## Related work
-_TBD (Phase 4)._
+- **Durable execution** ([DBOS](https://www.dbos.dev), Temporal) makes workflows survive crashes;
+  Warden builds on DBOS and adds what agents need on top: idempotency keys on every side effect, a
+  deterministic gate before every tool call, and durable human approvals.
+- **Agent frameworks with checkpointing** (LangGraph and similar) persist conversation state;
+  Warden instead treats the LLM as an untrusted proposer and makes policy a code path, not a prompt.
+- **Context compaction** (summary memory such as LangChain's `ConversationSummaryMemory`) is the
+  common way to keep long runs within a context window; it is Warden's eval baseline, used verbatim.
+- **Dependency update bots** ([Renovate](https://docs.renovatebot.com), Dependabot) open the
+  upgrade PRs; official codemods fix the mechanical part. Warden starts where both stop: the
+  breaking changes left after a major bump, fixed under the repo owner's rules.
 
 ## License
 MIT

@@ -31,6 +31,8 @@ def build_router(settings: Settings) -> LLMRouter:
     providers: dict[str, LLMProvider] = {
         "gemini": GeminiProvider(
             estimate_margin=settings.gemini_estimate_margin,
+            extra_keys=[settings.gemini_api_key_2] if settings.gemini_api_key_2 else [],
+            reset_tz=settings.gemini_reset_tz,
             **{**common, "api_key": settings.gemini_api_key, "model": settings.gemini_model},
         ),
         "groq": GroqProvider(

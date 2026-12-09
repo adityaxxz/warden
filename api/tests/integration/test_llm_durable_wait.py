@@ -89,3 +89,48 @@ def test_status_endpoint_shape_from_ledger(fake_router: FakeLLM) -> None:
     report = get_router().ledger.report(datetime.now(UTC))
     assert "gemini" in report
     assert set(report["gemini"]) >= {"day", "minute", "pools", "blocked_until"}
+
+
+def test_a_raised_cap_applies_at_the_next_recheck_not_at_the_reset(
+    dbos_runtime: None, fake_router: FakeLLM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Eval 2026-12-09: a call waiting for quota slept until the reset, so raising the cap (or
+    # switching keys) did nothing until the next day. Now the wait re-checks every few minutes.
+    from warden.config import get_settings
+
+    monkeypatch.setenv("LLM_BUDGET_RECHECK_S", "1")
+    get_settings.cache_clear()
+    long_day = 600
+    limits = {
+        "gemini": ProviderLimits(
+            provider="gemini", rpm=100, rpd=100, pool_daily_requests={"user_jobs": 1, "eval_dev": 1}
+        )
+    }
+    set_router(
+        LLMRouter(
+            {"gemini": fake_router}, InMemoryLedger(limits, QuotaCalendar(day_seconds=long_day))
+        )
+    )
+    with SetWorkflowID(f"llm-recheck-a-{time.time_ns()}"):
+        DBOS.start_workflow(
+            llm_queue.llm_call, _request(), "user", "pinned_model", "gemini"
+        ).get_result()
+    started = time.monotonic()
+    with SetWorkflowID(f"llm-recheck-b-{time.time_ns()}"):
+        waiting = DBOS.start_workflow(
+            llm_queue.llm_call, _request(), "user", "pinned_model", "gemini"
+        )
+    time.sleep(1.5)
+    raised = {
+        "gemini": ProviderLimits(
+            provider="gemini", rpm=100, rpd=100, pool_daily_requests={"user_jobs": 5, "eval_dev": 5}
+        )
+    }
+    set_router(  # the cap is raised (a new ledger stands in for the restarted API's config)
+        LLMRouter(
+            {"gemini": fake_router}, InMemoryLedger(raised, QuotaCalendar(day_seconds=long_day))
+        )
+    )
+    assert waiting.get_result()["text"].startswith("reply")
+    assert time.monotonic() - started < 30, "the raised cap should apply at the next re-check"
+    get_settings.cache_clear()

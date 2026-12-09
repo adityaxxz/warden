@@ -128,3 +128,32 @@ test("the recorded run plays signed out, from the landing page, with no API call
   await expect(page.getByText("src/admin.ts").first()).toBeVisible();
   expect(apiCalls).toEqual([]); // D-34: a static snapshot
 });
+
+test("benchmarks show the measured results signed out, with no API calls", async ({ page }) => {
+  const apiCalls: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().startsWith("http://localhost:8001")) apiCalls.push(r.url());
+  });
+  await page.goto("/");
+  await page.getByRole("link", { name: "All results" }).click();
+  await expect(page).toHaveURL(/\/benchmarks$/);
+  await expect(page.getByRole("heading", { name: "Upgrade agent: breaking changes fixed" })).toBeVisible();
+  await expect(page.getByRole("row", { name: /lru-cache 6 to 11/ })).toContainText("6, 11, 11 of 11");
+  await expect(page.getByText("0 duplicate side effects").first()).toBeVisible();
+  expect(apiCalls).toEqual([]);
+});
+
+test("an MCP token is shown once, listed by its prefix, and revoked", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/settings");
+  await page.getByLabel("Token name").fill("Claude on my laptop");
+  await page.getByRole("button", { name: "Create token" }).click();
+  await expect(page.getByTestId("new-token")).toHaveText(/^wdn_/);
+  await expect(page.getByText("/mcp/").first()).toBeVisible();
+  await page.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByTestId("new-token")).toHaveCount(0);
+  const row = page.getByRole("listitem").filter({ hasText: "Claude on my laptop" });
+  await expect(row).toContainText("never used");
+  await row.getByRole("button", { name: "Revoke" }).click();
+  await expect(page.getByText("No tokens yet.")).toBeVisible();
+});

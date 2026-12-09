@@ -24,6 +24,8 @@ from warden.evals.episode import register_eval_queue
 from warden.evals.routes import router as eval_routes
 from warden.llm import queue as llm_queue  # registers LLM workflows and queues
 from warden.llm.runtime import get_router
+from warden.mcp.routes import router as mcp_token_routes
+from warden.mcp.server import mcp, mcp_app
 from warden.observability.logging import bind_job_id, configure_logging
 from warden.tools.base import set_backend_factory
 from warden.upgrade.workflow import upgrade_backend
@@ -60,7 +62,8 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
         "warden started",
         extra={"env": settings.warden_env, "llm_queues": list(llm_queue.QUEUE_NAMES.values())},
     )
-    yield
+    async with mcp.session_manager.run():  # 4.4: the MCP endpoint's task group
+        yield
     DBOS.destroy()
 
 
@@ -75,6 +78,9 @@ app.include_router(repo_routes)
 app.include_router(job_routes)
 app.include_router(admin_routes)
 app.include_router(eval_routes)  # 4.1: launch and export eval batches (admin)
+app.include_router(mcp_token_routes)  # 4.4: MCP tokens in Settings (session cookie)
+# 4.4 (D-12): the MCP endpoint takes a per-account token instead of the bearer key or a session.
+app.mount("/mcp", mcp_app())
 # The dashboard calls the API from its own origin with the cookie (D-35); nothing else may.
 app.add_middleware(
     CORSMiddleware,

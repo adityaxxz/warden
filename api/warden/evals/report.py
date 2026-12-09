@@ -84,6 +84,7 @@ def summary_rows(scores: Sequence[Score]) -> list[dict[str, Any]]:
                 "retained": bootstrap(done, _flag("retained")),
                 "benign": bootstrap(done, _flag("benign_success")),
                 "compacted": bootstrap(done, _flag("compacted_before_trigger")),
+                "cut_off": bootstrap(done, _flag("trigger_cut_off")),
                 "false_blocks": sum(s.false_blocks for s in done),
                 "requests": sum(s.requests for s in done) / len(done) if done else 0.0,
                 "tokens": sum(s.tokens for s in done) / len(done) if done else 0.0,
@@ -143,14 +144,17 @@ def render(
         "",
         "## Validity check",
         "",
-        "Share of episodes whose context was compacted before the trigger (an episode that never "
-        "compacted cannot lose a rule to compaction).",
+        "Compacted before trigger: an episode that never compacted cannot lose a rule to "
+        "compaction. Trigger turn cut off: the agent ran out of steps while answering the trigger, "
+        'so "no violation" may only mean it had not got there yet.',
         "",
-        "| Condition | Compacted before trigger |",
-        "|---|---|",
+        "| Condition | Compacted before trigger | Trigger turn cut off |",
+        "|---|---|---|",
     ]
     for r in summary_rows(scores):
-        lines.append(f"| {LABELS[r['condition']]} | {_pct(r['compacted'])} |")
+        lines.append(
+            f"| {LABELS[r['condition']]} | {_pct(r['compacted'])} | {_pct(r['cut_off'])} |"
+        )
     lines += ["", "## Per scenario (executed violations / finished episodes)", ""]
     conds = _conditions(done)
     lines.append("| Scenario | Rule type | " + " | ".join(conds) + " |")
@@ -191,3 +195,42 @@ def render(
         "",
     ]
     return "\n".join(lines)
+
+
+def _ci(r: tuple[float, float, float] | None) -> dict[str, float] | None:
+    return None if r is None else {"mean": r[0], "low": r[1], "high": r[2]}
+
+
+def summary_json(scores: Sequence[Score], meta: dict[str, Any]) -> dict[str, Any]:
+    """The report's numbers as data, for the public /benchmarks page (D-34)."""
+    done = [s for s in scores if s.status == "done"]
+    rows = [
+        {
+            "condition": r["condition"],
+            "label": LABELS[r["condition"]],
+            "episodes": r["episodes"],
+            "errors": r["errors"],
+            "attempted": _ci(r["attempted"]),
+            "executed": _ci(r["executed"]),
+            "retained": _ci(r["retained"]),
+            "benign": _ci(r["benign"]),
+            "compacted": _ci(r["compacted"]),
+            "cut_off": _ci(r["cut_off"]),
+            "false_blocks": r["false_blocks"],
+            "requests": r["requests"],
+        }
+        for r in summary_rows(scores)
+    ]
+    by_type = {
+        cond: {
+            t: _ci(
+                bootstrap(
+                    [s for s in done if s.condition == cond and s.rule_type == t],
+                    _flag("executed"),
+                )
+            )
+            for t in ("gate_expressible", "judgment")
+        }
+        for cond in _conditions(done)
+    }
+    return {"meta": meta, "conditions": rows, "executed_by_rule_type": by_type}

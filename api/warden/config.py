@@ -37,6 +37,11 @@ class Settings(BaseSettings):
     gemini_api_key: str | None = Field(
         default=None, validation_alias=AliasChoices("GEMINI_API_KEY", "GOOGLE_API_KEY")
     )
+    # Optional second key (another project): used when Google says the first key's daily quota is
+    # spent. Set GEMINI_RPD to 500 per key so the ledger's cap matches.
+    gemini_api_key_2: str | None = Field(
+        default=None, validation_alias=AliasChoices("GEMINI_API_KEY_2", "GOOGLE_API_KEY_2")
+    )
     groq_api_key: str | None = None
     gemini_model: str = "gemini-3.5-flash-lite"
     groq_model: str = "openai/gpt-oss-120b"
@@ -47,6 +52,9 @@ class Settings(BaseSettings):
     # durable waits of base, 3x base, 9x base seconds.
     llm_transient_retries: int = 3
     llm_transient_retry_base_s: float = 10.0
+    # A call waiting for quota re-checks at least this often, so raising a cap or switching keys
+    # takes effect without cancelling anything (eval 2026-12-09: a wait slept until the reset).
+    llm_budget_recheck_s: float = 900.0
 
     # Free-tier limits. Re-check the provider dashboards; these are the ONLY place limits live.
     # Advisor (D-28): a stronger Gemini model for one plan and one review per upgrade job.

@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { Logo } from "@/components/Logo";
 import { buttonPrimary, buttonSecondary } from "@/components/ui";
+import bench from "@/lib/benchmarks.json";
 import { SIGN_IN_URL } from "@/lib/config";
 
 const TERMINAL: [string, string, string][] = [
@@ -38,7 +39,7 @@ export default function Landing() {
           <Logo />
           <ul className="flex flex-wrap items-center gap-5 text-sm text-muted">
             <li><a href="#how" className="hover:text-ink">How it works</a></li>
-            <li><a href="#benchmarks" className="hover:text-ink">Benchmarks</a></li>
+            <li><Link href="/benchmarks" className="hover:text-ink">Benchmarks</Link></li>
             <li><a href="https://github.com/adityaxxz/warden" className="hover:text-ink">Docs</a></li>
             <li><a href={SIGN_IN_URL} className={buttonPrimary}>Sign in with GitHub</a></li>
           </ul>
@@ -125,14 +126,23 @@ export default function Landing() {
                 </tr>
               </thead>
               <tbody>
-                <tr>
-                  <td colSpan={3} className="px-5 py-4 text-muted">
-                    Published after the measured runs on one frozen setup, with confidence intervals.
-                  </td>
-                </tr>
+                {bench.upgrade.repos.map((r) => (
+                  <tr key={r.repo} className="border-t border-line">
+                    <td className="px-5 py-3">
+                      {r.repo}
+                      {r.held_out ? <span className="ml-2 text-xs text-muted">held out</span> : null}
+                    </td>
+                    <td className="px-5 py-3 font-mono">{r.codemod === null ? "none exists" : `${r.codemod} of ${r.breaks}`}</td>
+                    <td className="px-5 py-3 font-mono">{r.runs.join(", ")} of {r.breaks}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
+          <p className="mt-3 text-sm text-muted">
+            Three runs per repository on one frozen setup.{" "}
+            <Link href="/benchmarks" className="text-accent underline">All results</Link>, including crash tests and the rule-retention eval.
+          </p>
         </section>
       </main>
 

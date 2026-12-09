@@ -130,6 +130,28 @@ def cmd_demo(args: argparse.Namespace) -> None:
     print("Review the file, then commit it with the dashboard.")
 
 
+BENCH_FILE = ROOT / "dashboard" / "lib" / "benchmarks.json"
+RESULTS = ROOT / "evals" / "results"
+
+
+def cmd_benchmarks(args: argparse.Namespace) -> None:
+    """Combine the upgrade and chaos facts, the production evidence and (once it exists) the eval
+    summary from `warden.evals.cli report --json` into the /benchmarks data file."""
+    facts = json.loads((RESULTS / "facts.json").read_text(encoding="utf-8"))
+    evidence = json.loads((RESULTS / "evidence.json").read_text(encoding="utf-8"))
+    rule_eval = json.loads(Path(args.eval).read_text(encoding="utf-8")) if args.eval else None
+    data = {
+        "upgrade": facts["upgrade"],
+        "chaos": facts["chaos"],
+        "production": evidence,
+        "rule_eval": rule_eval,
+        "exported_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    out = Path(args.out) if args.out else BENCH_FILE
+    out.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"benchmarks ({'with' if rule_eval else 'without'} the rule eval) -> {out}")
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="warden.publish")
     p.add_argument("--api", default=DEFAULT_API)
@@ -138,8 +160,11 @@ def main(argv: list[str] | None = None) -> None:
     demo = sub.add_parser("demo")
     demo.add_argument("--job", required=True)
     demo.add_argument("--out")
+    bench = sub.add_parser("benchmarks")
+    bench.add_argument("--eval", help="summary JSON from `warden.evals.cli report --json`")
+    bench.add_argument("--out")
     args = p.parse_args(argv)
-    {"demo": cmd_demo}[args.cmd](args)
+    {"demo": cmd_demo, "benchmarks": cmd_benchmarks}[args.cmd](args)
 
 
 if __name__ == "__main__":

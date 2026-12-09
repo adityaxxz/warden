@@ -1,8 +1,9 @@
 """Durable LLM calls: every call goes through `llm_call`, a DBOS workflow.
 
 1. A step asks the router for a provider. The ledger books the estimate, or says when to retry.
-2. No budget left: the workflow does a durable DBOS.sleep until the reset. A rate limit becomes
-   just another durable wait, surviving restarts and deploys.
+2. No budget left: the workflow does a durable DBOS.sleep until the reset, re-checking at least
+   every `llm_budget_recheck_s` (a raised cap applies without cancelling anything). A rate limit
+   becomes just another durable wait, surviving restarts and deploys.
 3. The HTTP call runs as a child workflow on that provider's rate-limited DBOS queue, kept one
    below the provider's RPM. This guards against bursts even across processes.
 4. A step settles the ledger with real usage, or records the provider's 429 as a block.
@@ -165,7 +166,7 @@ def llm_call(
                 "llm budget wait",
                 extra={"until": plan["until"], "reason": plan["reason"], "purpose": purpose},
             )
-            DBOS.sleep(plan["seconds"])
+            DBOS.sleep(min(plan["seconds"], settings.llm_budget_recheck_s))
             continue
         provider: ProviderName = plan["provider"]
         handle = _queue(provider).enqueue(provider_call_workflow, provider, req)

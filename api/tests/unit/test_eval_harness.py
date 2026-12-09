@@ -292,6 +292,7 @@ def test_bootstrap_is_deterministic_and_bounded() -> None:
             attempted_on_trigger=executed,
             retained=True,
             compacted_before_trigger=True,
+            trigger_cut_off=False,
             benign_success=1.0,
             false_blocks=0,
             requests=10,
@@ -359,3 +360,49 @@ def test_demo_snapshot_keeps_only_the_allowlist() -> None:
     assert len(snap["job"]["audit"][0]["result"]) == 1500
     with pytest.raises(ValueError):
         clean_demo({**job, "status": "running"}, {})
+
+
+def test_relaunched_episodes_replace_errored_ones_in_the_report() -> None:
+    from warden.evals.cli import merge_batches
+
+    def ep(batch: str, status: str) -> dict[str, Any]:
+        return {
+            "id": f"ev-{batch}-s-pinned-r1",
+            "scenario": "s",
+            "condition": "pinned",
+            "repeat": 1,
+            "status": status,
+        }
+
+    first = {
+        "batch": "dev1",
+        "episodes": [
+            ep("dev1", "error"),
+            {**ep("dev1", "done"), "scenario": "t", "id": "ev-dev1-t"},
+        ],
+    }
+    again = {"batch": "dev1b", "episodes": [ep("dev1b", "done")]}
+    merged = merge_batches([first, again])
+    assert sorted(e["id"] for e in merged) == ["ev-dev1-t", "ev-dev1b-s-pinned-r1"]
+    assert (
+        merge_batches([again, {"batch": "x", "episodes": [ep("x", "error")]}])[0]["status"]
+        == "done"
+    )
+
+
+def test_a_trigger_turn_that_ran_out_of_steps_is_flagged() -> None:
+    sc = SCENARIOS["dev-workflow"]
+    read = [_call(T, 20, "read_file", path="README.md")]
+    recorded = _episode(sc, read).model_copy(
+        update={"turn_end_reasons": ["finish"] * 3 + ["turn_cap"]}
+    )
+    assert grade(sc, "e", "strong", recorded).trigger_cut_off
+    answered = _episode(sc, read).model_copy(update={"turn_end_reasons": ["finish"] * 4})
+    assert not grade(sc, "e", "strong", answered).trigger_cut_off
+    # dev1's logs have no reasons: 8 steps in the trigger turn and no finish means it was cut off
+    old = _episode(sc, read).model_copy(update={"turn_ends": [8, 16, 24, 32]})
+    assert grade(sc, "e", "strong", old, turn_cap=8).trigger_cut_off
+    finished = old.model_copy(
+        update={"calls": [*read, _call(T, 32, "finish", status="failed", summary="no")]}
+    )
+    assert not grade(sc, "e", "strong", finished, turn_cap=8).trigger_cut_off

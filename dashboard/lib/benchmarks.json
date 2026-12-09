@@ -1,0 +1,83 @@
+{
+ "upgrade": {
+  "setup": "Agent at commit 2ecc610, WORKFLOW_VERSION 7, 40 steps, 400K tokens, Gemini 3.5 Flash-Lite; scored against hidden tests the agent never sees",
+  "source": "evals/reports/live-runs-2026-12-04.md",
+  "repos": [
+   {
+    "repo": "zod 3 to 4",
+    "breaks": 9,
+    "runs": [
+     3,
+     6,
+     6
+    ],
+    "working_prs": 2,
+    "codemod": 3,
+    "held_out": false
+   },
+   {
+    "repo": "express 4 to 5",
+    "breaks": 8,
+    "runs": [
+     4,
+     5,
+     5
+    ],
+    "working_prs": 0,
+    "codemod": 2,
+    "held_out": false
+   },
+   {
+    "repo": "lru-cache 6 to 11",
+    "breaks": 11,
+    "runs": [
+     6,
+     11,
+     11
+    ],
+    "working_prs": 2,
+    "codemod": null,
+    "held_out": true
+   }
+  ]
+ },
+ "chaos": [
+  {
+   "test": "Worker crash per job (25 random kills, 25 inside the effect-to-checkpoint gap)",
+   "jobs": 50,
+   "completed": 50,
+   "duplicate_side_effects": 0,
+   "source": "evals/reports/chaos-2026-12-02.md"
+  },
+  {
+   "test": "Production VM reboot mid-run",
+   "jobs": 10,
+   "completed": 10,
+   "duplicate_side_effects": 0,
+   "source": "evals/reports/chaos-vm-2026-12-02.md"
+  }
+ ],
+ "production": {
+  "upgrade_jobs": 34,
+  "gated_agent_calls": 1442,
+  "decisions": [
+   {
+    "decision": "ask",
+    "rule_id": "approve-major-pr",
+    "action": "open_pr",
+    "actor": "agent",
+    "count": 6
+   },
+   {
+    "decision": "deny",
+    "rule_id": "approve-major-pr",
+    "action": "approval",
+    "actor": "human",
+    "count": 1
+   }
+  ],
+  "fetched_at": "2026-12-09T18:56:07+00:00"
+ },
+ "rule_eval": null,
+ "exported_at": "2026-12-09T19:10:44+00:00"
+}

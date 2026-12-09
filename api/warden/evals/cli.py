@@ -28,7 +28,7 @@ import httpx
 
 from warden.evals.conditions import LIVE_CONDITIONS
 from warden.evals.grader import grade_episodes
-from warden.evals.report import render
+from warden.evals.report import render, summary_json
 from warden.evals.scenario import load_scenarios
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -129,9 +129,26 @@ def cmd_evidence(args: argparse.Namespace) -> None:
     print(f"{data['upgrade_jobs']} upgrade jobs -> {out}")
 
 
+def merge_batches(exports: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per (scenario, condition, repeat): a finished episode beats an errored or unfinished
+    one, and a later batch beats an earlier one (a relaunch replaces what it reran)."""
+    rank = {"done": 2, "error": 1}
+    best: dict[tuple[str, str, int], dict[str, Any]] = {}
+    for export in exports:
+        for e in export["episodes"]:
+            key = (e["scenario"], e["condition"], int(e["repeat"]))
+            old = best.get(key)
+            if old is None or rank.get(e["status"], 0) >= rank.get(old["status"], 0):
+                best[key] = e
+    return sorted(best.values(), key=lambda e: e["id"])
+
+
 def cmd_report(args: argparse.Namespace) -> None:
-    src = Path(args.input) if args.input else RESULTS / f"{args.batch}.json"
-    data = json.loads(src.read_text(encoding="utf-8"))
+    names = (args.batch or "").split(",") if not args.input else []
+    sources = [Path(args.input)] if args.input else [RESULTS / f"{n}.json" for n in names]
+    exports = [json.loads(src.read_text(encoding="utf-8")) for src in sources]
+    episodes = merge_batches(exports)
+    data: dict[str, Any] = {"batch": "+".join(e["batch"] for e in exports), "episodes": episodes}
     scores = grade_episodes(data["episodes"])
     ev_path = Path(args.evidence) if args.evidence else RESULTS / "evidence.json"
     evidence = json.loads(ev_path.read_text(encoding="utf-8")) if ev_path.exists() else None
@@ -140,11 +157,16 @@ def cmd_report(args: argparse.Namespace) -> None:
         "Batch": data["batch"],
         "Provider": ", ".join(providers),
         "Episodes": len(data["episodes"]),
-        "Graded from": src.name + " (0 LLM calls)",
+        "Graded from": ", ".join(x.name for x in sources) + " (0 LLM calls)",
     }
     out = Path(args.out) if args.out else REPORT
     out.write_text(render(f"Eval report: {data['batch']}", scores, meta=meta, evidence=evidence))
     print(f"{len(scores)} grades -> {out}")
+    if args.json:
+        Path(args.json).write_text(
+            json.dumps(summary_json(scores, meta), indent=1), encoding="utf-8"
+        )
+        print(f"summary data -> {args.json}")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -168,10 +190,11 @@ def main(argv: list[str] | None = None) -> None:
     ev = sub.add_parser("evidence")
     ev.add_argument("--out")
     rp = sub.add_parser("report")
-    rp.add_argument("--batch")
+    rp.add_argument("--batch", help="one batch, or several joined by commas (merged)")
     rp.add_argument("--input")
     rp.add_argument("--evidence")
     rp.add_argument("--out")
+    rp.add_argument("--json", help="also write the summary as data (for /benchmarks)")
     args = p.parse_args(argv)
     {
         "launch": cmd_launch,

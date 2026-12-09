@@ -4,6 +4,7 @@ import { Card, PageTitle } from "@/components/ui";
 import { requireAccount } from "@/lib/api";
 
 import { AccountActions } from "./AccountActions";
+import { ApiTokens } from "./ApiTokens";
 
 export const metadata = { title: "Settings · Warden" };
 
@@ -31,10 +32,7 @@ async function SettingsBody() {
         </dl>
       </Card>
       <AccountActions login={me.login} />
-      <Card>
-        <h2 className="text-lg font-semibold">API tokens for MCP clients</h2>
-        <p className="mt-2 text-sm text-muted">Coming with Warden&apos;s MCP server: tokens to start jobs and approve from Claude or Cursor.</p>
-      </Card>
+      <ApiTokens />
     </div>
   );
 }

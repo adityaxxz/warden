@@ -1,7 +1,12 @@
 """Gemini via the Generative Language REST API (v1beta generateContent)."""
 
 import json
+import logging
+import threading
+from collections.abc import Sequence
+from datetime import UTC, date, datetime
 from typing import Any, Unpack
+from zoneinfo import ZoneInfo
 
 from warden.llm.http_base import HttpLLMProvider, HttpProviderOptions, parse_duration_s
 from warden.llm.jsonutil import num, obj, objs, text
@@ -17,17 +22,34 @@ from warden.llm.types import (
     is_transient_status,
 )
 
+log = logging.getLogger(__name__)
+
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
 
 class GeminiProvider(HttpLLMProvider):
+    """Gemini over HTTP. With `extra_keys`, a key whose daily quota Google reports as spent is
+    set aside until Google's reset (midnight in `reset_tz`) and the same request goes to the next
+    key; minute limits and every other error behave as with one key. The ledger's daily cap must
+    match the keys configured (500 each on the free tier)."""
+
     provider_name: ProviderName = "gemini"
 
     def __init__(
-        self, *, estimate_margin: float = 0.15, **kwargs: Unpack[HttpProviderOptions]
+        self,
+        *,
+        estimate_margin: float = 0.15,
+        extra_keys: Sequence[str] = (),
+        reset_tz: str = "America/Los_Angeles",
+        **kwargs: Unpack[HttpProviderOptions],
     ) -> None:
         super().__init__(**kwargs)
         self._margin = estimate_margin
+        self._keys = [k for k in [self._api_key, *extra_keys] if k]
+        self._reset_tz = reset_tz
+        self._spent: dict[int, date] = {}  # key index -> the quota day it ran out on
+        self._lock = threading.Lock()
+        self._local = threading.local()  # the key this thread's call uses
 
     def estimate_tokens(self, request: LLMRequest) -> int:
         return estimate_gemini(request, self._margin)
@@ -36,7 +58,37 @@ class GeminiProvider(HttpLLMProvider):
         return f"{BASE_URL}/models/{self.model}:generateContent"
 
     def auth_headers(self) -> dict[str, str]:
-        return {"x-goog-api-key": self._api_key or ""}
+        key = getattr(self._local, "key", None) or self._api_key
+        return {"x-goog-api-key": key or ""}
+
+    def _quota_day(self) -> date:
+        return datetime.now(UTC).astimezone(ZoneInfo(self._reset_tz)).date()
+
+    def generate(self, request: LLMRequest) -> LLMResponse:
+        if len(self._keys) < 2:
+            return super().generate(request)
+        today = self._quota_day()
+        with self._lock:
+            usable = [i for i in range(len(self._keys)) if self._spent.get(i) != today]
+        if not usable:
+            usable = [len(self._keys) - 1]  # all spent: let the last key report the limit
+        last: RateLimited | None = None
+        for i in usable:
+            self._local.key = self._keys[i]
+            try:
+                return super().generate(request)
+            except RateLimited as e:
+                if e.scope != "day":
+                    raise
+                last = e
+                with self._lock:
+                    self._spent[i] = today
+                log.warning(
+                    "gemini key %d of %d spent for today; trying the next", i + 1, len(self._keys)
+                )
+            finally:
+                self._local.key = None
+        raise last or RateLimited("gemini", "day", 60.0)
 
     def build_body(self, request: LLMRequest) -> dict[str, Any]:
         system = [m.content for m in request.messages if m.role == "system" and m.content]

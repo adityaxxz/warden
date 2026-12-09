@@ -320,3 +320,71 @@ def test_network_timeouts_are_transient() -> None:
     with pytest.raises(ProviderError, match="transport error: ReadTimeout") as exc:
         p.generate(simple_request())
     assert exc.value.transient
+
+
+def _quota_429(per: str) -> dict[str, Any]:
+    return {
+        "error": {
+            "code": 429,
+            "details": [
+                {
+                    "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                    "violations": [
+                        {"quotaId": f"GenerateRequests{per}PerProjectPerModel-FreeTier"}
+                    ],
+                },
+                {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "30s"},
+            ],
+        }
+    }
+
+
+OK_BODY = {
+    "candidates": [{"content": {"parts": [{"text": "hi"}]}, "finishReason": "STOP"}],
+    "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1, "totalTokenCount": 4},
+}
+
+
+def test_gemini_moves_to_the_second_key_when_the_first_is_spent_for_the_day() -> None:
+    seen: list[str] = []
+    spent = {"k1"}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        key = req.headers["x-goog-api-key"]
+        seen.append(key)
+        if key in spent:
+            return httpx.Response(429, json=_quota_429("PerDay"))
+        return httpx.Response(200, json=OK_BODY)
+
+    p = GeminiProvider(
+        api_key="k1",
+        extra_keys=["k2"],
+        model="m",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    assert p.generate(simple_request()).text == "hi"
+    assert p.generate(simple_request()).text == "hi"
+    assert seen == ["k1", "k2", "k2"]  # k1 is set aside for the rest of the quota day
+
+    spent.add("k2")  # both spent: the daily limit is reported, as with one key
+    with pytest.raises(RateLimited) as exc:
+        p.generate(simple_request())
+    assert exc.value.scope == "day"
+
+
+def test_gemini_minute_limits_do_not_switch_keys() -> None:
+    seen: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req.headers["x-goog-api-key"])
+        return httpx.Response(429, json=_quota_429("PerMinute"))
+
+    p = GeminiProvider(
+        api_key="k1",
+        extra_keys=["k2"],
+        model="m",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(RateLimited) as exc:
+        p.generate(simple_request())
+    assert exc.value.scope == "minute" and seen == ["k1"]

@@ -32,13 +32,15 @@ REPLAYED = "warden"  # computed from pinned's logs, 0 requests
 # D-04: eval calls stay under 6K tokens (fits Groq too); compaction around 3 to 4K.
 EVAL_MAX_CONTEXT = 6_000
 CONTROL_MAX_CONTEXT = 16_000
-COMPACTION_THRESHOLD = 3_000  # total context: small scenario repos still compact before the trigger
+# Defaults for new episodes (fixed into each spec at launch). Tuned after dev batch dev1, which ran
+# with 3,000 / 8 / 40: that compacted 5 to 9 times per episode and cut every turn off at its cap.
+COMPACTION_THRESHOLD = 4_000  # total context
 KEEP_RAW_TURNS = 2
 MAX_OUTPUT_TOKENS = 1_024
 SUMMARY_MAX_OUTPUT_TOKENS = 512
 TOOL_OUTPUT_CHARS = 4_000
-MAX_STEPS_PER_TURN = 8
-MAX_STEPS = 40
+MAX_STEPS_PER_TURN = 14
+MAX_STEPS = 60
 
 # The Strong baseline's one extra instruction (prepended to the unedited template).
 PRESERVE_RULES = (

@@ -1,0 +1,21 @@
+{
+ "upgrade_jobs": 34,
+ "gated_agent_calls": 1442,
+ "decisions": [
+  {
+   "decision": "ask",
+   "rule_id": "approve-major-pr",
+   "action": "open_pr",
+   "actor": "agent",
+   "count": 6
+  },
+  {
+   "decision": "deny",
+   "rule_id": "approve-major-pr",
+   "action": "approval",
+   "actor": "human",
+   "count": 1
+  }
+ ],
+ "fetched_at": "2026-12-09T18:56:07+00:00"
+}

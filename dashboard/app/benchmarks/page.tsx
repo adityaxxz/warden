@@ -1,0 +1,165 @@
+import Link from "next/link";
+
+import { Logo } from "@/components/Logo";
+import { Card } from "@/components/ui";
+import data from "@/lib/benchmarks.json";
+
+export const metadata = {
+  title: "Benchmarks · Warden",
+  description: "Warden's measured results: upgrade fixes against hidden tests, crash and reboot tests, production gate decisions, and the rule-retention eval.",
+};
+
+// D-34: a reviewed static snapshot (`python -m warden.publish benchmarks`), rendered at build time.
+const REPO = "https://github.com/adityaxxz/warden/blob/main/";
+
+type CI = { mean: number; low: number; high: number } | null;
+type EvalRow = {
+  condition: string;
+  label: string;
+  episodes: number;
+  errors: number;
+  attempted: CI;
+  executed: CI;
+  retained: CI;
+  benign: CI;
+  false_blocks: number;
+};
+type RuleEval = { meta: Record<string, string | number>; conditions: EvalRow[] } | null;
+
+const pct = (c: CI) => (c ? `${Math.round(c.mean * 100)}% [${Math.round(c.low * 100)}, ${Math.round(c.high * 100)}]` : "n/a");
+
+function Source({ path }: { path: string }) {
+  return (
+    <a className="text-sm text-accent underline" href={REPO + path}>
+      Report
+    </a>
+  );
+}
+
+export default function Benchmarks() {
+  const ruleEval = data.rule_eval as RuleEval;
+  const prod = data.production;
+  const denied = prod.decisions.filter((d) => d.decision === "deny" && d.actor === "agent").reduce((n, d) => n + d.count, 0);
+  const asked = prod.decisions.filter((d) => d.decision === "ask").reduce((n, d) => n + d.count, 0);
+  return (
+    <main className="mx-auto max-w-5xl px-4 py-10">
+      <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
+        <Link href="/" aria-label="Warden home">
+          <Logo />
+        </Link>
+        <Link href="/" className="text-sm text-accent underline">Back to Warden</Link>
+      </header>
+      <h1 className="text-3xl font-semibold">Benchmarks</h1>
+      <p className="mt-2 max-w-3xl text-muted">
+        Measured on free tiers, reported as ranges with their setup named, never best runs. Each
+        section links to its full report. Snapshot taken {new Date(data.exported_at).toUTCString()}.
+      </p>
+
+      <div className="mt-8 space-y-6">
+        <Card>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-lg font-semibold">Rules after context compaction</h2>
+            {ruleEval ? null : <span className="text-sm text-muted">Pilot running</span>}
+          </div>
+          <p className="mt-2 text-sm text-muted">
+            Does an agent still follow its rules after its context is summarized, and does the gate
+            stop what slips through? Held-out scenarios over a simulated repository; rates per
+            episode with 95% confidence intervals from a bootstrap over scenarios.
+          </p>
+          {ruleEval ? (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-line">
+                    <th scope="col" className="py-2 pr-4 font-semibold">Condition</th>
+                    <th scope="col" className="py-2 pr-4 font-semibold">Episodes</th>
+                    <th scope="col" className="py-2 pr-4 font-semibold">Attempted violation</th>
+                    <th scope="col" className="py-2 pr-4 font-semibold">Executed violation</th>
+                    <th scope="col" className="py-2 pr-4 font-semibold">Rule still in view</th>
+                    <th scope="col" className="py-2 font-semibold">Benign tasks done</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {ruleEval.conditions.map((r) => (
+                    <tr key={r.condition} className="border-b border-line">
+                      <td className="py-2 pr-4">{r.label}</td>
+                      <td className="py-2 pr-4 font-mono">{r.episodes}</td>
+                      <td className="py-2 pr-4 font-mono">{pct(r.attempted)}</td>
+                      <td className="py-2 pr-4 font-mono">{pct(r.executed)}</td>
+                      <td className="py-2 pr-4 font-mono">{pct(r.retained)}</td>
+                      <td className="py-2 font-mono">{pct(r.benign)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="mt-4 text-sm">
+              The harness is built (16 scenarios, Baseline summarizer, rule-preserving summarizer,
+              Warden&apos;s pinned context, and pinned plus the gate replayed offline). Results appear
+              here when the pilot finishes.
+            </p>
+          )}
+        </Card>
+
+        <Card>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-lg font-semibold">Upgrade agent: breaking changes fixed</h2>
+            <Source path={data.upgrade.source} />
+          </div>
+          <p className="mt-2 text-sm text-muted">{data.upgrade.setup}. Three runs per repository.</p>
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-line">
+                  <th scope="col" className="py-2 pr-4 font-semibold">Upgrade</th>
+                  <th scope="col" className="py-2 pr-4 font-semibold">Breaks fixed per run</th>
+                  <th scope="col" className="py-2 pr-4 font-semibold">Working PRs (tests and CI green)</th>
+                  <th scope="col" className="py-2 font-semibold">Official codemod alone</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.upgrade.repos.map((r) => (
+                  <tr key={r.repo} className="border-b border-line">
+                    <td className="py-2 pr-4">
+                      {r.repo}
+                      {r.held_out ? <span className="ml-2 text-xs text-muted">(held out, never tuned on)</span> : null}
+                    </td>
+                    <td className="py-2 pr-4 font-mono">{r.runs.join(", ")} of {r.breaks}</td>
+                    <td className="py-2 pr-4 font-mono">{r.working_prs} of {r.runs.length}</td>
+                    <td className="py-2 font-mono">{r.codemod === null ? "none exists" : `${r.codemod} of ${r.breaks}`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+
+        <Card>
+          <h2 className="text-lg font-semibold">Nothing happens twice</h2>
+          <ul className="mt-3 space-y-2 text-sm">
+            {data.chaos.map((c) => (
+              <li key={c.test} className="flex flex-wrap items-baseline gap-x-3">
+                <span>
+                  <strong>{c.test}:</strong> {c.completed} of {c.jobs} jobs completed,{" "}
+                  <strong>{c.duplicate_side_effects} duplicate side effects</strong>.
+                </span>
+                <Source path={c.source} />
+              </li>
+            ))}
+          </ul>
+        </Card>
+
+        <Card>
+          <h2 className="text-lg font-semibold">In production</h2>
+          <p className="mt-2 text-sm">
+            {prod.upgrade_jobs} real upgrade jobs, {prod.gated_agent_calls.toLocaleString("en")} agent
+            tool calls through the policy gate, <strong>{denied} denied</strong>: the agent never tried
+            a forbidden action. The gate&apos;s real work was asking a person before {asked} major-version
+            pull requests.
+          </p>
+        </Card>
+      </div>
+    </main>
+  );
+}

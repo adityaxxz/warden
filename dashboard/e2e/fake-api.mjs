@@ -22,6 +22,7 @@ const initialAccounts = () => [
 ];
 let accounts = initialAccounts();
 let paused = false;
+let tokens = [];
 const POLICY_RULES = [
   { decision: "deny", id: "no-push-main", tools: ["git_push"], branches: ["main", "master"], paths: null, bump: null,
     files_changed_over: null, reason: "Never push to the default branch; push to a warden/ branch and open a pull request." },
@@ -106,6 +107,7 @@ http
       me = initialMe();
       accounts = initialAccounts();
       paused = false;
+      tokens = [];
       return send(res, 200, { reset: true });
     }
     if (path === "/__as-admin") { // test hook: the signed-in tester becomes an admin
@@ -126,6 +128,18 @@ http
     if (!signedIn(req)) return send(res, 401, { detail: "not signed in" });
     if (req.method !== "GET" && req.headers.origin !== DASHBOARD) {
       return send(res, 403, { detail: "cross-origin request refused" });
+    }
+    if (path === "/me/tokens" && req.method === "POST") {
+      const { name } = await readBody(req);
+      const t = { id: tokens.length + 1, name, prefix: "wdn_fake1234", created_at: new Date().toISOString(), last_used_at: null };
+      tokens = [t, ...tokens];
+      return send(res, 200, { ...t, token: `wdn_fake1234-secret-${t.id}` });
+    }
+    if (path === "/me/tokens") return send(res, 200, { tokens });
+    if (path.startsWith("/me/tokens/") && req.method === "DELETE") {
+      const id = Number(path.split("/").pop());
+      tokens = tokens.filter((t) => t.id !== id);
+      return send(res, 200, { revoked: id });
     }
     if (path === "/me" && req.method === "DELETE") return send(res, 204, undefined);
     if (path === "/me") return send(res, 200, me);

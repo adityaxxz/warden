@@ -18,6 +18,13 @@ test("capture screens", async ({ page, request }) => {
   await request.post("http://localhost:8001/__reset");
   await page.goto("/");
   await shot(page, "landing");
+  // The recorded run is long (every gate decision): capture its top, where the story starts.
+  await page.goto("/demo");
+  await page.getByRole("heading", { name: /Approved by/ }).waitFor();
+  await page.setViewportSize({ width: 1280, height: 1100 });
+  await page.screenshot({ path: `${dir}/demo.png` });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto("/");
   await page.getByRole("link", { name: "Sign in with GitHub" }).first().click();
   await page.waitForURL(/\/repos$/);
   await page.getByRole("button", { name: "Show the policy for tester/app-a" }).click();

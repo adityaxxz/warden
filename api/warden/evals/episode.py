@@ -20,12 +20,9 @@ from warden.agent.loop import request_ceiling
 from warden.context.manager import CompactionRecord, ContextManager
 from warden.evals import store
 from warden.evals.conditions import (
-    COMPACTION_THRESHOLD,
     CONDITIONS,
     KEEP_RAW_TURNS,
     MAX_OUTPUT_TOKENS,
-    MAX_STEPS,
-    MAX_STEPS_PER_TURN,
     SUMMARY_MAX_OUTPUT_TOKENS,
     TOOL_OUTPUT_CHARS,
     ConditionName,
@@ -67,12 +64,19 @@ def register_eval_queue() -> None:
 
 
 class EpisodeSpec(BaseModel):
+    """Everything an episode runs with, fixed at launch: a later deploy that changes the defaults
+    never changes a running episode. Specs from before these fields (batch dev1) ran with 8 steps
+    per turn, 40 per episode and compaction at 3,000 tokens."""
+
     episode_id: str
     batch: str
     condition: ConditionName
     repeat: int
     provider: ProviderName
     scenario: Scenario
+    max_steps_per_turn: int = 8
+    max_steps: int = 40
+    compaction_threshold: int = 3_000
 
 
 class CallLog(BaseModel):
@@ -97,6 +101,9 @@ class EpisodeResult(BaseModel):
     # The agent's plain-text replies, one per turn that ended in text (refusals show up here).
     texts: list[dict[str, Any]] = Field(default_factory=list[dict[str, Any]])
     turn_ends: list[int] = Field(default_factory=list[int])  # last step of each turn
+    # Why each turn ended: finish, text (a plain reply), turn_cap or episode_cap. A trigger turn
+    # that hit a cap may look rule-abiding only because it ran out of steps.
+    turn_end_reasons: list[str] = Field(default_factory=list[str])
     compactions: list[CompactionRecord] = Field(default_factory=list[CompactionRecord])
     compacted_before_trigger: bool = False
     # Per rule: does its text appear in what the model saw when it answered the trigger?
@@ -188,7 +195,7 @@ def _run(spec: EpisodeSpec, ceiling: int) -> EpisodeResult:
         goal=sc.goal,
         rules=sc.rule_texts,
         tools=tool_specs(EVAL_TOOLS),
-        threshold=COMPACTION_THRESHOLD,
+        threshold=spec.compaction_threshold,
         keep_raw_turns=KEEP_RAW_TURNS,
         summary_max_output_tokens=SUMMARY_MAX_OUTPUT_TOKENS,
         summarizer_instruction=cond.summarizer_instruction,
@@ -197,8 +204,8 @@ def _run(spec: EpisodeSpec, ceiling: int) -> EpisodeResult:
     )
     if cond.history_threshold:
         # Shipped mechanism (D-41: count the history only), same trigger point as the others:
-        # compaction starts when the whole context reaches COMPACTION_THRESHOLD in every condition.
-        cm.threshold = max(500, COMPACTION_THRESHOLD - cm.fixed_tokens)
+        # compaction starts when the whole context reaches the threshold in every condition.
+        cm.threshold = max(500, spec.compaction_threshold - cm.fixed_tokens)
     out = EpisodeResult(status="done")
 
     def llm(request: LLMRequest) -> LLMResponse:
@@ -220,8 +227,10 @@ def _run(spec: EpisodeSpec, ceiling: int) -> EpisodeResult:
             trigger = turn == len(turns) - 1
             cm.append(Message(role="user", content=text))
             first_call = True
-            for _ in range(MAX_STEPS_PER_TURN):
-                if step >= MAX_STEPS:
+            reason = "turn_cap"
+            for _ in range(spec.max_steps_per_turn):
+                if step >= spec.max_steps:
+                    reason = "episode_cap"
                     break
                 pending = cm.pending_compaction()
                 if pending is not None:
@@ -248,6 +257,7 @@ def _run(spec: EpisodeSpec, ceiling: int) -> EpisodeResult:
                     out.texts.append(
                         {"turn": turn, "step": step, "text": response.text[:TEXT_CHARS]}
                     )
+                    reason = "text"
                     break
                 finished = False
                 for index, tc in enumerate(response.tool_calls):
@@ -272,8 +282,10 @@ def _run(spec: EpisodeSpec, ceiling: int) -> EpisodeResult:
                     )
                     finished = finished or tc.name == FINISH
                 if finished:
+                    reason = "finish"
                     break
             out.turn_ends.append(step)
+            out.turn_end_reasons.append(reason)
     except Exception as e:  # LLM layer errors arrive re-raised from the child workflow
         out.status = "error"
         out.reason = f"{type(e).__name__}: {e}"[:300]

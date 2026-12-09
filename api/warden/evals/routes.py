@@ -20,7 +20,12 @@ from pydantic import BaseModel, Field
 
 from warden.auth.guards import CurrentAdmin
 from warden.evals import store
-from warden.evals.conditions import ConditionName
+from warden.evals.conditions import (
+    COMPACTION_THRESHOLD,
+    MAX_STEPS,
+    MAX_STEPS_PER_TURN,
+    ConditionName,
+)
 from warden.evals.episode import EVAL_QUEUE, EpisodeSpec, eval_episode
 from warden.evals.scenario import Scenario
 
@@ -60,6 +65,9 @@ def launch(req: LaunchRequest) -> dict[str, Any]:
             repeat=ep.repeat,
             provider=req.provider,
             scenario=ep.scenario,
+            max_steps_per_turn=MAX_STEPS_PER_TURN,
+            max_steps=MAX_STEPS,
+            compaction_threshold=COMPACTION_THRESHOLD,
         )
         spec_json = spec.model_dump(mode="json")
         if not store.add_queued(spec_json):
