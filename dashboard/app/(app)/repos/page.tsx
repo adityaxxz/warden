@@ -35,7 +35,9 @@ async function ReposBody() {
   }
   return (
     <div className="space-y-4">
-      {me.beta_status !== "allowed" ? (
+      {me.beta_status === "blocked" ? (
+        <Notice tone="red">Your account is blocked from running Warden. Its repositories do not start jobs.</Notice>
+      ) : me.beta_status !== "allowed" ? (
         <Notice tone="amber">
           Your account is on the beta waitlist. You can look around, but repositories can be enabled
           once you are let in.

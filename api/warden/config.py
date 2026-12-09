@@ -70,10 +70,20 @@ class Settings(BaseSettings):
 
     # Daily reservations per pool (D-14). Pools: demo, eval_dev (eval and dev share one pool).
     # Gemini: 100 demo + 350 eval/dev = 450 of 500 RPD; the remaining 50 are a safety margin.
-    gemini_daily_requests_demo: int = 100
+    # D-32: "user_jobs" was "demo" before 3.8; the old env names still work. Once the evals are
+    # done, most of the 500 can move here (env only, no deploy).
+    gemini_daily_requests_user_jobs: int = Field(
+        default=100,
+        validation_alias=AliasChoices(
+            "GEMINI_DAILY_REQUESTS_USER_JOBS", "GEMINI_DAILY_REQUESTS_DEMO"
+        ),
+    )
     gemini_daily_requests_eval_dev: int = 350
     # Groq: 50K tokens for demo fallback + 150K for evals = 200K TPD.
-    groq_daily_tokens_demo: int = 50_000
+    groq_daily_tokens_user_jobs: int = Field(
+        default=50_000,
+        validation_alias=AliasChoices("GROQ_DAILY_TOKENS_USER_JOBS", "GROQ_DAILY_TOKENS_DEMO"),
+    )
     groq_daily_tokens_eval_dev: int = 150_000
 
     # Context budgets per call (D-04) and Groq fallback cap (D-15).
@@ -167,6 +177,23 @@ class Settings(BaseSettings):
     admin_github_ids: str = ""
     # Requests per minute per client IP on /auth/*.
     auth_rate_limit_per_minute: int = 20
+
+    # --- Capacity (D-32, Checkpoint 3.8) ---------------------------------------------------------
+    # Open sign-ups; false puts new accounts on the waitlist again (no deploy needed).
+    signups_open: bool = True
+    # Per installation (the GitHub account the app is installed on), unless an admin is linked.
+    user_jobs_per_day: int = 1
+    user_jobs_running: int = 1
+    user_repos_max: int = 3
+    # Gemini requests one upgrade job uses (measured: ~45 at 40 steps). The user pool admits
+    # gemini_daily_requests_user_jobs // this many jobs a day across all users.
+    user_job_request_estimate: int = 45
+    # How often a queued job checks again while another job runs or the switch is on.
+    admission_recheck_s: int = 600
+    # A job queued longer than this gives up (Renovate's next push starts a fresh one).
+    user_job_max_queue_s: int = 3 * 86_400
+    # Sandbox seconds one job may use across all its sandboxes (the E2B credit is one-time).
+    sandbox_job_max_s: int = 7_200
 
     @property
     def admin_ids(self) -> frozenset[int]:

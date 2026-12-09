@@ -104,6 +104,7 @@ def sign_in(code: str, installation_id: int | None) -> tuple[int, int]:
         login=str(user["login"]),
         avatar_url=str(user.get("avatar_url") or ""),
         admin=github_id in settings.admin_ids,
+        signups_open=settings.signups_open,
     )
     for inst in installations:
         owner: dict[str, Any] = dict(inst.get("account") or {})

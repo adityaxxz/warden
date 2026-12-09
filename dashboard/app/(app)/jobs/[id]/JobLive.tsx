@@ -48,6 +48,12 @@ export function JobLive({ initial }: { initial: JobDetail }) {
       </header>
 
       {stale ? <Notice tone="grey">Lost contact with Warden&apos;s API; showing the last update.</Notice> : null}
+      {job.status === "queued" && job.queue_reason ? (
+        <Notice tone="amber">
+          {job.queue_reason}
+          {job.queued_until ? <> Next check: {when(job.queued_until)}.</> : null}
+        </Notice>
+      ) : null}
       {job.error && job.status !== "succeeded" ? <Notice tone={job.status === "skipped" ? "grey" : "red"}>{job.error}</Notice> : null}
 
       {pending ? (

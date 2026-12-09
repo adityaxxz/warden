@@ -92,6 +92,11 @@ http
     }
     if (path === "/me" && req.method === "DELETE") return send(res, 204, undefined);
     if (path === "/me") return send(res, 200, me);
+    if (path === "/quota") return send(res, 200, {
+      high_demand: true, exempt: false, per_day: 1, running_max: 1, repos_max: 3,
+      resets_at: "2026-12-10T08:00:00+00:00", paused: false,
+      user_pool: { jobs_today: 2, jobs_max: 2 }, jobs_today: 1, running: 1, queued: 0,
+    });
     if (path === "/repos") return send(res, 200, { repos, beta_status: me.beta_status });
     let m = path.match(/^\/repos\/(\d+)$/);
     if (m && req.method === "PATCH") {

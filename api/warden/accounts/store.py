@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from warden.accounts.tenant import tenant_session
@@ -46,19 +46,35 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def upsert_account(*, github_id: int, login: str, avatar_url: str, admin: bool) -> Account:
-    """Create or refresh an account at sign-in. Admins (ADMIN_GITHUB_IDS) are always allowed in
-    the beta; everyone else starts on the waitlist and keeps whatever status they have."""
+def upsert_account(
+    *, github_id: int, login: str, avatar_url: str, admin: bool, signups_open: bool = True
+) -> Account:
+    """Create or refresh an account at sign-in (D-32). A new account starts `allowed` while
+    sign-ups are open, else on the `waitlist`; an existing one keeps its status (an admin's block
+    or allow sticks). Admins (ADMIN_GITHUB_IDS) are always allowed."""
     values: dict[str, Any] = {"github_id": github_id, "login": login, "avatar_url": avatar_url}
+    refresh = dict(values)
     if admin:
-        values |= {"role": "admin", "beta_status": "allowed"}
-    stmt = insert(Account).values(**values)
+        refresh |= {"role": "admin", "beta_status": "allowed"}
+    first = "allowed" if admin or signups_open else "waitlist"
+    stmt = insert(Account).values(
+        **values, **({"role": "admin"} if admin else {}), beta_status=first
+    )
     stmt = stmt.on_conflict_do_update(
-        index_elements=[Account.github_id], set_={**values, "updated_at": _now()}
+        index_elements=[Account.github_id], set_={**refresh, "updated_at": _now()}
     ).returning(Account)
     with new_session() as s, s.begin():
         row = s.execute(stmt).scalar_one()
         s.expunge(row)
+        return row
+
+
+def find_account(login: str) -> Account | None:
+    """Admin tools: an account by GitHub login (case-insensitive)."""
+    with new_session() as s:
+        row = s.scalars(select(Account).where(Account.login.ilike(login))).first()
+        if row is not None:
+            s.expunge(row)
         return row
 
 
@@ -215,6 +231,8 @@ def update_repo(account_id: int, repo_id: int, *, enabled: bool | None, preset: 
     values: dict[str, Any] = {"updated_at": _now()}
     if enabled is not None:
         values["enabled"] = enabled
+        if enabled:  # D-32: the person who switches it on carries its jobs
+            values["enabled_by"] = account_id
     if preset is not None:
         values["preset"] = preset
     mine = select(AccountInstallation.installation_id).where(
@@ -223,6 +241,19 @@ def update_repo(account_id: int, repo_id: int, *, enabled: bool | None, preset: 
     with tenant_session(account_id) as s:
         s.execute(
             update(Repo).where(Repo.id == repo_id, Repo.installation_id.in_(mine)).values(**values)
+        )
+
+
+def enabled_count(account_id: int) -> int:
+    """Repos this person switched on, anywhere (D-32: at most USER_REPOS_MAX unless an admin)."""
+    with new_session() as s:
+        return int(
+            s.scalar(
+                select(func.count())
+                .select_from(Repo)
+                .where(Repo.enabled_by == account_id, Repo.enabled.is_(True))
+            )
+            or 0
         )
 
 
@@ -243,6 +274,20 @@ def repo_id(full_name: str) -> int | None:
     """The repos row's ID for owner/name (any state), for linking a new job to it."""
     with new_session() as s:
         return s.scalar(select(Repo.id).where(Repo.full_name.ilike(full_name)).limit(1))
+
+
+def set_beta_status(login: str, status: str) -> Account | None:
+    """Admin: allow, waitlist or block an account by GitHub login (D-32)."""
+    with new_session() as s, s.begin():
+        row = s.execute(
+            update(Account)
+            .where(Account.login.ilike(login))
+            .values(beta_status=status, updated_at=_now())
+            .returning(Account)
+        ).scalar_one_or_none()
+        if row is not None:
+            s.expunge(row)
+        return row
 
 
 def delete_account(account_id: int) -> None:

@@ -24,6 +24,7 @@ from typing import Any, Protocol
 from dbos import DBOS, SetWorkflowID
 from fastapi import APIRouter, HTTPException, Request
 
+from warden.accounts import capacity
 from warden.accounts import store as accounts
 from warden.accounts.sync import (
     INSTALL_EVENTS,
@@ -84,7 +85,9 @@ class DbosActions:
             DBOS.start_workflow(upgrade_workflow, trigger.model_dump())
 
     def repo_enabled(self, full_name: str) -> bool:
-        return accounts.enabled_repo(full_name) is not None
+        repo = accounts.enabled_repo(full_name)
+        # D-32: only repos whose owner is allowed (not waitlisted or blocked).
+        return repo is not None and capacity.repo_may_run(repo.id, repo.installation_id)
 
     def installation_changed(
         self, event: str, payload: dict[str, Any], enable: frozenset[str]

@@ -14,8 +14,9 @@ export default function Terms() {
           asks before acting where your policy says so.
         </p>
         <p>
-          Access is invite-only during the beta and may be paused or withdrawn. Use it only on
-          public repositories you are allowed to change.
+          During the beta each person can watch up to 3 public repositories and run 1 job a day on
+          a shared free model quota; jobs over a limit wait in a queue. Access may be paused or
+          withdrawn. Use it only on public repositories you are allowed to change.
         </p>
       </div>
     </main>

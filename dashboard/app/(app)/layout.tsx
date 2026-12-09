@@ -3,7 +3,8 @@ import { Suspense, type ReactNode } from "react";
 
 import { Logo } from "@/components/Logo";
 import { apiGet } from "@/lib/api";
-import type { Approval, Me } from "@/lib/types";
+import { when } from "@/lib/format";
+import type { Approval, Me, Quota } from "@/lib/types";
 
 // The signed-in app shell (section 11.2): dark sidebar, stacked above the content on a phone.
 export default function AppLayout({ children }: { children: ReactNode }) {
@@ -33,14 +34,22 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             </Link>
           </li>
         </ul>
-        <div className="md:mt-auto">
+        <div className="space-y-4 md:mt-auto">
+          <Suspense fallback={null}>
+            <QuotaCard />
+          </Suspense>
           <Suspense fallback={<span className="text-sm text-gray-300">Loading…</span>}>
             <Account />
           </Suspense>
         </div>
       </nav>
       <main className="min-w-0 flex-1 px-4 py-6 md:px-10 md:py-8">
-        <div className="mx-auto max-w-5xl">{children}</div>
+        <div className="mx-auto max-w-5xl space-y-4">
+          <Suspense fallback={null}>
+            <DemandBanner />
+          </Suspense>
+          {children}
+        </div>
       </main>
     </div>
   );
@@ -55,6 +64,42 @@ async function ApprovalBadge() {
       {count}
       <span className="sr-only"> waiting for approval</span>
     </span>
+  );
+}
+
+// D-32: "Jobs today: 0 of 1", and when the day resets (the Gemini quota day).
+async function QuotaCard() {
+  const res = await apiGet<Quota>("/quota").catch(() => null);
+  const q = res?.data;
+  if (!q) return null;
+  return (
+    <section aria-label="Jobs today" className="rounded-md bg-white/10 px-3 py-2 text-sm">
+      {q.exempt ? (
+        <p>Admin: no daily job limit</p>
+      ) : (
+        <p>
+          Jobs today: <strong>{q.jobs_today} of {q.per_day}</strong>
+          {q.queued ? <span> · {q.queued} queued</span> : null}
+        </p>
+      )}
+      <p className="text-xs text-gray-300">Resets {when(q.resets_at)}</p>
+    </section>
+  );
+}
+
+// Shown to everyone when new jobs would wait: the switch is on, or today's free quota is used up.
+async function DemandBanner() {
+  const res = await apiGet<Quota>("/quota").catch(() => null);
+  const q = res?.data;
+  if (!q || (!q.high_demand && !q.paused)) return null;
+  return (
+    <div role="status" className="rounded-md border border-amber-ink/30 bg-amber-ground px-4 py-3 text-sm text-amber-ink">
+      {q.paused ? (
+        <><strong>New jobs are paused for now.</strong> Jobs already running finish; queued jobs start when Warden resumes.</>
+      ) : (
+        <><strong>High demand: today&apos;s free model quota is used up.</strong> New jobs are queued and start after the reset ({when(q.resets_at)}).</>
+      )}
+    </div>
   );
 }
 

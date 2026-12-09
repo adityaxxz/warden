@@ -27,7 +27,7 @@ async function SettingsBody() {
         <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-3">
           <div><dt className="text-muted">GitHub login</dt><dd className="font-mono">{me.login}</dd></div>
           <div><dt className="text-muted">Role</dt><dd>{me.is_admin ? "Admin" : "User"}</dd></div>
-          <div><dt className="text-muted">Beta access</dt><dd>{me.beta_status === "allowed" ? "Allowed" : "On the waitlist"}</dd></div>
+          <div><dt className="text-muted">Beta access</dt><dd>{me.beta_status === "allowed" ? "Allowed" : me.beta_status === "blocked" ? "Blocked" : "On the waitlist"}</dd></div>
         </dl>
       </Card>
       <AccountActions login={me.login} />

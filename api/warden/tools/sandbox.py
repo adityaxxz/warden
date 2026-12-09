@@ -217,6 +217,13 @@ class SandboxBackend:
     # --- sandbox lifecycle ------------------------------------------------------------------
 
     def _sandbox(self) -> SandboxHandle:
+        cap = self._settings.sandbox_job_max_s
+        if db.sandbox_usage(self._settings, self.job_id).seconds >= cap:
+            # D-32: one job cannot drain the one-time E2B credit.
+            raise ToolError(
+                f"This job has used its sandbox time ({cap // 60} minutes); sandbox tools are "
+                "off for the rest of it. Finish with what you have."
+            )
         if self._handle is not None:
             return self._handle
         session = db.active_session(self.job_id)

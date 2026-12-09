@@ -72,7 +72,7 @@ def _report_entry(
     limits: ProviderLimits, usage: UsageSnapshot, calendar: QuotaCalendar, now: datetime
 ) -> dict[str, Any]:
     pools: dict[str, Any] = {}
-    for pool in ("demo", "eval_dev"):
+    for pool in ("user_jobs", "eval_dev"):
         p: Pool = pool
         entry: dict[str, Any] = {}
         if limits.pool_daily_requests is not None:

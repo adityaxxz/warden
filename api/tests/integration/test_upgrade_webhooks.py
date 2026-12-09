@@ -19,6 +19,8 @@ from dbos import DBOS, WorkflowHandle
 from tests.fake_github import FakeGitHub, make_private_key
 from tests.fake_sandbox import FakeProvider
 from tests.github_payloads import REPO, ci_result, failing_renovate_suite, renovate_pull, signed
+from warden.accounts import capacity
+from warden.accounts import store as accounts
 from warden.agent.loop import AgentTask
 from warden.config import get_settings
 from warden.db import approvals as approvals_db
@@ -136,7 +138,7 @@ def _script(replies: list[LLMResponse], advisor: FakeLLM | None = None) -> FakeL
             provider="fake",
             rpm=1000,
             rpd=1000,
-            pool_daily_requests={"demo": 1000, "eval_dev": 1000},
+            pool_daily_requests={"user_jobs": 1000, "eval_dev": 1000},
         ),
         "advisor": ProviderLimits(provider="advisor", rpm=1000, rpd=20),
     }
@@ -215,6 +217,72 @@ def test_failing_renovate_pr_is_fixed_after_ci_passes(world: World) -> None:
     # A late redelivery of the original failure neither restarts nor repeats anything.
     assert _post(suite, "check_suite")["job_ids"] == [world.job_id]
     assert (gh.count("commits"), gh.count("pulls"), gh.count("comments")) == (1, 1, 1)
+
+
+def test_a_job_over_the_daily_cap_queues_then_runs_after_the_reset(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-32 end to end: a non-admin owner already used today's job; the next webhook's job is
+    queued (status and reason on its row), sleeps durably through the reset and then runs."""
+    monkeypatch.setenv("REPO_ALLOWLIST", "")  # a real user's repo, not the dev override
+    monkeypatch.setenv("GEMINI_DAILY_REQUESTS_USER_JOBS", str(45 * 10_000))
+    get_settings.cache_clear()
+    monkeypatch.setattr(capacity, "_gemini_left", lambda: None)
+    iid = 3_000_000_000 + time.time_ns() % 10**8
+    owner = accounts.upsert_account(github_id=iid, login=f"owner{iid}", avatar_url="", admin=False)
+    accounts.upsert_installation(iid, f"owner{iid}", "User", suspended=False)
+    accounts.link_account(owner.id, [iid])
+    accounts.add_repos(
+        iid,
+        [{"id": iid + 1, "full_name": REPO, "private": False}],
+        enable=frozenset({REPO.lower()}),
+    )
+    day = 20  # a 20-second "day": start early in one so the reset comes after the queueing
+    time.sleep(day - time.time() % day + 0.5)
+    capacity.set_clock(None, QuotaCalendar(day_seconds=day))
+    try:
+        earlier = f"earlier-{iid}"
+        upgrade_db.save_upgrade_job(
+            UpgradeJob(
+                job_id=earlier,
+                repo=REPO,
+                installation_id=iid,
+                pr_number=9,
+                head_sha="c" * 40,
+                head_ref="renovate/x",
+                base_branch="main",
+                title="t",
+                bump="major",
+                packages="p",
+            )
+        )
+        assert capacity.admit(earlier).admitted  # today's one job, already finished
+        _script(
+            [
+                tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+                tool_reply("run_tests", "c2"),
+                tool_reply("git_push", "c3", branch=BRANCH),
+                tool_reply("wait_for_ci", "c4", branch=BRANCH),
+                tool_reply("open_pr", "c5", branch=BRANCH, title="Fix", body="b"),
+                tool_reply("finish", "c6", status="succeeded", summary="fixed"),
+            ]
+        )
+        suite = failing_renovate_suite(sha=world.sha)
+        suite["installation"]["id"] = iid
+        assert _post(suite, "check_suite")["result"] == "upgrade_started"
+        queued = _wait_until(lambda: (j := get_job(world.job_id)) and j.status == "queued" and j)
+        row = upgrade_db.get_upgrade_job(world.job_id)
+        assert queued and row is not None and row.queue_reason is not None
+        assert "Daily limit reached" in row.queue_reason and row.queued_until is not None
+        assert world.sandbox.created == 0  # a queued job uses no sandbox and no LLM requests
+
+        pushed = str(_wait_until(lambda: upgrade_db.latest_push(world.job_id, BRANCH), 60))
+        _post(ci_result(pushed, BRANCH, "success", suite_id=time.time_ns()), "check_suite")
+        assert _result(world.job_id)["status"] == "succeeded"
+        after = upgrade_db.get_upgrade_job(world.job_id)
+        assert after is not None and after.pool == "user_jobs" and after.queue_reason is None
+    finally:
+        capacity.set_clock(None)
 
 
 def test_minor_bump_is_triaged_and_skipped(world: World) -> None:

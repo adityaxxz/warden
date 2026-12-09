@@ -154,6 +154,7 @@ class UpgradeJob(Base):
     tool backend in any process (recovery) without the original webhook."""
 
     __tablename__ = "upgrade_jobs"
+    __table_args__ = (Index("ix_upgrade_jobs_account_admitted", "account_id", "admitted_at"),)
 
     job_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     repo: Mapped[str] = mapped_column(String(255))  # owner/name
@@ -180,6 +181,30 @@ class UpgradeJob(Base):
     # D-42: {path: content} of the job's files when run_tests last passed.
     green_files: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # D-32: when admission let the job start (counts toward the day's cap), and while it waits, why
+    # and until when (the next check).
+    admitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    queued_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    queue_reason: Mapped[str | None] = mapped_column(Text, default=None)
+    # The quota pool the admitted job draws on: user_jobs, or eval_dev for admins (D-38).
+    pool: Mapped[str | None] = mapped_column(String(16), default=None)
+    # The account the job is charged to: whoever switched the repo on (D-32, per person).
+    account_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("accounts.id", ondelete="SET NULL"), default=None
+    )
+
+
+class RuntimeFlag(Base):
+    """Operational switches that change without a deploy (D-32: `user_jobs_paused`)."""
+
+    __tablename__ = "runtime_flags"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+    updated_by: Mapped[str | None] = mapped_column(String(100), default=None)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 class PushedCommit(Base):
@@ -306,5 +331,9 @@ class Repo(Base):
     preset: Mapped[str] = mapped_column(
         String(16), server_default="standard", default="standard"
     )  # standard | strict
+    # Who switched it on: their caps cover its jobs (D-32, per person).
+    enabled_by: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("accounts.id", ondelete="SET NULL"), default=None
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

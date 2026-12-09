@@ -7,7 +7,7 @@ export type Me = {
   avatar_url: string;
   role: string;
   is_admin: boolean;
-  beta_status: "waitlist" | "allowed" | string;
+  beta_status: "waitlist" | "allowed" | "blocked" | string;
   installations: number;
 };
 
@@ -35,6 +35,24 @@ export type JobSummary = {
   packages: string | null;
   created_at: string | null;
   finished_at: string | null;
+  // D-32: why a queued job waits, and when it checks again
+  queue_reason?: string | null;
+  queued_until?: string | null;
+};
+
+// GET /quota (D-32): this person's jobs today against the caps, and the shared state.
+export type Quota = {
+  high_demand: boolean;
+  exempt: boolean;
+  per_day: number;
+  running_max: number;
+  repos_max: number;
+  resets_at: string;
+  paused: boolean;
+  user_pool: { jobs_today: number; jobs_max: number };
+  jobs_today: number;
+  running: number;
+  queued: number;
 };
 
 export type Step = {

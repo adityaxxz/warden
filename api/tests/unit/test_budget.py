@@ -10,7 +10,7 @@ GEMINI = ProviderLimits(
     rpm=15,
     rpd=500,
     tpm=250_000,
-    pool_daily_requests={"demo": 100, "eval_dev": 350},
+    pool_daily_requests={"user_jobs": 100, "eval_dev": 350},
     reset_tz="America/Los_Angeles",
 )
 GROQ = ProviderLimits(
@@ -20,11 +20,11 @@ GROQ = ProviderLimits(
     tpm=8_000,
     tpd=200_000,
     max_request_tokens=8_000,
-    pool_daily_tokens={"demo": 50_000, "eval_dev": 150_000},
+    pool_daily_tokens={"user_jobs": 50_000, "eval_dev": 150_000},
 )
 
 
-def check(limits: ProviderLimits, usage: UsageSnapshot, est: int = 1000, purpose: str = "demo"):
+def check(limits: ProviderLimits, usage: UsageSnapshot, est: int = 1000, purpose: str = "user"):
     return check_budget(limits, usage, est_tokens=est, purpose=purpose, now=NOW, calendar=CAL)  # type: ignore[arg-type]
 
 
@@ -33,7 +33,7 @@ def test_allows_when_under_every_limit() -> None:
 
 
 def test_demo_pool_exhausted_waits_until_pacific_midnight() -> None:
-    d = check(GEMINI, UsageSnapshot(day_requests=100, pool_day_requests={"demo": 100}))
+    d = check(GEMINI, UsageSnapshot(day_requests=100, pool_day_requests={"user_jobs": 100}))
     assert not d.allowed
     assert d.scope == "day"
     assert d.retry_at == datetime(2026, 12, 2, 8, 0, tzinfo=UTC)  # 00:00 PST
@@ -42,7 +42,7 @@ def test_demo_pool_exhausted_waits_until_pacific_midnight() -> None:
 def test_eval_cannot_eat_demo_reservation() -> None:
     usage = UsageSnapshot(day_requests=350, pool_day_requests={"eval_dev": 350})
     assert not check(GEMINI, usage, purpose="eval").allowed
-    assert check(GEMINI, usage, purpose="demo").allowed
+    assert check(GEMINI, usage, purpose="user").allowed
 
 
 def test_rpm_stays_one_below_limit() -> None:
@@ -68,7 +68,7 @@ def test_groq_minute_tokens_include_this_request() -> None:
 def test_groq_daily_token_pools() -> None:
     usage = UsageSnapshot(day_tokens=149_500, pool_day_tokens={"eval_dev": 149_500})
     assert not check(GROQ, usage, est=1_000, purpose="eval").allowed
-    assert check(GROQ, usage, est=1_000, purpose="demo").allowed
+    assert check(GROQ, usage, est=1_000, purpose="user").allowed
 
 
 def test_provider_block_wins_over_free_budget() -> None:

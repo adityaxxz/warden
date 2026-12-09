@@ -29,7 +29,7 @@ def fake_router() -> Iterator[FakeLLM]:
     fake = FakeLLM(lambda req, i: _reply(i), name="gemini")
     limits = {
         "gemini": ProviderLimits(
-            provider="gemini", rpm=100, rpd=100, pool_daily_requests={"demo": 1, "eval_dev": 1}
+            provider="gemini", rpm=100, rpd=100, pool_daily_requests={"user_jobs": 1, "eval_dev": 1}
         )
     }
     router = LLMRouter(
@@ -62,14 +62,14 @@ def test_quota_exhaustion_becomes_durable_wait_until_reset(
 
     with SetWorkflowID(f"llm-wait-a-{time.time_ns()}"):
         first = DBOS.start_workflow(
-            llm_queue.llm_call, _request(), "demo", "pinned_model", "gemini"
+            llm_queue.llm_call, _request(), "user", "pinned_model", "gemini"
         )
     assert first.get_result()["text"] == "reply 0"
 
     wf_id = f"llm-wait-b-{time.time_ns()}"
     with SetWorkflowID(wf_id):
         second = DBOS.start_workflow(
-            llm_queue.llm_call, _request(), "demo", "pinned_model", "gemini"
+            llm_queue.llm_call, _request(), "user", "pinned_model", "gemini"
         )
     out = second.get_result()
     elapsed = time.monotonic() - started

@@ -9,9 +9,10 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
 
-from warden.accounts import store
+from warden.accounts import capacity, store
 from warden.accounts.presets import PRESETS
 from warden.auth.guards import CurrentAccount
+from warden.config import get_settings
 from warden.integrations.github_app import GitHubError
 from warden.policy.loader import POLICY_PATH
 
@@ -43,13 +44,22 @@ def patch_repo(repo_id: int, patch: RepoPatch, account: CurrentAccount) -> dict[
     repo = store.account_repo(account.id, repo_id)
     if repo is None:
         raise HTTPException(404, "repo not found")
-    if patch.enabled:
+    if patch.enabled and not repo.enabled:
         if repo.private:
             raise HTTPException(422, PRIVATE_REASON)
+        if account.beta_status == "blocked":
+            raise HTTPException(403, "your account is blocked from running Warden")
         if account.beta_status != "allowed":
-            raise HTTPException(403, "your account is on the beta waitlist")
+            raise HTTPException(403, "your account is on the waitlist")
         if repo.suspended:
             raise HTTPException(422, "the Warden app is suspended on this repository's account")
+        cap = get_settings().user_repos_max
+        if account.role != "admin" and store.enabled_count(account.id) >= cap:
+            raise HTTPException(
+                422,
+                f"At most {cap} repositories can be watched per person during the beta; "
+                "pause one first.",
+            )
     store.update_repo(account.id, repo_id, enabled=patch.enabled, preset=patch.preset)
     updated = store.account_repo(account.id, repo_id)
     if updated is None:  # removed by a webhook between the two reads
@@ -77,3 +87,9 @@ def repo_policy(repo_id: int, account: CurrentAccount) -> dict[str, Any]:
     if text is not None:
         return {"source": "file", "path": POLICY_PATH, "text": text}
     return {"source": "preset", "preset": repo.preset, "text": PRESETS[repo.preset]}
+
+
+@router.get("/quota")
+def quota(account: CurrentAccount) -> dict[str, Any]:
+    """Jobs today against the caps, the next reset, and whether new jobs are paused (D-32)."""
+    return capacity.quota_for(account.id)

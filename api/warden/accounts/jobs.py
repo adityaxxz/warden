@@ -73,6 +73,9 @@ class JobSummary(BaseModel):
     packages: str | None
     created_at: datetime | None
     finished_at: datetime | None
+    # D-32: why a queued job waits, and when it checks again (None once admitted)
+    queue_reason: str | None = None
+    queued_until: datetime | None = None
 
 
 class JobTotals(BaseModel):
@@ -139,6 +142,8 @@ def _summary(up: UpgradeJob | None, job: Job | None, job_id: str) -> JobSummary:
         packages=up.packages if up else None,
         created_at=job.created_at if job else (up.created_at if up else None),
         finished_at=job.finished_at if job else None,
+        queue_reason=up.queue_reason if up else None,
+        queued_until=up.queued_until if up else None,
     )
 
 

@@ -51,7 +51,7 @@ def use_script(dbos_runtime: None) -> Iterator[Callable[[Script], FakeLLM]]:
                 provider="fake",
                 rpm=1000,
                 rpd=1000,
-                pool_daily_requests={"demo": 1000, "eval_dev": 1000},
+                pool_daily_requests={"user_jobs": 1000, "eval_dev": 1000},
             )
         }
         set_router(LLMRouter({"fake": fake}, InMemoryLedger(limits, QuotaCalendar())))

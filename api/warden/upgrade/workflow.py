@@ -18,11 +18,12 @@ from typing import Any
 from dbos import DBOS
 from pydantic import BaseModel
 
+from warden.accounts import capacity
 from warden.accounts import store as accounts
 from warden.agent.loop import AgentTask, record_advisor_step, run_agent_job
 from warden.config import get_settings
 from warden.db import upgrade as upgrade_db
-from warden.db.jobs import record_job_finished, record_job_started
+from warden.db.jobs import record_job_finished, record_job_started, record_job_status
 from warden.db.models import UpgradeJob
 from warden.integrations.docs_source import DocsFetcher, HttpDocsFetcher
 from warden.integrations.e2b_sandbox import E2BProvider, SandboxProvider
@@ -306,6 +307,37 @@ def skip_job_step(reason: str) -> None:
     record_job_finished(job_id, "skipped", reason)
 
 
+# D-32: a queued job asks again after each durable sleep; the step gives up after
+# USER_JOB_MAX_QUEUE_S, so this bound is only a backstop.
+MAX_ADMISSION_CHECKS = 2_000
+
+
+@DBOS.step()
+def admission_step() -> dict[str, Any]:
+    """D-32: may this job start now? Records the job as running, queued (with why and until when)
+    or skipped. Before the codemod, so a queued job uses no sandbox time and no LLM requests."""
+    job_id = DBOS.workflow_id or ""
+    decision = capacity.admit(job_id)
+    record_job_started(job_id, "upgrade")
+    if decision.admitted:
+        record_job_status(job_id, "running")
+    elif decision.give_up:
+        record_job_finished(job_id, "skipped", decision.reason)
+    else:
+        record_job_status(job_id, "queued")
+    log.info("admission", extra=decision.as_dict())
+    return decision.as_dict()
+
+
+def _admission() -> dict[str, Any]:
+    for _ in range(MAX_ADMISSION_CHECKS):
+        decision = admission_step()
+        if decision["admitted"] or decision["give_up"]:
+            return decision
+        DBOS.sleep(float(decision["wait_s"]))
+    return {"admitted": False, "reason": "queued too long", "give_up": True}
+
+
 @DBOS.workflow()
 def upgrade_workflow(trigger_json: dict[str, Any]) -> dict[str, Any]:
     with bind_job_id(DBOS.workflow_id or ""):
@@ -314,7 +346,11 @@ def upgrade_workflow(trigger_json: dict[str, Any]) -> dict[str, Any]:
             log.info("upgrade skipped", extra={"reason": triage["skip"]})
             skip_job_step(str(triage["skip"]))
             return {"status": "skipped", "reason": triage["skip"]}
+        admission = _admission()
+        if not admission["admitted"]:
+            return {"status": "skipped", "reason": admission["reason"]}
     task = dict(triage["task"])
+    task["purpose"] = admission["purpose"]  # user_jobs pool, or eval/dev for admins (D-32, D-38)
     task["goal"] = str(task["goal"]) + codemod_note(codemod_step())
     behaviour = _behaviour_snapshot(task)
     knowledge = knowledge_step()

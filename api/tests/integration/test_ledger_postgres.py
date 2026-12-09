@@ -38,7 +38,11 @@ def ledger() -> Iterator[PostgresLedger]:
     # A unique provider name per test keeps rows isolated from other tests and real usage.
     name = f"t{uuid.uuid4().hex[:10]}"
     lim = ProviderLimits(
-        provider=name, rpm=10, rpd=100, tpm=5_000, pool_daily_requests={"demo": 2, "eval_dev": 50}
+        provider=name,
+        rpm=10,
+        rpd=100,
+        tpm=5_000,
+        pool_daily_requests={"user_jobs": 2, "eval_dev": 50},
     )
     led = PostgresLedger({name: lim}, QuotaCalendar())
     yield led
@@ -54,9 +58,9 @@ def name_of(ledger: PostgresLedger) -> str:
 def test_books_until_pool_reservation_is_used(ledger: PostgresLedger) -> None:
     p = name_of(ledger)
     now = datetime.now(UTC)
-    assert isinstance(ledger.reserve(p, "demo", 100, now), Reservation)
-    assert isinstance(ledger.reserve(p, "demo", 100, now), Reservation)
-    third = ledger.reserve(p, "demo", 100, now)
+    assert isinstance(ledger.reserve(p, "user", 100, now), Reservation)
+    assert isinstance(ledger.reserve(p, "user", 100, now), Reservation)
+    third = ledger.reserve(p, "user", 100, now)
     assert isinstance(third, BudgetDecision) and third.scope == "day"
     # eval/dev pool is separate
     assert isinstance(ledger.reserve(p, "dev", 100, now), Reservation)
@@ -75,26 +79,26 @@ def test_minute_limit_then_next_minute(ledger: PostgresLedger) -> None:
 
 def test_settle_corrects_tokens(ledger: PostgresLedger) -> None:
     p = name_of(ledger)
-    res = ledger.reserve(p, "demo", 1_000)
+    res = ledger.reserve(p, "user", 1_000)
     assert isinstance(res, Reservation)
     ledger.settle(res, Usage(input_tokens=300, output_tokens=50, total_tokens=350))
     report = ledger.report()[p]
     assert report["day"]["tokens"]["used"] == 350
     assert report["minute"]["tokens"]["used"] == 350
-    assert report["pools"]["demo"]["requests"] == {"used": 1, "reserved": 2, "remaining": 1}
+    assert report["pools"]["user_jobs"]["requests"] == {"used": 1, "reserved": 2, "remaining": 1}
 
 
 def test_provider_429_and_headers_block(ledger: PostgresLedger) -> None:
     p = name_of(ledger)
     now = datetime.now(UTC)
     ledger.observe_rate_limited(RateLimited(p, "minute", 30), now)
-    d = ledger.reserve(p, "demo", 10, now)
+    d = ledger.reserve(p, "user", 10, now)
     assert isinstance(d, BudgetDecision) and d.scope == "blocked"
     assert d.retry_at is not None and abs((d.retry_at - now).total_seconds() - 30) < 1
 
     snap = RateLimitSnapshot(remaining_requests_day=0, reset_requests_s=600)
     ledger.observe_snapshot(p, snap, now)
-    d2 = ledger.reserve(p, "demo", 10, now)
+    d2 = ledger.reserve(p, "user", 10, now)
     assert isinstance(d2, BudgetDecision) and d2.retry_at is not None
     assert (d2.retry_at - now).total_seconds() > 590  # the longer block wins
     assert ledger.report(now)[p]["last_rate_limit_headers"]["remaining_requests_day"] == 0

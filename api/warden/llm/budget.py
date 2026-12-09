@@ -12,8 +12,14 @@ from zoneinfo import ZoneInfo
 from warden.config import Settings
 from warden.llm.types import Purpose
 
-Pool = Literal["demo", "eval_dev"]
-POOL_OF: dict[Purpose, Pool] = {"demo": "demo", "eval": "eval_dev", "dev": "eval_dev"}
+Pool = Literal["user_jobs", "eval_dev"]
+# "demo" is the pre-3.8 name of "user", kept so ledger rows written before the rename still map.
+POOL_OF: dict[str, Pool] = {
+    "user": "user_jobs",
+    "eval": "eval_dev",
+    "dev": "eval_dev",
+    "demo": "user_jobs",
+}
 Scope = Literal["minute", "day", "blocked", "request"]
 
 
@@ -152,7 +158,7 @@ def limits_from_settings(s: Settings) -> dict[str, ProviderLimits]:
             tpm=s.gemini_tpm,
             rpd=s.gemini_rpd,
             pool_daily_requests={
-                "demo": s.gemini_daily_requests_demo,
+                "user_jobs": s.gemini_daily_requests_user_jobs,
                 "eval_dev": s.gemini_daily_requests_eval_dev,
             },
             reset_tz=s.gemini_reset_tz,
@@ -166,7 +172,7 @@ def limits_from_settings(s: Settings) -> dict[str, ProviderLimits]:
             tpd=s.groq_tpd,
             max_request_tokens=s.groq_tpm,
             pool_daily_tokens={
-                "demo": s.groq_daily_tokens_demo,
+                "user_jobs": s.groq_daily_tokens_user_jobs,
                 "eval_dev": s.groq_daily_tokens_eval_dev,
             },
             reset_tz=s.groq_reset_tz,

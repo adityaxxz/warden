@@ -140,7 +140,8 @@ def test_callback_creates_an_account_a_session_and_the_installation_repos(gh: Fa
 
     me = _call("GET", "/me", cookies=_session(r)).json()
     assert me["login"] == f"dev{gh.user_id}" and me["installations"] == 1
-    assert (me["role"], me["beta_status"], me["is_admin"]) == ("user", "waitlist", False)
+    # D-32: sign-ups are open by default, so a new account starts allowed
+    assert (me["role"], me["beta_status"], me["is_admin"]) == ("user", "allowed", False)
     repos = _call("GET", "/repos", cookies=_session(r)).json()["repos"]
     assert [(x["full_name"].split("/")[1], x["private"], x["enabled"]) for x in repos] == [
         ("public-a", False, False),
@@ -200,6 +201,10 @@ def test_unknown_or_expired_sessions_get_401_and_logout_ends_one(gh: FakeGitHub)
 def test_repo_changes_need_the_dashboard_origin_beta_access_and_a_public_repo(
     gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv(
+        "SIGNUPS_OPEN", "false"
+    )  # D-32: the switch puts new accounts on the waitlist
+    get_settings.cache_clear()
     r = _sign_in(gh)
     cookies = _session(r)
     public, secret = gh.repos[0]["id"], gh.repos[2]["id"]
