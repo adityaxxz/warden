@@ -107,3 +107,19 @@ def test_docs_are_off_in_prod_only() -> None:
         "openapi_url": None,
     }
     assert api_docs_config(_settings(warden_env="dev")) == {}
+
+
+def test_prod_refuses_a_weak_or_duplicate_eval_read_key() -> None:
+    admin_key = "a" * 40
+    check_api_key_config(_settings(warden_env="prod", warden_api_key=admin_key))  # unset is fine
+    check_api_key_config(
+        _settings(warden_env="prod", warden_api_key=admin_key, warden_eval_read_key="r" * 40)
+    )
+    with pytest.raises(InsecureConfig, match="EVAL_READ_KEY must be at least"):
+        check_api_key_config(
+            _settings(warden_env="prod", warden_api_key=admin_key, warden_eval_read_key="short")
+        )
+    with pytest.raises(InsecureConfig, match="must differ"):
+        check_api_key_config(
+            _settings(warden_env="prod", warden_api_key=admin_key, warden_eval_read_key=admin_key)
+        )

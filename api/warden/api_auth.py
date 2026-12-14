@@ -32,6 +32,13 @@ def check_api_key_config(settings: Settings) -> None:
         raise InsecureConfig(
             f"WARDEN_API_KEY must be set to at least {MIN_KEY_LENGTH} characters in prod"
         )
+    read_key = settings.warden_eval_read_key
+    if read_key and len(read_key) < MIN_KEY_LENGTH:
+        raise InsecureConfig(
+            f"WARDEN_EVAL_READ_KEY must be at least {MIN_KEY_LENGTH} characters in prod (or unset)"
+        )
+    if read_key and read_key == key:
+        raise InsecureConfig("WARDEN_EVAL_READ_KEY must differ from WARDEN_API_KEY")
 
 
 def api_docs_config(settings: Settings) -> dict[str, Any]:

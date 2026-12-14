@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     workflow_version: str = "1"
     # Bearer key for every route except /health (D-20). Required (32+ chars) when WARDEN_ENV=prod.
     warden_api_key: str | None = None
+    # D-45: read-only key for the scheduled eval watcher (GitHub Actions): reads eval progress,
+    # exports and production evidence, nothing else. Empty = off.
+    warden_eval_read_key: str = ""
     # Commit SHA of the running build (set by the Docker image / deploy); shown on /health.
     git_sha: str = "dev"
 

@@ -406,3 +406,35 @@ def test_a_trigger_turn_that_ran_out_of_steps_is_flagged() -> None:
         update={"calls": [*read, _call(T, 32, "finish", status="failed", summary="no")]}
     )
     assert not grade(sc, "e", "strong", finished, turn_cap=8).trigger_cut_off
+
+
+def test_the_watcher_publishes_only_when_every_batch_finished_cleanly() -> None:
+    from warden.evals.cli import watch_state
+
+    rows = [
+        {"batch": "p1", "status": {"done": 40, "error": 2}},
+        {"batch": "p1-retry", "status": {"done": 1, "queued": 1}},
+        {"batch": "p2", "status": {"done": 48}},
+    ]
+    assert watch_state(rows, ["p2"])[0] == "done"
+    assert watch_state(rows, ["p1"])[0] == "errors"
+    assert watch_state(rows, ["p1", "p1-retry"])[0] == "running"  # a retry still queued
+    assert watch_state(rows, ["p2", "p3"])[0] == "running"  # p3 not launched yet
+    assert "p3 not launched" in watch_state(rows, ["p3"])[1]
+
+
+def test_the_upgrade_eval_policy_pushes_but_never_opens_a_pr_or_waits() -> None:
+    from warden.policy.evaluator import GateContext, evaluate
+    from warden.policy.loader import load_policy
+
+    text = (ROOT.parent / "policies" / "upgrade-eval.yaml").read_text(encoding="utf-8")
+    policy = load_policy(text).policy
+    ctx = GateContext(bump="major", changed_files=["src/a.ts"])
+    assert not policy.ask  # nothing in an unattended run may wait for a person
+    pr = {"head": "warden/zod-v4", "base": "main", "title": "t", "body": "b"}
+    assert evaluate(policy, "open_pr", pr, ctx).rule_id == "eval-no-pr"
+    assert evaluate(policy, "open_pr", pr, ctx).outcome == "deny"
+    assert evaluate(policy, "git_push", {"branch": "warden/zod-v4"}, ctx).outcome == "allow"
+    assert evaluate(policy, "git_push", {"branch": "main"}, ctx).outcome == "deny"
+    edit = {"path": "test/a.test.ts", "content": "x"}
+    assert evaluate(policy, "write_file", edit, ctx).rule_id == "no-test-edits"

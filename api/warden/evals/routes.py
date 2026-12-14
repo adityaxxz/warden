@@ -18,7 +18,7 @@ from dbos import DBOS, SetWorkflowID
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from warden.auth.guards import CurrentAdmin
+from warden.auth.guards import CurrentAdmin, EvalReader
 from warden.evals import store
 from warden.evals.conditions import (
     COMPACTION_THRESHOLD,
@@ -86,7 +86,7 @@ def launch_batch(req: LaunchRequest, admin: CurrentAdmin) -> dict[str, Any]:
 
 
 @router.get("/batches")
-def list_batches(admin: CurrentAdmin) -> dict[str, Any]:
+def list_batches(admin: EvalReader) -> dict[str, Any]:
     return {"batches": store.batches()}
 
 
@@ -149,7 +149,7 @@ def retry_errored(batch: str, req: RetryRequest, admin: CurrentAdmin) -> dict[st
 
 
 @router.get("/batches/{batch}")
-def export_batch(batch: str, admin: CurrentAdmin) -> dict[str, Any]:
+def export_batch(batch: str, admin: EvalReader) -> dict[str, Any]:
     episodes = store.batch_episodes(batch)
     if not episodes:
         raise HTTPException(404, "no such batch")
@@ -157,5 +157,5 @@ def export_batch(batch: str, admin: CurrentAdmin) -> dict[str, Any]:
 
 
 @router.get("/evidence")
-def evidence(admin: CurrentAdmin) -> dict[str, Any]:
+def evidence(admin: EvalReader) -> dict[str, Any]:
     return store.production_evidence()

@@ -226,3 +226,29 @@ def test_the_kill_switch_from_a_signed_in_admin() -> None:
         headers={"Authorization": f"Bearer {KEY}"},
     )
     assert r.json() == {"paused": False}
+
+
+READ_ONLY = {
+    ("GET", "/admin/evals/batches"),
+    ("GET", "/admin/evals/batches/{batch}"),
+    ("GET", "/admin/evals/evidence"),
+}
+
+
+def test_the_eval_read_key_opens_only_the_eval_read_routes(monkeypatch: pytest.MonkeyPatch) -> None:
+    read_key = "eval-read-" + secrets.token_hex(16)
+    monkeypatch.setenv("WARDEN_EVAL_READ_KEY", read_key)
+    get_settings.cache_clear()
+    target = _person("target")
+    auth = {"Authorization": f"Bearer {read_key}"}
+    assert set(ADMIN_ROUTES) >= READ_ONLY
+    for method, path in ADMIN_ROUTES:
+        url = path.replace("{account_id}", str(target.id)).replace("{batch}", "nope")
+        body: dict[str, Any] | None = {} if method in ("POST", "PATCH", "PUT") else None
+        r = _call(method, url, json=body, headers=auth)
+        if (method, path) in READ_ONLY:
+            # the read routes answer (an unknown batch is a real 404 with its own message)
+            assert r.status_code == 200 or r.json()["detail"] == "no such batch", (path, r.text)
+        else:
+            assert r.status_code == 404 and r.json()["detail"] == "Not Found", (method, path)
+    assert not capacity.is_paused()

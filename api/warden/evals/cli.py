@@ -42,7 +42,8 @@ SUMMARIES_PER_EPISODE = 2
 
 
 def _key(path: Path) -> str:
-    if key := os.environ.get("WARDEN_API_KEY"):
+    # The scheduled watcher holds only the read-only eval key (D-45).
+    if key := os.environ.get("WARDEN_API_KEY") or os.environ.get("WARDEN_EVAL_READ_KEY"):
         return key
     if path.exists():
         for line in path.read_text(encoding="utf-8").splitlines():
@@ -110,8 +111,12 @@ def cmd_status(args: argparse.Namespace) -> None:
 
 
 def cmd_export(args: argparse.Namespace) -> None:
-    data = _get(args, f"/admin/evals/batches/{args.batch}")
-    out = Path(args.out) if args.out else RESULTS / f"{args.batch}.json"
+    _export(args, args.batch, Path(args.out) if args.out else None)
+
+
+def _export(args: argparse.Namespace, batch: str, out: Path | None = None) -> None:
+    data = _get(args, f"/admin/evals/batches/{batch}")
+    out = out or RESULTS / f"{batch}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(data, indent=1, sort_keys=True), encoding="utf-8")
     statuses: dict[str, int] = {}
@@ -169,6 +174,55 @@ def cmd_report(args: argparse.Namespace) -> None:
         print(f"summary data -> {args.json}")
 
 
+def watch_state(batches: list[dict[str, Any]], wanted: list[str]) -> tuple[str, str]:
+    """(state, summary) for the watched batches: `running` while any episode is queued or running
+    (or a batch does not exist yet), `errors` when all finished but some errored, else `done`."""
+    found = {b["batch"]: b["status"] for b in batches}
+    parts: list[str] = []
+    state = "done"
+    for name in wanted:
+        counts: dict[str, int] = found.get(name, {})
+        parts.append(f"{name} {counts or 'not launched'}")
+        if not counts or counts.get("queued", 0) or counts.get("running", 0):
+            state = "running"
+        elif counts.get("error", 0) and state == "done":
+            state = "errors"
+    return state, "; ".join(parts)
+
+
+def cmd_watch(args: argparse.Namespace) -> None:
+    """For the scheduled watcher (D-45): report progress, and once every listed batch has
+    finished without errors, export, grade (0 LLM calls), write the report and the /benchmarks
+    data. Writes `state=` to $GITHUB_OUTPUT when it is set."""
+    wanted = [b for b in args.batches.split(",") if b]
+    state, summary = watch_state(_get(args, "/admin/evals/batches")["batches"], wanted)
+    print(f"{state}: {summary}")
+    if state == "done":
+        for name in wanted:
+            _export(args, name)
+        cmd_evidence(argparse.Namespace(**{**vars(args), "out": None}))
+        name = args.name or wanted[0]
+        summary_path = RESULTS / f"eval-{name}.json"
+        report_path = ROOT / "evals" / "reports" / f"eval-{name}-{datetime.now(UTC):%Y-%m-%d}.md"
+        cmd_report(
+            argparse.Namespace(
+                batch=",".join(wanted),
+                input=None,
+                evidence=None,
+                out=str(report_path),
+                json=str(summary_path),
+            )
+        )
+        from warden.publish import main as publish
+
+        publish(["benchmarks", "--eval", str(summary_path)])
+    if out := os.environ.get("GITHUB_OUTPUT"):
+        with open(out, "a", encoding="utf-8") as f:
+            f.write(f"state={state}\n")
+    if state == "errors":
+        sys.exit("some episodes errored: retry them from the admin page, then add the new batch")
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="warden.evals.cli")
     p.add_argument("--api", default=os.environ.get("WARDEN_EVAL_API", DEFAULT_API))
@@ -189,6 +243,9 @@ def main(argv: list[str] | None = None) -> None:
     ex.add_argument("--out")
     ev = sub.add_parser("evidence")
     ev.add_argument("--out")
+    wa = sub.add_parser("watch", help="scheduled watcher: progress, then export and publish")
+    wa.add_argument("--batches", required=True, help="comma-separated batch names, merged")
+    wa.add_argument("--name", help="report name (default: the first batch)")
     rp = sub.add_parser("report")
     rp.add_argument("--batch", help="one batch, or several joined by commas (merged)")
     rp.add_argument("--input")
@@ -202,6 +259,7 @@ def main(argv: list[str] | None = None) -> None:
         "export": cmd_export,
         "evidence": cmd_evidence,
         "report": cmd_report,
+        "watch": cmd_watch,
     }[args.cmd](args)
 
 

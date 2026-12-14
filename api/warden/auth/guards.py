@@ -10,6 +10,7 @@
 - `rate_limit`: a small per-IP window on /auth/* (in memory; one API process, D-17).
 """
 
+import secrets
 import threading
 import time
 from collections import deque
@@ -86,6 +87,26 @@ def current_admin(
 
 
 CurrentAdmin = Annotated[str, Depends(current_admin)]
+
+
+def current_eval_reader(
+    request: Request,
+    creds: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+    warden_session: Annotated[str | None, Cookie()] = None,
+) -> str:
+    """Eval read routes (D-45): an admin, or the read-only eval key the scheduled watcher holds.
+    That key opens only the routes that use this guard; everywhere else it is a wrong key (404)."""
+    key = get_settings().warden_eval_read_key
+    if (
+        key
+        and creds is not None
+        and secrets.compare_digest(creds.credentials.encode(), key.encode())
+    ):
+        return "eval-reader"
+    return current_admin(request, creds, warden_session)
+
+
+EvalReader = Annotated[str, Depends(current_eval_reader)]
 
 
 def client_ip(request: Request) -> str:
