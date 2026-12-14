@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from warden.integrations.e2b_sandbox import CommandOutput, SandboxGone
-from warden.tools.sandbox import OLD_DIR, REPO_DIR
+from warden.tools.sandbox import CHECK_SCRIPT, OLD_DIR, REPO_DIR
 from warden.upgrade.snapshot import OUT_FILE, PROBE_DIR, TSX
 
 LOCKFILE = f"{REPO_DIR}/package-lock.json"
@@ -132,11 +132,21 @@ class FakeSandbox:
             for path in shlex.split(cmd)[3:]:
                 self.files.pop(f"{REPO_DIR}/{path}", None)
             return CommandOutput(0, "", "")
+        if cmd == CHECK_SCRIPT:  # the typecheck/build script run_tests runs first
+            broken = [
+                err
+                for p, err in self.provider.build_errors.items()
+                if self.provider.expectations.get(p, "")
+                not in self.files.get(f"{REPO_DIR}/{p}", "")
+            ]
+            self.provider.checks += 1
+            return CommandOutput(2 if broken else 0, "\n".join(broken), "")
         if cmd == "npm test":
             failing = [
                 p
                 for p, needle in self.provider.expectations.items()
                 if needle not in self.files.get(f"{REPO_DIR}/{p}", "")
+                and p not in self.provider.build_errors  # only the build catches these
             ]
             ts = self.provider.ts_errors
             compile_errors = [ts[p] for p in failing if p in ts]
@@ -225,6 +235,11 @@ class FakeProvider:
     # D-37: a failing expectation for one of these paths is reported as this tsc line instead
     # ("src/x.ts(3,10): error TS2339: ..."), so the work order sees a compiler error.
     ts_errors: dict[str, str] = field(default_factory=dict[str, str])
+    # D-47 amendment: a failing expectation for one of these paths fails only the repo's
+    # typecheck/build script (this line is its output); `npm test` passes regardless, like a
+    # project whose tests never load the broken module.
+    build_errors: dict[str, str] = field(default_factory=dict[str, str])
+    checks: int = 0
     # D-40: the old version's files (None: no old checkout, so no snapshot), and what a probe run
     # records, from "old"/"new" and the repo's current files.
     old_files: dict[str, str] | None = None

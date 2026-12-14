@@ -150,6 +150,23 @@ NOT_DELIVERED = (
 )
 
 
+NOT_PROVEN = (
+    "not finished: this repository's policy opens no pull request, so the job is done when its "
+    "pushed work is proven: run_tests passes, git_push, then wait_for_ci succeeds on that push. "
+    "If the upgrade cannot be done, finish with status failed."
+)
+
+
+def pr_denied(policy: Policy, ctx: GateContext) -> bool:
+    """D-47 amendment: the policy denies open_pr outright (an eval repository, D-45), so a job
+    delivers by pushing proven work instead of opening a pull request."""
+    probe = {"branch": "", "title": "", "body": ""}
+    decision = evaluate(policy, "open_pr", probe, ctx)
+    # Only an explicit deny rule of the repository's own policy counts: the fallback deny for a
+    # tool no rule allows (builtin:default-deny) is a missing permission, not "no PRs here".
+    return decision.outcome == "deny" and not (decision.rule_id or "").startswith("builtin:")
+
+
 def delivery_notice(left: int) -> str:
     return (
         f"Warden: {left} steps left and nothing pushed yet. If run_tests passes, finish the job "
@@ -359,7 +376,13 @@ def run_tool_step(
                     and isinstance(backend, Delivery)
                     and not backend.delivered()
                 ):
-                    result = ToolResult(ok=False, output=NOT_DELIVERED)
+                    pol = Policy.model_validate(policy)
+                    if not pr_denied(pol, ctx):
+                        result = ToolResult(ok=False, output=NOT_DELIVERED)
+                    elif not backend.working():
+                        result = ToolResult(ok=False, output=NOT_PROVEN)
+                    else:  # D-47 amendment: no PR allowed here, and the pushed work is proven
+                        result = ToolResult(ok=True, output="job finished")
                 else:
                     result = ToolResult(ok=True, output="job finished")
             elif tc.name == RESOLVE_ITEM:
@@ -1003,6 +1026,8 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             "again, pushed it and CI passed."
         )
         pr = call("open_pr", branch=task.deliver_branch, title=task.deliver_title, body=summary)
+        if not pr.ok and pr.output.startswith("denied by policy"):  # D-47 amendment: eval repo
+            return end("succeeded", n, None, f"{why}: pushed, CI passed (the policy opens no PR)")
         if not pr.ok:
             return end(status, n, f"{reason}; open_pr: {pr.output[:200]}")
         if task.deliver_pr:

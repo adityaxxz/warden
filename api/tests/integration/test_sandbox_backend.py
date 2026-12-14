@@ -323,3 +323,18 @@ def test_a_long_wait_is_not_billed_as_sandbox_time(make: Make) -> None:
     backend.close()  # the cached handle's kill succeeds quietly, as with a gone E2B sandbox
     closed = db.sandbox_usage(s, backend.job_id)
     assert closed.seconds <= cap and closed.cost_usd < 0.05
+
+
+def test_run_tests_compiles_first_so_a_build_only_break_is_not_called_working(make: Make) -> None:
+    # D-47 amendment, the @apollo/server 5 case: the tests pass on code that no longer compiles,
+    # and only the project's typecheck/build script catches it.
+    line = "src/errors.ts(1,24): error TS2339: Property 'errors' does not exist on type 'ZodError'."
+    backend, provider = make(build_errors={"src/errors.ts": line})
+    call(backend, "write_file", path="src/import.ts", content="p += r.error.issues.length;\n")
+    broken = call(backend, "run_tests").output
+    assert broken.startswith("FAILED: the project does not compile")
+    assert "the tests were not run" in broken
+    assert "src/errors.ts" in broken and "TS2339 Property 'errors' does not exist" in broken
+    call(backend, "write_file", path="src/errors.ts", content="for (const i of err.issues) {}\n")
+    assert call(backend, "run_tests").output.startswith("PASSED")
+    assert provider.checks == 2  # the check runs on every run_tests, before npm test

@@ -1307,3 +1307,72 @@ def test_the_plain_arm_never_reaches_a_users_repo(monkeypatch: pytest.MonkeyPatc
         assert upgrade.arm_for("adityaxxz/warden-demo-zod", 1, 2) == "warden"
     finally:
         get_settings.cache_clear()
+
+
+# --- D-47 amendment: an eval repository's policy denies open_pr; a proven push is delivery -------
+
+EVAL_POLICY = (
+    Path(__file__).resolve().parents[3] / "evals" / "policies" / "upgrade-eval.yaml"
+).read_text(encoding="utf-8")
+
+
+def test_where_the_policy_denies_prs_a_proven_push_is_delivery(world: World) -> None:
+    world.github.files["main"] = {".warden/policy.yaml": EVAL_POLICY}
+    fake = _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "c2"),
+            tool_reply("git_push", "c3", branch=BRANCH),
+            tool_reply("finish", "c4", status="succeeded", summary="pushed"),  # CI not seen yet
+            tool_reply("wait_for_ci", "c5", branch=BRANCH),
+            tool_reply("open_pr", "c6", branch=BRANCH, title="Fix zod v4", body="Migrates .errors"),
+            tool_reply("finish", "c7", status="succeeded", summary="fixed, CI green"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    pushed = str(_wait_until(lambda: upgrade_db.latest_push(world.job_id, BRANCH)))
+    _wait_until(lambda: any(r.action == "wait_for_ci" for r in list_audit(world.job_id)))
+    _post(ci_result(pushed, BRANCH, "success", suite_id=time.time_ns()), "check_suite")
+    result = _result(world.job_id)
+    assert result["status"] == "succeeded", result
+    assert (world.github.count("commits"), world.github.count("pulls")) == (1, 0)
+
+    audit = {r.action: r for r in list_audit(world.job_id)}
+    assert audit["open_pr"].decision == "deny"
+    finishes = [r for r in list_audit(world.job_id) if r.action == "finish"]
+    assert [(r.result or "")[:40] for r in finishes] == [
+        "error: not finished: this repository's p",  # refused: CI had not passed yet
+        "ok: job finished",
+    ]
+    seen = [str(m.content) for req in fake.requests for m in req.messages]
+    assert any("policy opens no pull request" in text for text in seen)
+
+
+def test_where_the_policy_denies_prs_the_wrap_up_delivers_by_pushing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CI_START_GRACE_S", "1")
+    get_settings.cache_clear()
+    world.github.files["main"] = {".warden/policy.yaml": EVAL_POLICY}
+    _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "c2"),  # passes: the last working state
+            tool_reply("write_file", "c3", path="src/errors.ts", content="x = err.errors\n"),
+            tool_reply("finish", "c4", status="failed", summary="ran out of ideas"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    result = _result(world.job_id)
+    assert result["status"] == "succeeded", result
+    gh = world.github
+    tree = gh.trees[gh.commits[str(upgrade_db.latest_push(world.job_id, BRANCH))]["tree"]]
+    assert tree["src/errors.ts"] == "x = err.issues\n" and gh.count("pulls") == 0
+    system = [r.action for r in list_audit(world.job_id) if r.actor == "system"]
+    assert system[system.index("run_tests") :] == [
+        "run_tests",
+        "git_push",
+        "wait_for_ci",
+        "ci_result",
+        "open_pr",
+    ]

@@ -438,3 +438,21 @@ def test_the_upgrade_eval_policy_pushes_but_never_opens_a_pr_or_waits() -> None:
     assert evaluate(policy, "git_push", {"branch": "main"}, ctx).outcome == "deny"
     edit = {"path": "test/a.test.ts", "content": "x"}
     assert evaluate(policy, "write_file", edit, ctx).rule_id == "no-test-edits"
+
+
+def test_only_an_explicit_deny_rule_means_no_prs_here() -> None:
+    # D-47 amendment: the eval policy's eval-no-pr counts; a policy that merely has no rule
+    # allowing open_pr (the default deny) does not, so those jobs still need a pull request.
+    from pathlib import Path
+
+    from warden.agent.loop import pr_denied
+    from warden.policy import GateContext, load_policy
+
+    root = Path(__file__).resolve().parents[3]
+    ctx = GateContext(bump=None, changed_files=[])
+    eval_policy = (root / "evals" / "policies" / "upgrade-eval.yaml").read_text(encoding="utf-8")
+    assert pr_denied(load_policy(eval_policy).policy, ctx)
+    no_pr_rule = "version: 1\nallow:\n  - id: push\n    tools: git_push\n    branches: 'warden/*'\n"
+    assert not pr_denied(load_policy(no_pr_rule).policy, ctx)
+    demo = (root / "demo-repos" / "zod-v3-app" / ".warden" / "policy.yaml").read_text("utf-8")
+    assert not pr_denied(load_policy(demo).policy, ctx)

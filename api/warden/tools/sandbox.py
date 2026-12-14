@@ -73,6 +73,19 @@ def _type_dirs(package: str) -> list[str]:
 
 # Test output is cut from the front: the summary and failures are at the end.
 TEST_OUTPUT_TAIL_CHARS = 3_500
+# run_tests compiles before it tests (D-47 amendment): the repo's `typecheck` script, else its
+# `build` script when that is a plain TypeScript compile (calls tsc, no bundler or framework
+# build), else nothing. Some projects' tests pass on code that no longer compiles (their CI
+# catches it in the build), so `npm test` alone would call a broken upgrade working. Other builds
+# are skipped: the sandbox has no secrets and a framework build may need them or run for minutes,
+# which would keep a user's working upgrade from ever reaching a pull request.
+CHECK_SCRIPT = (
+    """s=$(node -e 'const x=require("./package.json").scripts||{}, b=x.build||"";"""
+    """const tsc=/\\btsc\\b/.test(b)&&"""
+    """!/\\b(next|vite|webpack|rollup|esbuild|parcel|turbo|nx)\\b/.test(b);"""
+    """process.stdout.write(x.typecheck?"typecheck":tsc?"build":"")') || exit 1; """
+    """[ -z "$s" ] || npm run -s "$s\""""
+)
 _GITHUB_URL = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?$")
 _REF = re.compile(r"^[\w./-]{1,255}$")
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -387,6 +400,13 @@ class SandboxBackend:
                 dep = self._install(h)
                 if dep.exit_code != 0:
                     return "FAILED: npm ci failed\n" + output_tail(dep.stdout + "\n" + dep.stderr)
+                check = h.run(CHECK_SCRIPT, cwd=REPO_DIR, timeout_s=s.sandbox_test_timeout_s)
+                if check.exit_code != 0:
+                    return (
+                        f"FAILED: the project does not compile (its typecheck/build script, exit "
+                        f"code {check.exit_code}); the tests were not run\n"
+                        + failure_report(check.stdout + "\n" + check.stderr)
+                    )
                 test = h.run("npm test", cwd=REPO_DIR, timeout_s=s.sandbox_test_timeout_s)
             except CommandTimeout as e:
                 return f"FAILED: {e}"

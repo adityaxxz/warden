@@ -73,9 +73,13 @@ class GreenState(Protocol):
 
 @runtime_checkable
 class Delivery(Protocol):
-    """A backend whose job must end in a pull request (D-41): whether one is open."""
+    """A backend whose job must end in a pull request (D-41): whether one is open, and whether the
+    pushed work is proven (last tests passed, nothing changed since the push, CI passed on it),
+    which is what a repository whose policy denies open_pr accepts instead (D-47 amendment)."""
 
     def delivered(self) -> bool: ...
+
+    def working(self) -> bool: ...
 
 
 @runtime_checkable

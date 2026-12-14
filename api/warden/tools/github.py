@@ -344,6 +344,10 @@ class UpgradeBackend:
             return "CI on the last push has not passed (call wait_for_ci)"
         return None
 
+    def working(self) -> bool:
+        """The pushed work is proven (D-47 amendment): see `_not_working`."""
+        return self._not_working() is None
+
     def delivered(self) -> bool:
         """D-41: a pull request from this job is open (finish(succeeded) needs one)."""
         return any(
