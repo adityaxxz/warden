@@ -164,6 +164,7 @@ test("the admin overview shows quota, sandbox credit and eval progress; a retry 
   await page.goto("/admin");
   await expect(page.getByRole("meter", { name: "Evals and dev" })).toHaveAttribute("aria-valuenow", "612");
   await expect(page.getByText("$93.88")).toBeVisible();
+  await expect(page.getByText("Plain-agent arm is ON (D-46).")).toBeVisible();
   const row = page.getByRole("row", { name: /pilot1/ });
   await expect(row).toContainText("22 / 48");
   await expect(row).toContainText("~1.1 days");
@@ -171,7 +172,7 @@ test("the admin overview shows quota, sandbox credit and eval progress; a retry 
   const confirm = page.getByRole("alertdialog", { name: "Confirm the retry" });
   await expect(confirm).toContainText("83 Gemini requests");
   await confirm.getByRole("button", { name: "Confirm and queue" }).click();
-  await expect(page.getByRole("status")).toContainText("Queued 2 episodes as batch pilot1-retry");
+  await expect(page.getByRole("status").filter({ hasText: "Queued 2 episodes" })).toContainText("as batch pilot1-retry");
 });
 
 test("no page is wider than the screen (a phone would zoom out and misplace taps)", async ({ page, request }) => {

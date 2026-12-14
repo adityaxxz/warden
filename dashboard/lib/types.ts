@@ -177,6 +177,7 @@ export type EvalBatch = {
 export type AdminOverview = {
   quota: Record<string, ProviderQuota>;
   eval_pool_per_day: number;
+  plain_arm?: boolean;
   sandbox: { sessions: number; seconds: number; cost_usd: number; credit_usd: number; credit_remaining_usd: number };
   evals: EvalBatch[];
   jobs: JobSummary[];

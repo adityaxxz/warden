@@ -318,6 +318,7 @@ def run_tool_step(
     flagged: list[tuple[str, str]] | None = None,
     behaviour: bool = False,
     actor: Actor = "agent",
+    deliver: bool = True,
 ) -> dict[str, Any]:
     """Validate, gate and (if allowed) execute one tool call, then audit it. With `flagged`
     (D-36), a git_push is held while any of those work-order lines is unchanged.
@@ -354,6 +355,7 @@ def run_tool_step(
                 fin = FinishArgs.model_validate(args.model_dump())
                 if (
                     fin.status == "succeeded"
+                    and deliver  # D-46: the plain arm may finish without a pull request
                     and isinstance(backend, Delivery)
                     and not backend.delivered()
                 ):
@@ -907,6 +909,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                 hold,
                 check,
                 actor,
+                task.deliver,
             )
         )
         out, decision = step_out.result, step_out.decision

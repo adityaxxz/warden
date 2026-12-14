@@ -149,8 +149,11 @@ def main() -> None:
     for cand in map(Path, args.candidate):
         shutil.rmtree(work / "src")
         shutil.copytree(pristine, work / "src")
-        shutil.copytree(cand, work, dirs_exist_ok=True)
-        phases.append(run_phase(cand.name, work, expected))
+        shutil.copytree(cand, work, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".warden-job.json"))
+        # D-46: an exported job says which arm produced it; its column carries that label
+        meta = cand / ".warden-job.json"
+        arm = json.loads(meta.read_text(encoding="utf-8")).get("arm", "warden") if meta.exists() else "?"
+        phases.append(run_phase(f"{cand.name} [{arm}]", work, expected))
     shutil.rmtree(pristine, ignore_errors=True)
 
     print(f"\n## {manifest['repo']}: {manifest['upgrade']}\n")

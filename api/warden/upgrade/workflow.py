@@ -138,6 +138,7 @@ def upgrade_backend(job_id: str) -> ToolBackend:
         job_id,
         RepoSpec(f"https://github.com/{row.repo}.git", row.head_sha, row.base_branch),
         sandbox_provider(),
+        edit_checks=row.arm != "plain",  # D-46
     )
     backend = UpgradeBackend(
         job_id,
@@ -223,6 +224,36 @@ Call several tools in one reply when they do not depend on each other."""
     )
 
 
+PLAIN_PLAN = """Plan:
+1. run_tests to see what fails on the new version.
+2. Fix the code: read_file, then replace_in_file (exact, unique text), or write_file for a new
+file. search_code finds code in this repository.
+3. run_tests again; repeat step 2 until it passes.
+4. git_push to branch {branch}, then finish with a short summary.
+Call several tools in one reply when they do not depend on each other."""
+
+
+def build_plain_task(row: UpgradeJob, slug: str) -> AgentTask:
+    """D-46: the plain-agent arm of the upgrade-quality eval. Same model, rules, pool and budgets
+    as Warden's task, but no preparation and none of Warden's checks: fix, run the visible tests,
+    push, stop."""
+    task = build_task(row, slug)
+    goal = f"""Renovate PR #{row.pr_number} in {row.repo} ("{row.title}") upgrades {row.packages}, \
+a new major version, and CI fails on it. Make the existing tests pass on the new version.
+
+""" + PLAIN_PLAN.format(branch=task.deliver_branch)
+    return task.model_copy(
+        update={
+            "goal": goal,
+            "progress_guard": False,
+            "advisor": None,
+            "deliver": False,
+            "deliver_title": "",
+            "deliver_pr": 0,
+        }
+    )
+
+
 @DBOS.step()
 def triage_step(trigger_json: dict[str, Any]) -> dict[str, Any]:
     """Confirm it is a Renovate major bump at the same head commit; save the job's target."""
@@ -252,8 +283,21 @@ def triage_step(trigger_json: dict[str, Any]) -> dict[str, Any]:
         release_notes=extract_release_notes(str(pr.get("body") or "")),
         repo_id=accounts.repo_id(t.repo),  # 3.6: links the job to the dashboard's repo
     )
+    row.arm = arm_for(t.repo, row.repo_id, t.installation_id)
     upgrade_db.save_upgrade_job(row)
-    return {"task": build_task(row, bump.slug).model_dump(mode="json")}
+    task = build_plain_task(row, bump.slug) if row.arm == "plain" else build_task(row, bump.slug)
+    return {"task": task.model_dump(mode="json"), "arm": row.arm}
+
+
+def arm_for(repo: str, repo_id: int | None, installation_id: int) -> str:
+    """D-46: "plain" only while the flag is on and the repo's jobs are an admin's (or the repo is
+    on the developer's allowlist); every user job runs Warden."""
+    settings = get_settings()
+    if not settings.upgrade_plain_arm:
+        return "warden"
+    if repo.lower() in settings.allowed_repos or capacity.admin_repo(repo_id, installation_id):
+        return "plain"
+    return "warden"
 
 
 @DBOS.step()
@@ -388,6 +432,10 @@ def upgrade_workflow(trigger_json: dict[str, Any]) -> dict[str, Any]:
             return {"status": "skipped", "reason": admission["reason"]}
     task = dict(triage["task"])
     task["purpose"] = admission["purpose"]  # user_jobs pool, or eval/dev for admins (D-32, D-38)
+    if triage.get("arm") == "plain":
+        # D-46: the plain agent gets none of Warden's preparation (codemod, behaviour probes,
+        # work order, advisor). Decided in triage, so a replay takes the same path.
+        return run_agent_job(task, kind="upgrade")
     task["goal"] = str(task["goal"]) + codemod_note(codemod_step())
     behaviour = _behaviour_snapshot(task)
     knowledge = knowledge_step()

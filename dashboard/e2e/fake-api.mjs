@@ -159,6 +159,7 @@ http
             },
           },
           eval_pool_per_day: 950,
+          plain_arm: true,
           sandbox: { sessions: 412, seconds: 61200, cost_usd: 6.12, credit_usd: 100, credit_remaining_usd: 93.88 },
           evals: [
             { batch: "pilot1", episodes: 48, done: 20, error: 2, running: 1, queued: 25, requests_per_episode: 41.5, started_at: "2026-12-10T08:05:00+00:00", last_finished_at: "2026-12-10T19:00:00+00:00", requests_left: 1079, days_left: 1.1 },

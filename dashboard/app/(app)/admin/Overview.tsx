@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import { Card, StatusPill } from "@/components/ui";
+import { Card, Notice, StatusPill } from "@/components/ui";
 import bench from "@/lib/benchmarks.json";
 import { when } from "@/lib/format";
 import type { AdminOverview, ProviderQuota } from "@/lib/types";
@@ -56,6 +56,13 @@ export function Overview({ data }: { data: AdminOverview }) {
   const s = data.sandbox;
   return (
     <div className="space-y-5">
+      {data.plain_arm ? (
+        <Notice tone="amber">
+          <strong>Plain-agent arm is ON (D-46).</strong> New upgrade jobs on admin repos run the plain agent (no
+          codemod, work order, probes or checks). Switch it off after the plain runs: remove
+          <code className="font-mono"> UPGRADE_PLAIN_ARM=true</code> from the VM&apos;s .env and recreate the API.
+        </Notice>
+      ) : null}
       <div className="grid gap-5 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <h2 className="text-lg font-semibold">LLM quota today</h2>

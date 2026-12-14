@@ -143,8 +143,11 @@ class SandboxBackend:
         *,
         settings: Settings | None = None,
         http: httpx.Client | None = None,
+        edit_checks: bool = True,
     ) -> None:
         self.job_id = job_id
+        # D-36 checks on edits; off for the plain-agent arm of the upgrade eval (D-46)
+        self.edit_checks = edit_checks
         self.repo = repo
         self._provider = provider
         self._settings = settings or get_settings()
@@ -328,7 +331,7 @@ class SandboxBackend:
             current = self._read_file(ReadFileArgs(path=path))
         except ToolError:
             current = ""  # a new file
-        if why := silencing_edit(current, a.content):
+        if self.edit_checks and (why := silencing_edit(current, a.content)):
             raise ToolError(silencing_message(path, why))
         self._call(lambda h: h.write(f"{REPO_DIR}/{path}", a.content))
         db.save_workspace_file(self.job_id, path, a.content)
@@ -348,7 +351,7 @@ class SandboxBackend:
                 "is unique"
             )
         updated = current.replace(a.old_text, a.new_text, 1)
-        if why := silencing_edit(current, updated):
+        if self.edit_checks and (why := silencing_edit(current, updated)):
             raise ToolError(silencing_message(path, why))
         self._call(lambda h: h.write(f"{REPO_DIR}/{path}", updated))
         db.save_workspace_file(self.job_id, path, updated)

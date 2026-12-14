@@ -139,6 +139,14 @@ def _repo(s: Session, job: UpgradeJob) -> Repo | None:
     ).first()
 
 
+def admin_repo(repo_id: int | None, installation_id: int) -> bool:
+    """Whether a repo's jobs are carried by an admin (D-46: only those may run the plain arm)."""
+    with new_session() as s:
+        repo = s.get(Repo, repo_id) if repo_id is not None else None
+        owner = owner_of_repo(s, repo, installation_id)
+        return owner is not None and owner.admin
+
+
 def repo_may_run(repo_id: int, installation_id: int) -> bool:
     """The webhook trigger's check: the repo's owner is allowed (not waitlisted or blocked)."""
     with new_session() as s:

@@ -188,6 +188,9 @@ class UpgradeJob(Base):
     queue_reason: Mapped[str | None] = mapped_column(Text, default=None)
     # The quota pool the admitted job draws on: user_jobs, or eval_dev for admins (D-38).
     pool: Mapped[str | None] = mapped_column(String(16), default=None)
+    # D-46: which arm of the upgrade-quality eval ran this job ("warden", or "plain": fix, run the
+    # visible tests, push, stop). Decided once in triage; a job keeps it for life.
+    arm: Mapped[str] = mapped_column(String(8), server_default="warden", default="warden")
     # The account the job is charged to: whoever switched the repo on (D-32, per person).
     account_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("accounts.id", ondelete="SET NULL"), default=None

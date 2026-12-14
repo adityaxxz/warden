@@ -98,6 +98,7 @@ def overview(admin: CurrentAdmin) -> dict[str, Any]:
     return {
         "quota": get_router().ledger.report(),
         "eval_pool_per_day": settings.gemini_daily_requests_eval_dev,
+        "plain_arm": settings.upgrade_plain_arm,  # D-46: warn while new admin jobs run plain
         "sandbox": {
             "sessions": usage.sessions,
             "seconds": usage.seconds,

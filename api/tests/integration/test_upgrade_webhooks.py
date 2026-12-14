@@ -1248,3 +1248,62 @@ def test_a_rejected_pr_is_final_and_the_wrap_up_does_not_ask_again(
     assert _result(world.job_id)["status"] == "failed"
     assert world.github.count("pulls") == 0
     assert len(approvals_db.for_job(world.job_id)) == 1  # asked once, never again
+
+
+def test_the_plain_arm_fixes_pushes_and_stops_with_none_of_wardens_help(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-46: with the flag on, an admin repo's new job runs the plain agent: no codemod or work
+    order, no edit checks (a `@ts-ignore` edit is accepted), and it may finish without a PR."""
+    monkeypatch.setenv("UPGRADE_PLAIN_ARM", "true")
+    get_settings.cache_clear()
+    silenced = "// @ts-ignore\nfor (const issue of err.issues) {}\n"
+    _script(
+        [
+            tool_reply("run_tests", "c1"),
+            tool_reply("write_file", "c2", path="src/errors.ts", content=silenced),
+            tool_reply("run_tests", "c3"),
+            tool_reply("git_push", "c4", branch=BRANCH),
+            tool_reply("finish", "c5", status="succeeded", summary="tests pass"),
+        ]
+    )
+    assert (
+        _post(failing_renovate_suite(sha=world.sha), "check_suite")["result"] == "upgrade_started"
+    )
+    result = _result(world.job_id)
+    assert result["status"] == "succeeded", result
+
+    row = upgrade_db.get_upgrade_job(world.job_id)
+    assert row is not None and row.arm == "plain"
+    gh = world.github
+    assert (gh.count("commits"), gh.count("pulls")) == (1, 0)  # pushed, no pull request
+    pushed = upgrade_db.latest_push(world.job_id, BRANCH)
+    assert pushed is not None and gh.trees[gh.commits[pushed]["tree"]]["src/errors.ts"] == silenced
+    actions = [r.action for r in list_audit(world.job_id)]
+    assert "codemod" not in actions and "behaviour" not in actions
+    writes = [r for r in list_audit(world.job_id) if r.action == "write_file"]
+    assert writes and writes[0].decision == "allow" and "wrote" in (writes[0].result or "")
+
+
+def test_the_plain_arm_never_reaches_a_users_repo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """D-46: the flag only changes jobs on admin (or allowlisted) repos."""
+    monkeypatch.setenv("UPGRADE_PLAIN_ARM", "true")
+    monkeypatch.setenv("REPO_ALLOWLIST", "")
+    get_settings.cache_clear()
+    try:
+
+        def not_admin(repo_id: int | None, installation_id: int) -> bool:
+            return False
+
+        def admin(repo_id: int | None, installation_id: int) -> bool:
+            return True
+
+        monkeypatch.setattr(capacity, "admin_repo", not_admin)
+        assert upgrade.arm_for("someone/app", 1, 2) == "warden"
+        monkeypatch.setattr(capacity, "admin_repo", admin)
+        assert upgrade.arm_for("adityaxxz/warden-demo-zod", 1, 2) == "plain"
+        monkeypatch.setenv("UPGRADE_PLAIN_ARM", "false")
+        get_settings.cache_clear()
+        assert upgrade.arm_for("adityaxxz/warden-demo-zod", 1, 2) == "warden"
+    finally:
+        get_settings.cache_clear()

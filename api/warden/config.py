@@ -115,6 +115,10 @@ class Settings(BaseSettings):
     upgrade_item_phase: bool = False
     # D-40 behaviour snapshot: probe the app on the old and new version before the agent starts.
     upgrade_behaviour_snapshot: bool = True
+    # D-46: the upgrade-quality eval's plain-agent arm. While on, NEW jobs on repos an admin
+    # switched on run as the plain agent (no codemod, work order, probes, edit checks or delivery
+    # rules); user repos never do. Switch only while no upgrade job runs; switch back afterwards.
+    upgrade_plain_arm: bool = False
     agent_max_output_tokens: int = 1_024
     # Tool output is cut to this many characters before it goes back to the model.
     agent_tool_output_chars: int = 4_000
