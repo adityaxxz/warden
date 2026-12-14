@@ -40,6 +40,19 @@ export function when(iso: string | null): string {
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}, ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} IST`;
 }
 
+/** "15:10 IST", for events on a day already shown. */
+export function clock(iso: string): string {
+  const d = ist(iso);
+  return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} IST`;
+}
+
+/** Whether two instants fall on the same calendar day in IST. */
+export function sameDay(a: string, b: string): boolean {
+  const x = ist(a);
+  const y = ist(b);
+  return x.getUTCFullYear() === y.getUTCFullYear() && x.getUTCMonth() === y.getUTCMonth() && x.getUTCDate() === y.getUTCDate();
+}
+
 /** "9 Dec 2026, 15:10 IST", for snapshots and other dates that may be older than this year. */
 export function whenFull(iso: string): string {
   const d = ist(iso);

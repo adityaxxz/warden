@@ -46,6 +46,25 @@ test("a repository can be enabled and its effective policy shown", async ({ page
   await expect(page.getByText("# Warden preset: standard")).toBeVisible();
 });
 
+test("the timeline reads as events: grouped routine steps, highlights and a key-events filter", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/jobs/job-1");
+  await expect(page.getByText("Blocked: push")).toBeVisible();
+  await expect(page.getByText("no-push-main")).toBeVisible();
+  await expect(page.getByText("Edited 2 files: src/errors.ts, src/parse.ts")).toBeVisible(); // folded
+  await expect(page.getByText("Read 2 files")).toBeVisible();
+  await expect(page.getByText("Pushed the fix to warden/zod-v4")).toBeVisible();
+  await expect(page.getByText("Asked to open the pull request")).toBeVisible();
+  await expect(page.getByText("TypeScript errors: 3 in 2 files (tests did not run):", { exact: true })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Timeline totals" })).toContainText("2 test runs, last passed");
+  await page.getByText("Key events only").click();
+  await expect(page.getByText("Read 2 files")).toHaveCount(0);
+  await expect(page.getByText("Blocked: push")).toBeVisible();
+  await page.getByText("Key events only").click();
+  await page.getByText("Show output").first().click();
+  await expect(page.getByText("Property 'errors' does not exist")).toBeVisible();
+});
+
 test("a pending approval is approved from the job page", async ({ page }) => {
   await signIn(page);
   await page.goto("/jobs");

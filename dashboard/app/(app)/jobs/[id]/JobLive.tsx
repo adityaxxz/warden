@@ -2,10 +2,12 @@
 
 import { useEffect, useState } from "react";
 
-import { Card, Notice, Pill, StatusPill, buttonPrimary, buttonSecondary } from "@/components/ui";
+import { Card, Notice, StatusPill, buttonPrimary, buttonSecondary } from "@/components/ui";
 import { apiFetch } from "@/lib/client";
 import { LIVE_STATUSES, upgradeLabel, when } from "@/lib/format";
-import type { Approval, AuditRow, JobDetail, JobDiff } from "@/lib/types";
+import type { Approval, JobDetail, JobDiff } from "@/lib/types";
+
+import { Timeline } from "./Timeline";
 
 const POLL_MS = 4000;
 
@@ -145,33 +147,6 @@ function DecisionCard({ approval }: { approval: Approval }) {
       <p className="mt-1 font-mono text-sm">{approval.summary || approval.tool}</p>
       {approval.note ? <p className="mt-1 text-sm">&ldquo;{approval.note}&rdquo;</p> : null}
     </section>
-  );
-}
-
-const DECISION_TONE = { allow: "green", ask: "amber", deny: "red" } as const;
-
-function Timeline({ audit, createdAt }: { audit: AuditRow[]; createdAt: string | null }) {
-  return (
-    <Card>
-      <h2 className="text-lg font-semibold">Timeline</h2>
-      <ol className="mt-4 space-y-3">
-        <li className="text-sm">
-          <span className="font-mono text-xs text-muted">{when(createdAt)}</span> · triage: Renovate major bump confirmed
-        </li>
-        {audit.map((a, i) => (
-          <li key={`${a.ts}-${i}`} className="border-l-2 border-line pl-3 text-sm">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono font-semibold">{a.action}</span>
-              {a.decision ? <Pill tone={DECISION_TONE[a.decision]}>{a.decision}</Pill> : null}
-              {a.rule_id ? <code className="font-mono text-xs text-muted">{a.rule_id}</code> : null}
-              <span className="font-mono text-xs text-muted">step {a.step} · {a.actor}</span>
-            </div>
-            {a.result ? <p className="mt-1 whitespace-pre-wrap break-words text-xs text-muted">{a.result.slice(0, 400)}</p> : null}
-          </li>
-        ))}
-        {audit.length === 0 ? <li className="text-sm text-muted">No tool calls yet.</li> : null}
-      </ol>
-    </Card>
   );
 }
 
