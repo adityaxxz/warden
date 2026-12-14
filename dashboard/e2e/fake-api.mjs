@@ -59,7 +59,7 @@ const summary = {
 };
 const detail = () => ({
   ...summary,
-  updated_at: null, error: null, policy_hash: "3f9a0c1d2e", renovate_pr_url: "https://github.com/tester/app-a/pull/7",
+  updated_at: null, error: null, policy_hash: "3f9a0c1d2e", policy_source: "standard", renovate_pr_url: "https://github.com/tester/app-a/pull/7",
   delivered_pr_url: null, steps: [], can_decide: approval.status === "pending",
   audit: [
     { step: 0, actor: "system", action: "codemod", decision: null, rule_id: null, result: "exit 0; changed 2 files under src/: src/errors.ts, src/parse.ts", ts: "2026-12-09T09:41:00Z" },

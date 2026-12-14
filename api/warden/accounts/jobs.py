@@ -9,16 +9,19 @@ looks exactly like a job that does not exist.
 import json
 import re
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from dbos import DBOS
 from pydantic import BaseModel
 from sqlalchemy import Select, func, or_, select, update
 
+from warden.accounts.presets import PRESETS
 from warden.accounts.tenant import Viewer, scoped_session, visible_installations
 from warden.config import get_settings
 from warden.db.models import Approval, AuditLog, Job, UpgradeJob, WorkspaceFile
 from warden.db.sandbox import sandbox_usage
+from warden.policy.loader import NO_POLICY_HASH
+from warden.policy.loader import policy_hash as hash_policy
 
 _URL = re.compile(r"https://github\.com/\S+/pull/\d+")
 
@@ -89,10 +92,30 @@ class JobTotals(BaseModel):
     model: str | None
 
 
+# A job with no committed .warden/policy.yaml enforces its repo's preset, whose exact text it
+# hashed; so the hash names the preset. Anything else came from a committed file.
+_PRESET_BY_HASH = {hash_policy(text): name for name, text in PRESETS.items()}
+
+
+def policy_source(h: str | None) -> Literal["standard", "strict", "file", "none"] | None:
+    if h is None:
+        return None
+    if h == NO_POLICY_HASH:
+        return "none"
+    preset = _PRESET_BY_HASH.get(h)
+    if preset == "standard":
+        return "standard"
+    if preset == "strict":
+        return "strict"
+    return "file"
+
+
 class JobDetail(JobSummary):
     updated_at: datetime | None
     error: str | None
     policy_hash: str | None
+    # Which policy the hash is, in words: a preset's exact text, no policy, or a committed file.
+    policy_source: Literal["standard", "strict", "file", "none"] | None = None
     renovate_pr_url: str | None
     delivered_pr_url: str | None
     steps: list[StepView]
@@ -255,6 +278,7 @@ def get_job(viewer: Viewer, job_id: str) -> JobDetail | None:
         updated_at=job.updated_at if job else None,
         error=job.error if job else None,
         policy_hash=job.policy_hash if job else None,
+        policy_source=policy_source(job.policy_hash if job else None),
         renovate_pr_url=f"https://github.com/{up.repo}/pull/{up.pr_number}" if up else None,
         delivered_pr_url=delivered,
         steps=_steps(job_id),

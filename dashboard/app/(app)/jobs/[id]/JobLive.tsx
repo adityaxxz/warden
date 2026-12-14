@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { Card, Notice, StatusPill, buttonPrimary, buttonSecondary } from "@/components/ui";
 import { apiFetch } from "@/lib/client";
@@ -40,14 +40,7 @@ export function JobLive({ initial, staticDiff }: { initial: JobDetail; staticDif
           <StatusPill status={job.status} />
           {live ? <span className="text-xs text-muted">Updates every few seconds</span> : null}
         </div>
-        <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted">
-          {job.repo ? <span className="font-mono">{job.repo}</span> : null}
-          {job.renovate_pr_url ? <a className="text-accent underline" href={job.renovate_pr_url}>Renovate PR #{job.pr_number}</a> : null}
-          <span>Started {when(job.created_at)}</span>
-          {job.totals.model ? <span>Model {job.totals.model}</span> : null}
-          {job.policy_hash ? <span>Policy <code className="font-mono">{job.policy_hash.slice(0, 10)}</code></span> : null}
-          {job.delivered_pr_url ? <a className="font-semibold text-accent underline" href={job.delivered_pr_url}>Fix PR</a> : null}
-        </p>
+        <JobFacts job={job} />
       </header>
 
       {stale ? <Notice tone="grey">Lost contact with Warden&apos;s API; showing the last update.</Notice> : null}
@@ -227,5 +220,47 @@ function Changes({ jobId, initial }: { jobId: string; initial?: JobDiff }) {
         </div>
       )}
     </Card>
+  );
+}
+
+const POLICY_LABEL: Record<NonNullable<JobDetail["policy_source"]>, string> = {
+  standard: "Standard preset",
+  strict: "Strict preset",
+  file: "Custom .warden/policy.yaml",
+  none: "None (changes refused)",
+};
+
+// The facts under the job title: label over value, thin dividers, no motion.
+function JobFacts({ job }: { job: JobDetail }) {
+  const facts: { label: string; value: ReactNode }[] = [];
+  if (job.repo) {
+    facts.push({
+      label: "Repository",
+      value: <a href={`https://github.com/${job.repo}`} className="font-mono text-ink hover:text-accent hover:underline">{job.repo}</a>,
+    });
+  }
+  if (job.renovate_pr_url) {
+    facts.push({ label: "Renovate PR", value: <a href={job.renovate_pr_url} className="font-semibold text-accent hover:underline">#{job.pr_number}</a> });
+  }
+  facts.push({ label: "Started", value: when(job.created_at) });
+  if (job.policy_source) {
+    facts.push({
+      label: "Policy",
+      // The fingerprint (sha256 of the exact rules) stays one hover away, for audits.
+      value: <span title={job.policy_hash ? `Fingerprint ${job.policy_hash.slice(0, 12)}: the exact rules this job enforced` : undefined}>{POLICY_LABEL[job.policy_source]}</span>,
+    });
+  }
+  if (job.delivered_pr_url) {
+    facts.push({ label: "Fix", value: <a href={job.delivered_pr_url} className="font-semibold text-accent hover:underline">Fix PR</a> });
+  }
+  return (
+    <dl className="mt-3 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line text-sm sm:grid-cols-[repeat(auto-fit,minmax(9rem,1fr))]">
+      {facts.map((f) => (
+        <div key={f.label} className="min-w-0 bg-card px-4 py-2.5">
+          <dt className="text-xs text-muted">{f.label}</dt>
+          <dd className="mt-0.5 truncate text-ink">{f.value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }

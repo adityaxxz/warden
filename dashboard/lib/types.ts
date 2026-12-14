@@ -131,6 +131,7 @@ export type JobDetail = JobSummary & {
   updated_at: string | null;
   error: string | null;
   policy_hash: string | null;
+  policy_source?: "standard" | "strict" | "file" | "none" | null;
   renovate_pr_url: string | null;
   delivered_pr_url: string | null;
   steps: Step[];

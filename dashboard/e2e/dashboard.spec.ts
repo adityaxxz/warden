@@ -94,6 +94,11 @@ test("a repository can be enabled and its effective policy shown", async ({ page
 test("the back button on a job page returns to the jobs list", async ({ page }) => {
   await signIn(page);
   await page.goto("/jobs/job-1");
+  // The facts under the title: the policy in words (fingerprint on hover), no model name.
+  await expect(page.getByText("Standard preset")).toBeVisible();
+  await expect(page.getByText("Standard preset")).toHaveAttribute("title", /Fingerprint 3f9a0c1d2e/);
+  await expect(page.getByRole("link", { name: "#7" })).toHaveAttribute("href", /pull\/7$/);
+  await expect(page.getByText(/^Model /)).toHaveCount(0);
   await page.getByRole("link", { name: "Back to all jobs" }).click();
   await expect(page).toHaveURL(/\/jobs$/);
   await expect(page.getByRole("heading", { name: "Jobs", level: 1 })).toBeVisible();
