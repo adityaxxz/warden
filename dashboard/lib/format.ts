@@ -22,13 +22,28 @@ export const FINISHED_STATUSES = new Set(["succeeded", "failed", "skipped", "bud
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** "9 Dec, 09:40 UTC". Formatted by hand so the server and every browser print the same text
- * (locale data differs between Node and browsers, which breaks hydration). */
+// Every time on the dashboard is shown in India Standard Time (UTC+5:30, no daylight saving).
+const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
+
+function ist(iso: string): Date {
+  // Shift the instant, then read it with the UTC getters: the same text on the server and in
+  // every browser (locale formatting differs between Node and browsers and breaks hydration).
+  return new Date(new Date(iso).getTime() + IST_OFFSET_MS);
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** "9 Dec, 15:10 IST" */
 export function when(iso: string | null): string {
   if (!iso) return "not yet";
-  const d = new Date(iso);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}, ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+  const d = ist(iso);
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}, ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} IST`;
+}
+
+/** "9 Dec 2026, 15:10 IST", for snapshots and other dates that may be older than this year. */
+export function whenFull(iso: string): string {
+  const d = ist(iso);
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} IST`;
 }
 
 /** "zod 3.25.76 -> 4.6.7" becomes "zod 3 → 4". */

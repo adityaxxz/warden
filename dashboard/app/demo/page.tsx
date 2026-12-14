@@ -3,6 +3,7 @@ import Link from "next/link";
 import { JobLive } from "@/app/(app)/jobs/[id]/JobLive";
 import { Logo } from "@/components/Logo";
 import snapshot from "@/lib/demo/job.json";
+import { whenFull } from "@/lib/format";
 import type { JobDetail, JobDiff } from "@/lib/types";
 
 export const metadata = {
@@ -37,7 +38,7 @@ export default function Demo() {
         </p>
         <p className="mt-2 text-sm text-muted">
           This repository was held out: Warden was never tuned on it. Snapshot taken{" "}
-          {new Date(snapshot.exported_at).toUTCString()}.
+          {whenFull(snapshot.exported_at)}.
         </p>
       </section>
       <JobLive initial={job} staticDiff={diff} />

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Logo } from "@/components/Logo";
 import { Card } from "@/components/ui";
 import data from "@/lib/benchmarks.json";
+import { whenFull } from "@/lib/format";
 
 export const metadata = {
   title: "Benchmarks · Warden",
@@ -52,7 +53,7 @@ export default function Benchmarks() {
       <h1 className="text-3xl font-semibold">Benchmarks</h1>
       <p className="mt-2 max-w-3xl text-muted">
         Measured on free tiers, reported as ranges with their setup named, never best runs. Each
-        section links to its full report. Snapshot taken {new Date(data.exported_at).toUTCString()}.
+        section links to its full report. Snapshot taken {whenFull(data.exported_at)}.
       </p>
 
       <div className="mt-8 space-y-6">

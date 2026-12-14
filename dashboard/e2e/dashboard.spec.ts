@@ -26,7 +26,7 @@ test("the sidebar shows today's jobs and the high-demand notice", async ({ page,
   await page.reload();
   const card = page.getByRole("region", { name: "Jobs today" });
   await expect(card).toContainText("Jobs today: 1 of 1");
-  await expect(card).toContainText("Resets 10 Dec");
+  await expect(card).toContainText("Resets 10 Dec, 13:30 IST"); // 08:00 UTC shown in IST
   await expect(page.getByRole("status").filter({ hasText: "High demand" })).toBeVisible();
 });
 
