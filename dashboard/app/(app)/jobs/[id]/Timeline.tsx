@@ -236,6 +236,14 @@ export function remainder(result: string | null, detail: string | undefined): st
   if (!detail) return text;
   const at = text.indexOf(detail);
   if (at === 0 || (at > 0 && !text.slice(0, at).trim())) return text.slice(at + detail.length).trim();
+  // The summary is one of the output's lines further down (a failed test run's "TypeScript
+  // errors: 9 in 7 files" sits under "FAILED (exit code 1)"): drop just that line.
+  const lines = text.split("\n");
+  const line = lines.findIndex((l) => l.trim() === detail.trim());
+  if (line >= 0) {
+    lines.splice(line, 1);
+    return lines.join("\n").trim();
+  }
   return text;
 }
 

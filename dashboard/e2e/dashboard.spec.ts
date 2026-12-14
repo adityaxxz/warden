@@ -112,6 +112,10 @@ test("the timeline reads as events: grouped routine steps, highlights and a key-
   await page.getByText("Key events only").click();
   await page.getByText("Show output").first().click();
   await expect(page.getByText("Property 'errors' does not exist")).toBeVisible();
+  // the summary line shown above is not repeated inside the output
+  const output = page.locator("pre").filter({ hasText: "Property 'errors' does not exist" });
+  await expect(output).toContainText("FAILED (exit code 1)");
+  await expect(output).not.toContainText("TypeScript errors: 3 in 2 files");
 });
 
 test("a pending approval is approved from the job page", async ({ page }) => {
