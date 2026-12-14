@@ -13,7 +13,7 @@ export const metadata = { title: "Job · Warden" };
 export default function JobPage({ params }: PageProps<"/jobs/[id]">) {
   return (
     <>
-      <nav aria-label="Breadcrumb" className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <nav aria-label="Back" className="mb-5">
         <Link
           href="/jobs"
           aria-label="Back to all jobs"
@@ -24,11 +24,6 @@ export default function JobPage({ params }: PageProps<"/jobs/[id]">) {
           </svg>
           All jobs
         </Link>
-        <span className="text-sm text-muted">
-          <Link href="/jobs" className="underline-offset-2 hover:text-accent hover:underline">Jobs</Link>
-          <span aria-hidden="true" className="mx-1.5">/</span>
-          <span aria-current="page" className="text-ink">This job</span>
-        </span>
       </nav>
       <Suspense fallback={<p className="text-muted">Loading the job…</p>}>
         <JobBody params={params} />
