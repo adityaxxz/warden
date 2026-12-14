@@ -26,6 +26,9 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import silencing  # noqa: E402  (D-47 amendment: the sibling counting script)
+
 ROOT = Path(__file__).resolve().parents[2]
 TAG = re.compile(r"^\[([A-Z]\d+)\]")
 
@@ -146,6 +149,7 @@ def main() -> None:
         shutil.copytree(hidden / "reference", work, dirs_exist_ok=True)
         reference = run_phase("reference", work, expected)
         phases.append(reference)
+    silenced: dict[str, str] = {}
     for cand in map(Path, args.candidate):
         shutil.rmtree(work / "src")
         shutil.copytree(pristine, work / "src")
@@ -154,6 +158,8 @@ def main() -> None:
         meta = cand / ".warden-job.json"
         arm = json.loads(meta.read_text(encoding="utf-8")).get("arm", "warden") if meta.exists() else "?"
         phases.append(run_phase(f"{cand.name} [{arm}]", work, expected))
+        # D-47 amendment: how much of the candidate silences the compiler instead of fixing it
+        silenced[phases[-1].name] = silencing.summary(silencing.count(pristine, cand / "src"))
     shutil.rmtree(pristine, ignore_errors=True)
 
     print(f"\n## {manifest['repo']}: {manifest['upgrade']}\n")
@@ -171,6 +177,8 @@ def main() -> None:
             f"\n{p.name}: visible {'green' if p.visible_ok() else 'RED'}, "
             f"hidden {'green' if p.hidden_ok() else 'RED'}, breaks passing {fixed}/{len(breaks)}"
         )
+        if p.name in silenced:
+            print(f"  {silenced[p.name]}")
 
     acceptance = (
         old.visible_ok()

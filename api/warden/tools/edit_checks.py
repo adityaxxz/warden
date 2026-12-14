@@ -56,3 +56,32 @@ def silencing_message(path: str, why: str) -> str:
         "differently: find the cause (often on a line above, such as a route path or a schema) "
         "in the guide section the work order gives, and fix that instead."
     )
+
+
+def silencing_report(old: str, new: str) -> list[str]:
+    """Every way the change from `old` to `new` hides compiler errors, for scoring a finished fix
+    (D-47 amendment): one entry per suppression added (`@ts-ignore`, `as any`, `: any`, ...) and per
+    changed line whose only change is a type argument or a cast. Unlike `silencing_edit`, which
+    judges one edit as it is made, this counts across a whole pushed file, so a fix that both
+    repairs some code and silences other code still shows the silencing."""
+    counted: list[str] = []
+    before, after = _SUPPRESSION.findall(old), _SUPPRESSION.findall(new)
+    for token in dict.fromkeys(after):  # each kind, as often as it was added
+        added = after.count(token) - before.count(token)
+        counted += [_SPACE.sub(" ", token).strip()] * max(0, added)
+    old_lines, new_lines = old.splitlines(), new.splitlines()
+    matcher = difflib.SequenceMatcher(a=old_lines, b=new_lines, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag != "replace" or i2 - i1 != j2 - j1:
+            continue
+        for before, after in zip(old_lines[i1:i2], new_lines[j1:j2], strict=True):
+            if _bare(before) == _bare(after) or _SUPPRESSION.search(after):
+                continue
+            without_types = _TYPE_ARGS.sub("", after)
+            if _bare(without_types) == _bare(before):
+                counted.append("type argument only")
+            elif _bare(_CAST.sub("", after)) == _bare(before):
+                counted.append("cast only")
+            elif _bare(_CAST.sub("", without_types)) == _bare(before):
+                counted.append("type argument and cast only")
+    return counted

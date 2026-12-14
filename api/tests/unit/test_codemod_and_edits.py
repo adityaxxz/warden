@@ -87,3 +87,21 @@ def test_replace_in_file_is_covered_by_write_file_rules_and_policy_protection() 
     assert src_edit.outcome == "allow"
     policy_edit = evaluate(POLICY, "replace_in_file", {"path": ".warden/policy.yaml"}, ctx)
     assert (policy_edit.outcome, policy_edit.rule_id) == ("deny", "builtin:protect-policy")
+
+
+def test_the_silencing_report_counts_what_a_whole_fix_hides() -> None:
+    from warden.tools.edit_checks import silencing_report
+
+    old = "const a = f(x);\nconst b = g(y);\nconst c = h(z);\nreturn a;\n"
+    new = (
+        "// @ts-ignore\nconst a = f(x);\n"  # a suppression
+        "const b = g(y) as any;\n"  # another suppression
+        "const c = h<Foo>(z);\n"  # a type argument only
+        "return a.issues;\n"  # a real change: not counted
+    )
+    assert sorted(silencing_report(old, new)) == sorted(
+        ["@ts-ignore", "as any", "type argument only"]
+    )
+    assert silencing_report(old, old) == []
+    assert silencing_report("// @ts-ignore\nx\n", "// @ts-ignore\ny\n") == []  # already there
+    assert silencing_report("", "const v = w as Bar;\n") == []  # a new file's casts are not edits
