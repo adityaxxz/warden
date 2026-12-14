@@ -91,6 +91,14 @@ test("a repository can be enabled and its effective policy shown", async ({ page
   await expect(page.getByText("# Warden preset: standard")).toBeVisible();
 });
 
+test("the back button on a job page returns to the jobs list", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/jobs/job-1");
+  await page.getByRole("link", { name: "Back to all jobs" }).click();
+  await expect(page).toHaveURL(/\/jobs$/);
+  await expect(page.getByRole("heading", { name: "Jobs", level: 1 })).toBeVisible();
+});
+
 test("the timeline reads as events: grouped routine steps, highlights and a key-events filter", async ({ page }) => {
   await signIn(page);
   await page.goto("/jobs/job-1");
