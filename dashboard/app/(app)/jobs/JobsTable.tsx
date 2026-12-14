@@ -58,7 +58,7 @@ export function JobsTable({ jobs, approvals }: { jobs: JobSummary[]; approvals: 
       ) : shown.length === 0 ? (
         <p className="text-sm text-muted">No jobs in this view.</p>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-line bg-card">
+        <div className="relative overflow-x-auto rounded-lg border border-line bg-card">
           <table className="w-full min-w-[640px] text-left text-sm">
             <caption className="sr-only">Upgrade jobs, newest first</caption>
             <thead>

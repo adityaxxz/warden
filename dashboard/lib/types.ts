@@ -151,3 +151,41 @@ export type JobDetail = JobSummary & {
 
 export type FileDiff = { path: string; status: "modified" | "added"; diff: string; truncated: boolean };
 export type JobDiff = { files: FileDiff[]; full_diff_url: string | null };
+
+// GET /admin/overview (4.3)
+export type UsedLimit = { used: number; limit: number | null };
+export type PoolUse = { requests?: { used: number; reserved: number; remaining: number } };
+export type ProviderQuota = {
+  day: { requests: UsedLimit; tokens: UsedLimit; resets_at: string; reset_timezone: string };
+  minute: { requests: UsedLimit; tokens: UsedLimit };
+  pools: Record<string, PoolUse>;
+  blocked_until: string | null;
+};
+export type EvalBatch = {
+  batch: string;
+  episodes: number;
+  done: number;
+  error: number;
+  running: number;
+  queued: number;
+  requests_per_episode: number | null;
+  started_at: string | null;
+  last_finished_at: string | null;
+  requests_left: number;
+  days_left: number;
+};
+export type AdminOverview = {
+  quota: Record<string, ProviderQuota>;
+  eval_pool_per_day: number;
+  sandbox: { sessions: number; seconds: number; cost_usd: number; credit_usd: number; credit_remaining_usd: number };
+  evals: EvalBatch[];
+  jobs: JobSummary[];
+};
+export type RetryEstimate = {
+  batch: string;
+  new_batch: string;
+  episodes: number;
+  estimated_requests: number;
+  queued: number;
+  confirm_needed: boolean;
+};

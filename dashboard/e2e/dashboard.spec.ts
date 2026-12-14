@@ -89,7 +89,7 @@ test("the admin page is a 404 for users and manages accounts for admins", async 
   const row = page.getByRole("row", { name: /newcomer/ });
   await expect(row.getByText("Waitlist", { exact: true })).toBeVisible();
   await page.getByRole("tab", { name: /Waitlisted/ }).click();
-  await expect(page.getByRole("row", { name: /tester/ })).toHaveCount(0);
+  await expect(page.getByRole("table", { name: "Accounts" }).getByRole("row", { name: /tester/ })).toHaveCount(0);
   await page.getByRole("tab", { name: /All/ }).click();
   await page.getByRole("button", { name: "Allow newcomer" }).click();
   await expect(row.getByText("Allowed", { exact: true })).toBeVisible();
@@ -156,4 +156,31 @@ test("an MCP token is shown once, listed by its prefix, and revoked", async ({ p
   await expect(row).toContainText("never used");
   await row.getByRole("button", { name: "Revoke" }).click();
   await expect(page.getByText("No tokens yet.")).toBeVisible();
+});
+
+test("the admin overview shows quota, sandbox credit and eval progress; a retry needs a confirm", async ({ page, request }) => {
+  await request.post("http://localhost:8001/__as-admin");
+  await signIn(page);
+  await page.goto("/admin");
+  await expect(page.getByRole("meter", { name: "Evals and dev" })).toHaveAttribute("aria-valuenow", "612");
+  await expect(page.getByText("$93.88")).toBeVisible();
+  const row = page.getByRole("row", { name: /pilot1/ });
+  await expect(row).toContainText("22 / 48");
+  await expect(row).toContainText("~1.1 days");
+  await row.getByRole("button", { name: "Retry errored" }).click();
+  const confirm = page.getByRole("alertdialog", { name: "Confirm the retry" });
+  await expect(confirm).toContainText("83 Gemini requests");
+  await confirm.getByRole("button", { name: "Confirm and queue" }).click();
+  await expect(page.getByRole("status")).toContainText("Queued 2 episodes as batch pilot1-retry");
+});
+
+test("no page is wider than the screen (a phone would zoom out and misplace taps)", async ({ page, request }) => {
+  await request.post("http://localhost:8001/__as-admin");
+  await signIn(page);
+  for (const path of ["/", "/demo", "/benchmarks", "/repos", "/jobs", "/jobs/job-1", "/settings", "/admin"]) {
+    await page.goto(path);
+    await page.waitForLoadState("networkidle");
+    const [inner, scroll] = await page.evaluate(() => [innerWidth, document.documentElement.scrollWidth]);
+    expect(scroll, path).toBeLessThanOrEqual(inner);
+  }
 });

@@ -110,3 +110,53 @@ def production_evidence() -> dict[str, Any]:
             for d, r, a, who, n in rows
         ],
     }
+
+
+def progress() -> list[dict[str, Any]]:
+    """Each batch with its counts per status, requests per finished episode, and when it ran."""
+    with new_session() as s:
+        rows = s.execute(
+            select(
+                EvalEpisode.batch,
+                func.count().label("episodes"),
+                func.count().filter(EvalEpisode.status == "done").label("done"),
+                func.count().filter(EvalEpisode.status == "error").label("error"),
+                func.count().filter(EvalEpisode.status == "running").label("running"),
+                func.count().filter(EvalEpisode.status == "queued").label("queued"),
+                func.avg(EvalEpisode.result["requests"].as_integer())
+                .filter(EvalEpisode.status == "done")
+                .label("requests_per_episode"),
+                func.min(EvalEpisode.created_at).label("started_at"),
+                func.max(EvalEpisode.finished_at).label("last_finished_at"),
+            )
+            .group_by(EvalEpisode.batch)
+            .order_by(func.min(EvalEpisode.created_at).desc())
+        ).all()
+    return [
+        {
+            "batch": r.batch,
+            "episodes": r.episodes,
+            "done": r.done,
+            "error": r.error,
+            "running": r.running,
+            "queued": r.queued,
+            "requests_per_episode": round(float(r.requests_per_episode), 1)
+            if r.requests_per_episode is not None
+            else None,
+            "started_at": r.started_at.isoformat() if r.started_at else None,
+            "last_finished_at": r.last_finished_at.isoformat() if r.last_finished_at else None,
+        }
+        for r in rows
+    ]
+
+
+def errored_specs(batch: str) -> list[dict[str, Any]]:
+    """The specs of a batch's episodes that ended in `error`, oldest first."""
+    with new_session() as s:
+        return list(
+            s.scalars(
+                select(EvalEpisode.spec)
+                .where(EvalEpisode.batch == batch, EvalEpisode.status == "error")
+                .order_by(EvalEpisode.id)
+            ).all()
+        )

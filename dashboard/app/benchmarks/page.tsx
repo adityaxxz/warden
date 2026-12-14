@@ -67,7 +67,7 @@ export default function Benchmarks() {
             episode with 95% confidence intervals from a bootstrap over scenarios.
           </p>
           {ruleEval ? (
-            <div className="mt-4 overflow-x-auto">
+            <div className="mt-4 relative overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-line">
@@ -108,7 +108,7 @@ export default function Benchmarks() {
             <Source path={data.upgrade.source} />
           </div>
           <p className="mt-2 text-sm text-muted">{data.upgrade.setup}. Three runs per repository.</p>
-          <div className="mt-4 overflow-x-auto">
+          <div className="mt-4 relative overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="border-b border-line">

@@ -94,8 +94,8 @@ export function UsersAdmin({ initial }: { initial: AdminAccounts }) {
         ))}
       </div>
 
-      <div className="overflow-x-auto rounded-lg border border-line bg-card">
-        <table className="w-full min-w-[1000px] text-left text-sm">
+      <div className="relative overflow-x-auto rounded-lg border border-line bg-card">
+        <table aria-label="Accounts" className="w-full min-w-[1000px] text-left text-sm">
           <caption className="sr-only">Accounts that have signed in to Warden</caption>
           <thead>
             <tr className="border-b border-line text-muted">

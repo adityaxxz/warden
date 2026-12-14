@@ -109,7 +109,7 @@ export default function Landing() {
             <ol className="mt-4 flex flex-col gap-2 text-sm md:flex-row md:items-stretch">
               {ARCH.map(([title, text], i) => (
                 <li key={title} className="flex flex-1 items-stretch gap-2">
-                  <div className="flex-1 rounded-md border border-line bg-bg p-3">
+                  <div className="flex-1 rounded-md border border-line bg-ground p-3">
                     <p className="font-semibold">{title}</p>
                     <p className="mt-1 text-muted">{text}</p>
                   </div>
@@ -140,7 +140,7 @@ export default function Landing() {
 
         <section id="benchmarks" className="mx-auto max-w-6xl px-4 py-12">
           <h2 className="text-2xl font-semibold">Benchmarks</h2>
-          <div className="mt-6 overflow-x-auto rounded-lg border border-line bg-card">
+          <div className="mt-6 relative overflow-x-auto rounded-lg border border-line bg-card">
             <table className="w-full text-left text-sm">
               <caption className="px-5 pt-4 text-left text-muted">
                 Breaking changes fixed, scored on hidden tests the agent never sees.

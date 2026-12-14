@@ -90,6 +90,64 @@ def list_batches(admin: CurrentAdmin) -> dict[str, Any]:
     return {"batches": store.batches()}
 
 
+EPISODE_REQUESTS_GUESS = 40  # requests per episode when a batch has none finished yet
+
+
+class RetryRequest(BaseModel):
+    new_batch: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")
+    confirm: bool = False
+
+
+def retry(batch: str, req: RetryRequest) -> dict[str, Any]:
+    """Run a batch's errored episodes again as a new batch, with their original specs (scenario,
+    condition, repeat, limits), so the report can merge the two (`report --batch a,b`). Without
+    `confirm` it only returns the estimate (rule 2.3.2: no spend without an explicit yes)."""
+    if req.new_batch == batch:
+        raise HTTPException(422, "the new batch needs its own name")
+    specs = store.errored_specs(batch)
+    if not specs:
+        raise HTTPException(404, "no errored episodes in this batch")
+    per = next((b["requests_per_episode"] for b in store.progress() if b["batch"] == batch), None)
+    estimate = {
+        "batch": batch,
+        "new_batch": req.new_batch,
+        "episodes": len(specs),
+        "estimated_requests": round(len(specs) * (per or EPISODE_REQUESTS_GUESS)),
+    }
+    if not req.confirm:
+        return {**estimate, "queued": 0, "confirm_needed": True}
+    queue = DBOS.retrieve_queue(EVAL_QUEUE)
+    if queue is None:
+        raise HTTPException(503, "eval queue not registered")
+    queued = 0
+    for old in specs:
+        spec = EpisodeSpec.model_validate(old)
+        spec = spec.model_copy(
+            update={
+                "batch": req.new_batch,
+                "episode_id": episode_id(
+                    req.new_batch, spec.scenario.id, spec.condition, spec.repeat
+                ),
+            }
+        )
+        spec_json = spec.model_dump(mode="json")
+        if not store.add_queued(spec_json):
+            continue
+        with SetWorkflowID(spec.episode_id):
+            queue.enqueue(eval_episode, spec_json)
+        queued += 1
+    log.info(
+        "eval episodes retried",
+        extra={"batch": batch, "new_batch": req.new_batch, "queued": queued},
+    )
+    return {**estimate, "queued": queued, "confirm_needed": False}
+
+
+@router.post("/batches/{batch}/retry")
+def retry_errored(batch: str, req: RetryRequest, admin: CurrentAdmin) -> dict[str, Any]:
+    return retry(batch, req)
+
+
 @router.get("/batches/{batch}")
 def export_batch(batch: str, admin: CurrentAdmin) -> dict[str, Any]:
     episodes = store.batch_episodes(batch)

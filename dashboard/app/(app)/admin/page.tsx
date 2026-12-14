@@ -3,8 +3,9 @@ import { Suspense } from "react";
 
 import { Notice, PageTitle } from "@/components/ui";
 import { apiGet, requireAccount } from "@/lib/api";
-import type { AdminAccounts } from "@/lib/types";
+import type { AdminAccounts, AdminOverview } from "@/lib/types";
 
+import { Overview } from "./Overview";
 import { UsersAdmin } from "./UsersAdmin";
 
 export const metadata = { title: "Admin · Warden" };
@@ -25,8 +26,19 @@ export default function AdminPage() {
 async function AdminBody() {
   const me = await requireAccount({ allowNoInstall: true });
   if (!me.is_admin) notFound();
-  const res = await apiGet<AdminAccounts>("/admin/accounts");
+  const [res, overview] = await Promise.all([
+    apiGet<AdminAccounts>("/admin/accounts"),
+    apiGet<AdminOverview>("/admin/overview"),
+  ]);
   if (res.status === 404) notFound();
-  if (!res.data) return <Notice tone="red">Could not load accounts: {res.detail}</Notice>;
-  return <UsersAdmin initial={res.data} />;
+  return (
+    <div className="space-y-5">
+      {overview.data ? (
+        <Overview data={overview.data} />
+      ) : (
+        <Notice tone="red">Could not load the overview: {overview.detail}</Notice>
+      )}
+      {res.data ? <UsersAdmin initial={res.data} /> : <Notice tone="red">Could not load accounts: {res.detail}</Notice>}
+    </div>
+  );
 }

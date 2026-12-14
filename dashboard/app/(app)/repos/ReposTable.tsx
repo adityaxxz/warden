@@ -70,7 +70,7 @@ export function ReposTable({
   return (
     <div className="space-y-6">
       {error ? <Notice tone="red">{error}</Notice> : null}
-      <div className="overflow-x-auto rounded-lg border border-line bg-card">
+      <div className="relative overflow-x-auto rounded-lg border border-line bg-card">
         <table className="w-full min-w-[640px] text-left text-sm">
           <caption className="sr-only">Repositories the Warden app is installed on</caption>
           <thead>

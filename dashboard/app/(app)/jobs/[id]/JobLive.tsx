@@ -240,7 +240,7 @@ function Changes({ jobId, initial }: { jobId: string; initial?: JobDiff }) {
               <summary className="cursor-pointer px-3 py-2 font-mono text-sm">
                 {f.path} <span className="text-xs text-muted">({f.status}{f.truncated ? ", preview cut" : ""})</span>
               </summary>
-              <pre className="overflow-x-auto border-t border-line bg-ground p-3 font-mono text-xs">
+              <pre className="relative overflow-x-auto border-t border-line bg-ground p-3 font-mono text-xs">
                 {f.diff.split("\n").map((line, i) => (
                   <span key={i} className={`block ${line.startsWith("+") && !line.startsWith("+++") ? "bg-green-ground text-green-ink" : line.startsWith("-") && !line.startsWith("---") ? "bg-red-ground text-red-ink" : ""}`}>
                     {line || " "}

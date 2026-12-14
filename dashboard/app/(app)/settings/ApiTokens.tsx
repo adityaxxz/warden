@@ -69,7 +69,7 @@ export function ApiTokens() {
       </p>
 
       {fresh ? (
-        <div role="status" className="mt-4 rounded-md border border-line bg-bg p-3 text-sm">
+        <div role="status" className="mt-4 rounded-md border border-line bg-ground p-3 text-sm">
           <p className="font-semibold">Copy your token now: it is shown only once.</p>
           <p className="mt-2 break-all font-mono" data-testid="new-token">{fresh}</p>
           <div className="mt-3 flex gap-3">

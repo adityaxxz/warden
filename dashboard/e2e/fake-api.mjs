@@ -147,6 +147,30 @@ http
     if (path.startsWith("/admin/")) {
       if (!me.is_admin) return send(res, 404, { detail: "Not Found" });
       if (path === "/admin/accounts") return send(res, 200, { accounts, signups_open: false, paused });
+      if (path === "/admin/overview") {
+        const pool = (used, reserved) => ({ requests: { used, reserved, remaining: reserved - used } });
+        return send(res, 200, {
+          quota: {
+            gemini: {
+              day: { requests: { used: 612, limit: 1000 }, tokens: { used: 1_200_000, limit: null }, resets_at: "2026-12-11T08:00:00+00:00", reset_timezone: "America/Los_Angeles" },
+              minute: { requests: { used: 3, limit: 14 }, tokens: { used: 9000, limit: null } },
+              pools: { user_jobs: pool(0, 0), eval_dev: pool(612, 950) },
+              blocked_until: null,
+            },
+          },
+          eval_pool_per_day: 950,
+          sandbox: { sessions: 412, seconds: 61200, cost_usd: 6.12, credit_usd: 100, credit_remaining_usd: 93.88 },
+          evals: [
+            { batch: "pilot1", episodes: 48, done: 20, error: 2, running: 1, queued: 25, requests_per_episode: 41.5, started_at: "2026-12-10T08:05:00+00:00", last_finished_at: "2026-12-10T19:00:00+00:00", requests_left: 1079, days_left: 1.1 },
+          ],
+          jobs: [{ ...summary, status: approval.status === "pending" ? "waiting_approval" : "running" }],
+        });
+      }
+      const retry = path.match(/^\/admin\/evals\/batches\/([^/]+)\/retry$/);
+      if (retry && req.method === "POST") {
+        const body = await readBody(req);
+        return send(res, 200, { batch: retry[1], new_batch: body.new_batch, episodes: 2, estimated_requests: 83, queued: body.confirm ? 2 : 0, confirm_needed: !body.confirm });
+      }
       if (path === "/admin/kill-switch" && req.method === "POST") {
         paused = (await readBody(req)).paused;
         return send(res, 200, { paused });

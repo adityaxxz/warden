@@ -6,6 +6,7 @@ import asyncio
 import secrets
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -61,27 +62,97 @@ def _call(
 ORIGIN_OK = {"Origin": ORIGIN}
 
 
-def test_admin_routes_are_404_for_everyone_but_admins() -> None:
+def _admin_routes() -> list[tuple[str, str]]:
+    """Every admin route, read from the routers themselves: a new admin route is covered here
+    without anyone remembering to add it."""
+    from fastapi.routing import APIRoute
+
+    from warden.accounts.admin_routes import router as admin_router
+    from warden.evals.routes import router as eval_router
+
+    return sorted(
+        (method, route.path)
+        for router in (admin_router, eval_router)
+        for route in router.routes
+        if isinstance(route, APIRoute)
+        for method in route.methods or ()
+    )
+
+
+ADMIN_ROUTES = _admin_routes()
+
+
+def test_every_admin_route_is_collected() -> None:
+    paths = {p for _, p in ADMIN_ROUTES}
+    assert {"/admin/accounts", "/admin/kill-switch", "/admin/overview"} <= paths
+    assert {"/admin/evals/batches", "/admin/evals/batches/{batch}/retry"} <= paths
+    assert all(p.startswith("/admin/") for p in paths)
+
+
+@pytest.mark.parametrize(("method", "path"), ADMIN_ROUTES)
+def test_admin_routes_are_404_for_everyone_but_admins(method: str, path: str) -> None:
     user = _person("plain")
     target = _person("target")
-    for method, path, body in [
-        ("GET", "/admin/accounts", None),
-        ("PATCH", f"/admin/accounts/{target.id}", {"beta_status": "blocked"}),
-        ("POST", f"/admin/accounts/{target.id}/sign-out", None),
-        ("GET", "/admin/kill-switch", None),
-        ("POST", "/admin/kill-switch", {"paused": True}),
-    ]:
-        signed_in = _call(method, path, cookies=user.cookies, json=body, headers=ORIGIN_OK)
-        anonymous = _call(method, path, json=body)
-        wrong_key = _call(method, path, json=body, headers={"Authorization": "Bearer nope"})
-        assert (signed_in.status_code, anonymous.status_code, wrong_key.status_code) == (
-            404,
-            404,
-            404,
-        ), (method, path)
+    url = path.replace("{account_id}", str(target.id)).replace("{batch}", "nope")
+    body: dict[str, Any] | None = {} if method in ("POST", "PATCH", "PUT") else None
+    signed_in = _call(method, url, cookies=user.cookies, json=body, headers=ORIGIN_OK)
+    anonymous = _call(method, url, json=body)
+    wrong_key = _call(method, url, json=body, headers={"Authorization": "Bearer nope"})
+    assert (signed_in.status_code, anonymous.status_code, wrong_key.status_code) == (404, 404, 404)
     assert not capacity.is_paused()
     found = store.find_account(target.login)
     assert found is not None and found.beta_status == "allowed"
+
+
+def test_the_overview_shows_quota_sandbox_evals_and_jobs() -> None:
+    admin = _person("boss", admin=True)
+    r = _call("GET", "/admin/overview", cookies=admin.cookies)
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert {"quota", "sandbox", "evals", "jobs", "eval_pool_per_day"} <= data.keys()
+    assert data["sandbox"]["credit_remaining_usd"] <= data["sandbox"]["credit_usd"]
+    assert all({"done", "queued", "days_left"} <= b.keys() for b in data["evals"])
+
+
+def test_retrying_errored_episodes_shows_the_estimate_before_anything_runs() -> None:
+    from sqlalchemy import update
+
+    from warden.db.models import EvalEpisode
+    from warden.db.session import new_session
+    from warden.evals import store as eval_store
+    from warden.evals.episode import EpisodeSpec
+    from warden.evals.routes import episode_id
+    from warden.evals.scenario import load_scenarios
+
+    batch = f"t{secrets.token_hex(4)}"
+    root = Path(__file__).resolve().parents[3] / "evals" / "scenarios"
+    sc = load_scenarios(root, "dev")[0]
+    spec = EpisodeSpec(
+        episode_id=episode_id(batch, sc.id, "pinned", 1),
+        batch=batch,
+        condition="pinned",
+        repeat=1,
+        provider="fake",
+        scenario=sc,
+    )
+    assert eval_store.add_queued(spec.model_dump(mode="json"))
+    with new_session() as s, s.begin():
+        s.execute(update(EvalEpisode).where(EvalEpisode.batch == batch).values(status="error"))
+
+    admin = _person("boss", admin=True)
+    ok = {"cookies": admin.cookies, "headers": ORIGIN_OK}
+    est = _call(
+        "POST", f"/admin/evals/batches/{batch}/retry", json={"new_batch": f"{batch}-b"}, **ok
+    )
+    assert est.status_code == 200, est.text
+    assert est.json()["confirm_needed"] is True
+    assert est.json()["episodes"] == 1 and est.json()["queued"] == 0
+    assert est.json()["estimated_requests"] == 40  # no finished episode yet: the default guess
+    assert eval_store.batch_episodes(f"{batch}-b") == []  # nothing queued without a yes
+    same = _call("POST", f"/admin/evals/batches/{batch}/retry", json={"new_batch": batch}, **ok)
+    assert same.status_code == 422
+    none = _call("POST", "/admin/evals/batches/nope/retry", json={"new_batch": "x"}, **ok)
+    assert none.status_code == 404
 
 
 def test_the_account_list_shows_status_and_activity() -> None:
