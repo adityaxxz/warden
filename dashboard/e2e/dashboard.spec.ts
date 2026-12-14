@@ -105,6 +105,10 @@ test("the timeline reads as events: grouped routine steps, highlights and a key-
   await page.getByText("Key events only").click();
   await expect(page.getByText("Read 2 files")).toHaveCount(0);
   await expect(page.getByText("Blocked: push")).toBeVisible();
+  // A one-line result is the summary itself: no "Show output" repeating it.
+  const codemod = page.getByRole("listitem").filter({ hasText: "Ran the official codemod" });
+  await expect(codemod.getByText("exit 0; changed 2 files under src/")).toBeVisible();
+  await expect(codemod.getByText("Show output")).toHaveCount(0);
   await page.getByText("Key events only").click();
   await page.getByText("Show output").first().click();
   await expect(page.getByText("Property 'errors' does not exist")).toBeVisible();

@@ -41,6 +41,10 @@ const PANEL: Record<Kind, string> = {
 
 const ACTOR: Record<string, string> = { agent: "Agent", system: "Warden", human: "Person" };
 
+function clip(text: string, n = 120): string {
+  return text.length > n ? `${text.slice(0, n).trimEnd()}…` : text;
+}
+
 function firstLine(text: string): string {
   return text.split("\n").find((l) => l.trim())?.trim() ?? "";
 }
@@ -97,7 +101,7 @@ export function describe(a: AuditRow): Event {
       return { title: file ? `Edited ${file}` : "Edited a file", kind: "info", key: false, routine: { verb: "Edited", noun: "file", item: file } };
     }
     case "read_file":
-      return { title: "Read a file", detail: firstLine(text).slice(0, 120), kind: "quiet", key: false, routine: { verb: "Read", noun: "file" } };
+      return { title: "Read a file", detail: firstLine(text), kind: "quiet", key: false, routine: { verb: "Read", noun: "file" } };
     case "read_guide": {
       const section = /section \[(\d+)\]/.exec(text)?.[1];
       return {
@@ -144,7 +148,7 @@ export function describe(a: AuditRow): Event {
     case "behaviour":
       return { title: "Recorded how the old version behaves", detail: firstLine(text), kind: "info", key: false };
     case "knowledge":
-      return { title: "Built the work order from the migration guide", detail: firstLine(text).slice(0, 160), kind: "info", key: false };
+      return { title: "Built the work order from the migration guide", detail: firstLine(text), kind: "info", key: false };
     default:
       return { title: label(a.action), detail: firstLine(text), kind: "info", key: false };
   }
@@ -223,9 +227,38 @@ function Meta({ row, prev }: { row: AuditRow; prev: AuditRow | null }) {
   );
 }
 
-function Output({ result }: { result: string | null }) {
-  const text = body(result);
-  if (!text || text.split("\n").length < 2 && text.length < 120) return null;
+const SHORT = 160;
+
+/** What "Show output" should add beyond the summary line: the output minus the summary when the
+ * summary is its opening text (so nothing appears twice), else the whole output. */
+export function remainder(result: string | null, detail: string | undefined): string {
+  const text = body(result).trim();
+  if (!detail) return text;
+  const at = text.indexOf(detail);
+  if (at === 0 || (at > 0 && !text.slice(0, at).trim())) return text.slice(at + detail.length).trim();
+  return text;
+}
+
+/** The summary under an event title: long ones are cut, with an inline "more" that reveals the
+ * rest in place. */
+function Detail({ text, danger }: { text: string; danger: boolean }) {
+  const [full, setFull] = useState(false);
+  const long = text.length > SHORT;
+  return (
+    <p className={`mt-1 break-words text-sm ${danger ? "text-red-ink" : "text-muted"}`}>
+      {long && !full ? `${text.slice(0, SHORT).trimEnd()}…` : text}
+      {long ? (
+        <button type="button" onClick={() => setFull(!full)} className="ml-1.5 text-xs font-semibold text-accent hover:underline">
+          {full ? "less" : "more"}
+        </button>
+      ) : null}
+    </p>
+  );
+}
+
+function Output({ text }: { text: string }) {
+  // A few words left over is not worth a toggle.
+  if (!text || (!text.includes("\n") && text.length < 40)) return null;
   return (
     <details className="mt-1.5 text-xs">
       <summary className="cursor-pointer select-none font-semibold text-accent">Show output</summary>
@@ -318,7 +351,7 @@ export function Timeline({ audit, createdAt }: { audit: AuditRow[]; createdAt: s
                     {item.rows.map((row, j) => (
                       <li key={`${row.ts}-${j}`} className="text-xs">
                         <span className="text-ink">{item.evs[j].title}</span>
-                        {item.evs[j].detail ? <span className="text-muted"> · {item.evs[j].detail}</span> : null}
+                        {item.evs[j].detail ? <span className="text-muted"> · {clip(item.evs[j].detail!)}</span> : null}
                         <span className="text-muted"> · <span className="font-mono">{clock(row.ts)}</span> · step {row.step}</span>
                       </li>
                     ))}
@@ -340,8 +373,8 @@ export function Timeline({ audit, createdAt }: { audit: AuditRow[]; createdAt: s
                   {ev.link ? <a href={ev.link} className="text-xs font-semibold text-accent underline">View pull request</a> : null}
                 </p>
                 <Meta row={row} prev={prevRow} />
-                {ev.detail ? <p className={`mt-1 text-sm ${ev.kind === "danger" ? "text-red-ink" : "text-muted"}`}>{ev.detail}</p> : null}
-                <Output result={row.result} />
+                {ev.detail ? <Detail text={ev.detail} danger={ev.kind === "danger"} /> : null}
+                <Output text={remainder(row.result, ev.detail)} />
               </div>
             </li>
           );
