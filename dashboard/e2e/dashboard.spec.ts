@@ -30,12 +30,57 @@ test("the sidebar shows today's jobs and the high-demand notice", async ({ page,
   await expect(page.getByRole("status").filter({ hasText: "High demand" })).toBeVisible();
 });
 
+test("everything clickable shows the pointer cursor; disabled controls do not", async ({ page }) => {
+  await signIn(page);
+  const cursor = (loc: import("@playwright/test").Locator) => loc.evaluate((el) => getComputedStyle(el).cursor);
+  expect(await cursor(page.getByRole("switch", { name: "Watch tester/app-b" }))).toBe("pointer");
+  expect(await cursor(page.getByRole("button", { name: "Show the policy for tester/app-b" }))).toBe("pointer");
+  expect(await cursor(page.getByRole("button", { name: /Policy preset for tester\/app-a/ }))).toBe("pointer");
+  expect(await cursor(page.getByText("View the YAML"))).toBe("pointer");
+  expect(await cursor(page.getByRole("button", { name: /Policy preset for tester\/secret/ }))).toBe("not-allowed");
+});
+
+test("the policy preset dropdown works with the mouse and the keyboard", async ({ page }) => {
+  await signIn(page);
+  const trigger = page.getByRole("button", { name: "Policy preset for tester/app-b: Standard" });
+  await trigger.click();
+  const menu = page.getByRole("listbox", { name: "Policy preset for tester/app-b" });
+  await expect(menu.getByRole("option", { name: /^Standard/ })).toHaveAttribute("aria-selected", "true");
+  await expect(menu.getByText("Everything in Standard, plus a person approves every push.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(trigger).toBeFocused(); // focus goes back to the button
+
+  await page.keyboard.press("ArrowDown"); // opens the menu from the button
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  const strict = page.getByRole("button", { name: "Policy preset for tester/app-b: Strict" });
+  await expect(strict).toBeVisible();
+
+  await strict.click();
+  await page.mouse.click(5, 5); // a click outside closes it without a change
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await strict.click();
+  await page.getByRole("option", { name: /^Standard/ }).click();
+  await expect(page.getByRole("button", { name: "Policy preset for tester/app-b: Standard" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Policy preset for tester\/secret/ })).toBeDisabled(); // private
+});
+
 test("a repository can be enabled and its effective policy shown", async ({ page }) => {
   await signIn(page);
+  // New users see a policy without clicking: the first watched repo's, marked on its row.
+  await expect(page.getByText("Effective policy for tester/app-a")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Show the policy for tester/app-a" })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Show the policy for tester/app-b" }).click();
+  await expect(page.getByText("Effective policy for tester/app-b")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Show the policy for tester/app-b" })).toHaveAttribute("aria-pressed", "true");
   const row = page.getByRole("row", { name: /tester\/app-b/ });
-  await expect(row.getByText("Paused")).toBeVisible();
-  await page.getByRole("button", { name: "Enable tester/app-b" }).click();
-  await expect(row.getByText("Watching")).toBeVisible();
+  const watch = page.getByRole("switch", { name: "Watch tester/app-b" });
+  await expect(row.getByText("Paused", { exact: true })).toBeVisible();
+  await expect(watch).toHaveAttribute("aria-checked", "false");
+  await watch.click();
+  await expect(row.getByText("Watching", { exact: true })).toBeVisible();
+  await expect(watch).toHaveAttribute("aria-checked", "true");
   await page.getByRole("button", { name: "Show the policy for tester/app-a" }).click();
   const never = page.getByRole("region", { name: "Never" });
   await expect(never.getByText("no-push-main")).toBeVisible();

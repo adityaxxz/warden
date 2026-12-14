@@ -63,8 +63,8 @@ test("record the demo", async ({ page, request }) => {
   await page.waitForURL(/\/repos$/);
   await pause(page, 1500);
 
-  await click(page, page.getByRole("button", { name: "Enable tester/app-b" }));
-  await page.getByRole("row", { name: /tester\/app-b/ }).getByText("Watching").waitFor();
+  await click(page, page.getByRole("switch", { name: "Watch tester/app-b" }));
+  await page.getByRole("row", { name: /tester\/app-b/ }).getByText("Watching", { exact: true }).waitFor();
   await pause(page, 1200);
   await click(page, page.getByRole("button", { name: "Show the policy for tester/app-a" }));
   await page.getByText("no-push-main").first().waitFor();

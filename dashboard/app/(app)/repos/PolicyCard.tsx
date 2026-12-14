@@ -20,7 +20,7 @@ function conditions(rule: PolicyRule): string[] {
 // The rules a job on the selected repo would follow, grouped the way the gate reads them.
 export function PolicyCard({ repo, policy, error }: { repo: Repo | null; policy: RepoPolicy | null; error: string | null }) {
   return (
-    <Card className="lg:col-span-2">
+    <Card className="h-full">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-semibold">
           Effective policy{repo ? <> for <span className="font-mono">{repo.full_name}</span></> : null}
@@ -30,7 +30,7 @@ export function PolicyCard({ repo, policy, error }: { repo: Repo | null; policy:
         ) : null}
       </div>
       {!repo ? (
-        <p className="mt-2 text-sm text-muted">Select a repository to see the rules a job on it would follow.</p>
+        <p className="mt-2 text-sm text-muted">Press <strong className="text-ink">View policy</strong> on a repository above to see the rules a job on it would follow.</p>
       ) : error ? (
         <p className="mt-2 text-sm text-red-ink">{error}</p>
       ) : !policy ? (
