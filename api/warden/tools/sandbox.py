@@ -79,7 +79,28 @@ TEST_OUTPUT_TAIL_CHARS = 3_500
 # catches it in the build), so `npm test` alone would call a broken upgrade working. Other builds
 # are skipped: the sandbox has no secrets and a framework build may need them or run for minutes,
 # which would keep a user's working upgrade from ever reaching a pull request.
-CHECK_SCRIPT = (
+# D-49: Node's default heap limit is about half the machine's memory, too small for large type
+# libraries (compiling against jira.js 6 needs over 1 GB): allow three quarters of the memory.
+NODE_HEAP = (
+    """m=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null); """
+    """[ -n "$m" ] && export NODE_OPTIONS="--max-old-space-size=$((m * 3 / 4))"; """
+)
+TEST_COMMAND = NODE_HEAP + "npm test"
+# Install once per dependency state: the marker holds a hash of package.json and the lockfile.
+# D-48: after the agent edits package.json (a new or changed dependency), `npm ci` refuses the
+# stale lockfile; `npm install` then brings the lockfile in line, and it is pushed with the fix
+# for review in the PR. Any other install failure is reported as before.
+LOCK_UPDATED = "package.json changed: Warden ran npm install, which updated package-lock.json"
+INSTALL_SCRIPT = (
+    "h() { cat package.json package-lock.json 2>/dev/null | sha1sum | cut -c1-40; }; "
+    """[ "$(cat node_modules/.warden-lock 2>/dev/null)" = "$(h)" ] && exit 0; """
+    "if ! npm ci --no-audit --no-fund >/tmp/warden-install.log 2>&1; then "
+    "if grep -q 'in sync' /tmp/warden-install.log; then "
+    f"echo '{LOCK_UPDATED}'; npm install --no-audit --no-fund || exit 1; "
+    "else cat /tmp/warden-install.log >&2; exit 1; fi; fi; "
+    "h > node_modules/.warden-lock"
+)
+CHECK_SCRIPT = NODE_HEAP + (
     """s=$(node -e 'const x=require("./package.json").scripts||{}, b=x.build||"";"""
     """const tsc=/\\btsc\\b/.test(b)&&"""
     """!/\\b(next|vite|webpack|rollup|esbuild|parcel|turbo|nx)\\b/.test(b);"""
@@ -384,13 +405,9 @@ class SandboxBackend:
         return "\n".join(shown) + more
 
     def _install(self, h: SandboxHandle) -> CommandOutput:
-        # Install once per lockfile version: the marker holds the lockfile's hash.
-        install = (
-            "h=$(sha1sum package-lock.json | cut -c1-40); "
-            '[ "$(cat node_modules/.warden-lock 2>/dev/null)" = "$h" ] || '
-            '{ npm ci --no-audit --no-fund && echo "$h" > node_modules/.warden-lock; }'
+        return h.run(
+            INSTALL_SCRIPT, cwd=REPO_DIR, timeout_s=self._settings.sandbox_install_timeout_s
         )
-        return h.run(install, cwd=REPO_DIR, timeout_s=self._settings.sandbox_install_timeout_s)
 
     def _run_tests(self) -> str:
         s = self._settings
@@ -399,21 +416,34 @@ class SandboxBackend:
             try:
                 dep = self._install(h)
                 if dep.exit_code != 0:
-                    return "FAILED: npm ci failed\n" + output_tail(dep.stdout + "\n" + dep.stderr)
+                    return "FAILED: installing dependencies failed\n" + output_tail(
+                        dep.stdout + "\n" + dep.stderr
+                    )
+                note = ""
+                if LOCK_UPDATED in dep.stdout:
+                    # D-48: record the regenerated lockfile like an agent write, so git_push sends
+                    # it with package.json and a recreated sandbox replays it.
+                    lock = h.read(f"{REPO_DIR}/package-lock.json")
+                    db.save_workspace_file(self.job_id, "package-lock.json", lock)
+                    # Appended, never prepended: callers check that the output starts with PASSED.
+                    note = f"\n({LOCK_UPDATED}; it is pushed with your fix.)"
                 check = h.run(CHECK_SCRIPT, cwd=REPO_DIR, timeout_s=s.sandbox_test_timeout_s)
                 if check.exit_code != 0:
                     return (
                         f"FAILED: the project does not compile (its typecheck/build script, exit "
                         f"code {check.exit_code}); the tests were not run\n"
                         + failure_report(check.stdout + "\n" + check.stderr)
+                        + note
                     )
-                test = h.run("npm test", cwd=REPO_DIR, timeout_s=s.sandbox_test_timeout_s)
+                test = h.run(TEST_COMMAND, cwd=REPO_DIR, timeout_s=s.sandbox_test_timeout_s)
             except CommandTimeout as e:
                 return f"FAILED: {e}"
             if test.exit_code == 0:
-                return "PASSED\n" + output_tail(test.stdout + "\n" + test.stderr)
-            return f"FAILED (exit code {test.exit_code})\n" + failure_report(
-                test.stdout + "\n" + test.stderr
+                return "PASSED\n" + output_tail(test.stdout + "\n" + test.stderr) + note
+            return (
+                f"FAILED (exit code {test.exit_code})\n"
+                + failure_report(test.stdout + "\n" + test.stderr)
+                + note
             )
 
         return self._call(run)

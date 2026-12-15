@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from warden.integrations.e2b_sandbox import CommandOutput, SandboxGone
-from warden.tools.sandbox import CHECK_SCRIPT, OLD_DIR, REPO_DIR
+from warden.tools.sandbox import CHECK_SCRIPT, LOCK_UPDATED, OLD_DIR, REPO_DIR, TEST_COMMAND
 from warden.upgrade.snapshot import OUT_FILE, PROBE_DIR, TSX
 
 LOCKFILE = f"{REPO_DIR}/package-lock.json"
@@ -28,6 +28,7 @@ class FakeSandbox:
         self.commands: list[str] = []
         self.keep_alive_calls: list[int] = []
         self._installed_lock: str | None = None
+        self._lock_made_for = ""  # the package.json the lockfile matches (D-48)
 
     @property
     def sandbox_id(self) -> str:
@@ -44,6 +45,7 @@ class FakeSandbox:
             if self.provider.clone_fails:
                 return CommandOutput(128, "", "fatal: repository not found")
             self.files = {f"{REPO_DIR}/{p}": c for p, c in self.provider.repo_files.items()}
+            self._lock_made_for = self.files.get(f"{REPO_DIR}/package.json", "")
             return CommandOutput(0, "", "")
         if "process.versions.node" in cmd:
             self.provider.node_setups += 1
@@ -78,11 +80,20 @@ class FakeSandbox:
                 del self.files[path]
             return CommandOutput(0, "", "")
         if "npm ci" in cmd:
+            installed = "added 40 packages"
+            # D-48: a package.json the lockfile was not made for makes `npm ci` refuse; the
+            # install script then runs `npm install`, which rewrites the lockfile to match.
+            pkg = self.files.get(f"{REPO_DIR}/package.json", "")
+            if pkg != self._lock_made_for:
+                self.files[LOCKFILE] = (self.files.get(LOCKFILE) or "") + f"\n// for {hash(pkg)}"
+                self._lock_made_for = pkg
+                self.provider.lock_updates += 1
+                installed = f"{LOCK_UPDATED}\n{installed}"
             lock = self.files.get(LOCKFILE)
             if self._installed_lock != lock:
                 self.provider.installs += 1
                 self._installed_lock = lock
-            return CommandOutput(0, "added 40 packages", "")
+            return CommandOutput(0, installed, "")
         if cmd.startswith("npx "):  # an allowlisted codemod (D-27)
             self.provider.codemods.append(cmd)
             for path, content in self.provider.codemod_edits.items():
@@ -141,7 +152,7 @@ class FakeSandbox:
             ]
             self.provider.checks += 1
             return CommandOutput(2 if broken else 0, "\n".join(broken), "")
-        if cmd == "npm test":
+        if cmd == TEST_COMMAND:
             failing = [
                 p
                 for p, needle in self.provider.expectations.items()
@@ -240,6 +251,7 @@ class FakeProvider:
     # project whose tests never load the broken module.
     build_errors: dict[str, str] = field(default_factory=dict[str, str])
     checks: int = 0
+    lock_updates: int = 0  # D-48: npm install runs that rewrote the lockfile
     # D-40: the old version's files (None: no old checkout, so no snapshot), and what a probe run
     # records, from "old"/"new" and the repo's current files.
     old_files: dict[str, str] | None = None

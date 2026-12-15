@@ -338,3 +338,20 @@ def test_run_tests_compiles_first_so_a_build_only_break_is_not_called_working(ma
     call(backend, "write_file", path="src/errors.ts", content="for (const i of err.issues) {}\n")
     assert call(backend, "run_tests").output.startswith("PASSED")
     assert provider.checks == 2  # the check runs on every run_tests, before npm test
+
+
+def test_a_new_dependency_in_package_json_is_installed_and_its_lockfile_pushed(make: Make) -> None:
+    # D-48: the agent adds a package (Apollo 5's Express integration moved to its own package);
+    # `npm ci` would refuse the stale lockfile, so Warden runs npm install, which updates it.
+    backend, provider = make()
+    pkg = '{"name": "demo", "dependencies": {"@as-integrations/express5": "^1.1.2"}}'
+    call(backend, "write_file", path="package.json", content=pkg)
+    call(backend, "write_file", path="src/errors.ts", content="for (const i of err.issues) {}\n")
+    call(backend, "write_file", path="src/import.ts", content="p += r.error.issues.length;\n")
+    out = call(backend, "run_tests").output
+    assert out.startswith("PASSED")  # the note is appended, so callers still see PASSED first
+    assert "updated package-lock.json; it is pushed with your fix" in out
+    assert provider.lock_updates == 1
+    assert "package-lock.json" in backend.changed_files()  # pushed with the fix, for review
+    again = call(backend, "run_tests").output
+    assert provider.lock_updates == 1 and "updated package-lock.json" not in again

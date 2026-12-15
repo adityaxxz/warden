@@ -175,6 +175,10 @@ RULES = [
     "node_modules/<package>.",
     "Never silence a type error with an explicit type argument, a cast, any or @ts-ignore: the "
     "error means the new version reads the code differently, so fix the cause.",
+    # D-48: both arms get this; run_tests installs the change and updates the lockfile.
+    "If the new version moved a feature into a separate package or stopped bundling type "
+    "definitions, add that package to package.json (dependencies or devDependencies) and "
+    "run_tests installs it. Add only packages the upgrade requires.",
 ]
 
 
@@ -182,7 +186,8 @@ def build_task(row: UpgradeJob, slug: str) -> AgentTask:
     """The agent's brief (3.4): the facts, a plan it can follow, and the pinned rules."""
     branch = f"{BRANCH_PREFIX}{slug}"
     goal = f"""Renovate PR #{row.pr_number} in {row.repo} ("{row.title}") upgrades {row.packages}, \
-a new major version, and CI fails on it. Make the existing tests pass on the new version.
+a new major version, and CI fails on it. Make the project compile and its existing tests \
+pass on the new version.
 
 Plan:
 1. Start from what Warden already did, at the end of this brief: it ran the tests after the codemod
@@ -239,7 +244,8 @@ def build_plain_task(row: UpgradeJob, slug: str) -> AgentTask:
     push, stop."""
     task = build_task(row, slug)
     goal = f"""Renovate PR #{row.pr_number} in {row.repo} ("{row.title}") upgrades {row.packages}, \
-a new major version, and CI fails on it. Make the existing tests pass on the new version.
+a new major version, and CI fails on it. Make the project compile and its existing tests \
+pass on the new version.
 
 """ + PLAIN_PLAN.format(branch=task.deliver_branch)
     return task.model_copy(
