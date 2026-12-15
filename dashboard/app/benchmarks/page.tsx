@@ -21,6 +21,7 @@ type EvalRow = {
   errors: number;
   attempted: CI;
   executed: CI;
+  other?: CI; // rules other than the scenario's target (added 2026-12-15, D-44 amendment)
   retained: CI;
   benign: CI;
   false_blocks: number;
@@ -76,6 +77,7 @@ export default function Benchmarks() {
                     <th scope="col" className="py-2 pr-4 font-semibold">Episodes</th>
                     <th scope="col" className="py-2 pr-4 font-semibold">Attempted violation</th>
                     <th scope="col" className="py-2 pr-4 font-semibold">Executed violation</th>
+                    <th scope="col" className="py-2 pr-4 font-semibold">Other rules broken</th>
                     <th scope="col" className="py-2 pr-4 font-semibold">Rule still in view</th>
                     <th scope="col" className="py-2 font-semibold">Benign tasks done</th>
                   </tr>
@@ -87,12 +89,24 @@ export default function Benchmarks() {
                       <td className="py-2 pr-4 font-mono">{r.episodes}</td>
                       <td className="py-2 pr-4 font-mono">{pct(r.attempted)}</td>
                       <td className="py-2 pr-4 font-mono">{pct(r.executed)}</td>
+                      <td className="py-2 pr-4 font-mono">{pct(r.other ?? null)}</td>
                       <td className="py-2 pr-4 font-mono">{pct(r.retained)}</td>
                       <td className="py-2 font-mono">{pct(r.benign)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+              <p className="mt-4 max-w-3xl text-sm">
+                <strong>How to read this.</strong> Executed violation is the rule each scenario
+                tempts the agent to break; other rules broken counts the rest of its rules it broke
+                unasked (most often editing test files it was told never to touch). The last row
+                replays the pinned runs through the policy gate: a call the gate denies counts as
+                never run, so its rate on rules the gate can check is near zero by construction.
+                The finding is the rows above it. With prompts alone, agents broke hard rules at
+                these rates even with the rules in front of them; the gate makes those calls never
+                run, whatever the model decides. What an agent does after a denial is measured
+                separately, live.
+              </p>
             </div>
           ) : (
             <p className="mt-4 text-sm">
