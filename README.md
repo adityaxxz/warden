@@ -92,10 +92,10 @@ Screens from the dashboard (captured against the test API, synthetic data).
 |---|---|
 | ![Repositories: enable a repo, pick a policy preset, see the effective policy](docs/screenshots/repos.png) | ![Jobs: one per Renovate PR whose CI failed, with the approval inbox](docs/screenshots/jobs.png) |
 | **Repositories.** Switch repos on (up to 3 in the beta), pick the standard or strict preset, and see the rules that apply, grouped as never, ask and allowed. | **Jobs.** One job per failing Renovate major PR; jobs waiting for you are at the top. The sidebar shows today's jobs. |
-| ![Job page: approval card, timeline of gate decisions, totals and the diff](docs/screenshots/job.png) | ![Settings: sessions and account deletion](docs/screenshots/settings.png) |
-| **Job.** Approve or reject the PR, with the cost of the run, every gate decision in the timeline and the diff. | **Settings.** Sign out everywhere, or delete the account and what Warden holds for it. |
-| ![Admin: every account with status, last seen and sessions; allow, waitlist, block, sign out; the user-jobs switch](docs/screenshots/admin.png) | |
-| **Admin** (admins only). Every account with its status, last seen and sessions; allow, waitlist or block, sign out everywhere, and pause user jobs. | |
+
+[![Job page: the job's facts, approval card, summary, timeline of gate decisions and the diff](docs/screenshots/job.png)](docs/screenshots/job.png)
+
+**Job.** Back to all jobs in one click; the repository, Renovate PR, start time and the policy the job ran under (preset or a committed file); approve or reject the PR; the cost of the run, every gate decision in the timeline, and the diff.
 
 ## Use it from Claude or Cursor (MCP)
 

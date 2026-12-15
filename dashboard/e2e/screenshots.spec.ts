@@ -36,11 +36,4 @@ test("capture screens", async ({ page, request }) => {
   await page.goto("/jobs/job-1");
   await page.getByText("src/errors.ts (modified)").click();
   await shot(page, "job");
-  await page.goto("/settings");
-  await page.getByRole("heading", { name: "Delete account" }).waitFor();
-  await shot(page, "settings");
-  await request.post("http://localhost:8001/__as-admin");
-  await page.goto("/admin");
-  await page.getByRole("row", { name: /newcomer/ }).waitFor();
-  await shot(page, "admin");
 });
