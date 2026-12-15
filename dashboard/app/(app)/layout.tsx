@@ -116,7 +116,7 @@ async function DemandBanner() {
       {q.paused ? (
         <><strong>New jobs are paused for now.</strong> Jobs already running finish; queued jobs start when Warden resumes.</>
       ) : (
-        <><strong>High demand: today&apos;s free model quota is used up.</strong> New jobs are queued and start after the reset ({when(q.resets_at)}).</>
+        <><strong>High demand: Warden has reached today&apos;s capacity.</strong> New jobs are queued and start after the reset ({when(q.resets_at)}).</>
       )}
     </div>
   );

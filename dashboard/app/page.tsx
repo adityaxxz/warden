@@ -18,7 +18,7 @@ const TERMINAL: [string, string, string][] = [
 ];
 
 const ARCH: [string, string][] = [
-  ["Model proposes", "Gemini suggests the next tool call; the repository's rules are pinned in its context."],
+  ["Model proposes", "The model suggests the next tool call; the repository's rules are pinned in its context."],
   ["Policy gate", "Your .warden/policy.yaml decides: allow, ask a person, or deny. Deterministic, no model."],
   ["Runs once", "Allowed calls run in an E2B sandbox or on GitHub with an idempotency key."],
   ["Recorded", "The decision, the result and any approval go to the audit log you see on the job page."],
@@ -175,7 +175,7 @@ export default function Landing() {
 
       <footer className="border-t border-line bg-card">
         <div className="mx-auto flex max-w-6xl flex-wrap justify-between gap-4 px-4 py-6 text-sm text-muted">
-          <p>Public repositories only during the beta: Warden runs on a free model tier.</p>
+          <p>Public repositories only during the beta.</p>
           <p className="flex gap-4">
             <Link href="/privacy">Privacy</Link>
             <Link href="/terms">Terms</Link>

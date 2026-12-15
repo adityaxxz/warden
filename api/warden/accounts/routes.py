@@ -19,8 +19,8 @@ from warden.policy.loader import POLICY_PATH, PolicyError, load_policy
 router = APIRouter()
 
 PRIVATE_REASON = (
-    "Private repos can't be enabled during the beta: Warden runs on a free model tier that may "
-    "use prompts for training, so only public code is sent to it."
+    "Private repos can't be enabled during the beta: the model provider's terms may allow "
+    "prompts to be used for training, so only public code is sent to it."
 )
 
 

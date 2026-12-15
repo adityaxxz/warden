@@ -487,8 +487,7 @@
    "tokens": 188917,
    "steps": 31,
    "sandbox_seconds": 1053.1,
-   "sandbox_cost_usd": 0.0319,
-   "model": "gemini-3.5-flash-lite"
+   "sandbox_cost_usd": 0.0319
   }
  },
  "diff": {

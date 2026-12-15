@@ -57,8 +57,8 @@ async function ConnectBody() {
         </Card>
       </div>
       <Notice tone="amber">
-        Public repositories only during the beta: Warden runs on a free model tier that may use
-        prompts for training, so private code is never sent to it.
+        Public repositories only during the beta: the model provider&apos;s terms may allow prompts to
+        be used for training, so private code is never sent to it.
       </Notice>
       <div>
         <a href={INSTALL_URL} className={buttonPrimary}>Install on GitHub</a>

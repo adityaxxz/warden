@@ -97,7 +97,8 @@ def test_pr_body_reports_facts_from_warden_not_the_model() -> None:
     assert "## Files changed (2)\n- `src/a.ts`\n- `src/z.ts`" in body
     assert "- Visible tests in the sandbox: PASSED (12 tests)" in body
     assert "- CI on this branch: CI success on 0123456789ab" in body
-    assert "11 steps, 12 LLM requests, 48,210 tokens; LLM cost $0 (free tier)" in body
+    assert "11 steps, 12 LLM requests, 48,210 tokens\n" in body
+    assert "free tier" not in body
     assert "Sandbox: 5.5 min, $0.0101 of E2B credit" in body
     assert "—" not in body  # no em dashes
 

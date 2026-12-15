@@ -53,7 +53,7 @@ export default function Benchmarks() {
       </header>
       <h1 className="text-3xl font-semibold">Benchmarks</h1>
       <p className="mt-2 max-w-3xl text-muted">
-        Measured on free tiers, reported as ranges with their setup named, never best runs. Each
+        Reported as ranges with their setup named, never best runs. Each
         section links to its full report. Snapshot taken {whenFull(data.exported_at)}.
       </p>
 

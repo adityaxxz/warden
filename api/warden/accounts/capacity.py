@@ -368,7 +368,7 @@ def admit(job_id: str) -> Admission:
         if high_demand(s, settings, start, admin=False):
             return wait(
                 until_reset,
-                "Today's shared free quota for user jobs is used up; starts after the reset.",
+                "Warden has reached today's capacity for user jobs; starts after the reset.",
             )
         # ... and across people: older waiting jobs that could start now take the slots first.
         room = user_slots(settings) - user_jobs_today(s, start)

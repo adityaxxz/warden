@@ -63,7 +63,7 @@ def render_pr_body(agent_summary: str, f: PrFacts) -> str:
             "## Job",
             f"- Warden job `{f.job_id}`: every tool call, policy decision and approval is in its "
             "audit trail.",
-            f"- {usage}; LLM cost $0 (free tier)",
+            f"- {usage}",
             f"- Sandbox: {f.sandbox_seconds / 60:.1f} min, ${f.sandbox_usd:.4f} of E2B credit",
             "",
             "<sub>Opened by Warden's upgrade agent. The code was written by an AI model and "

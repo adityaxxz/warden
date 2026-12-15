@@ -112,6 +112,29 @@ test("a repository can be enabled and its effective policy shown", async ({ page
   await expect(page.getByText("# Warden preset: standard")).toBeVisible();
 });
 
+test("the job summary answers did it work, is it safe, how big, how long", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/jobs/job-1");
+  const summary = page.locator("section").filter({ has: page.getByRole("heading", { name: "Summary" }) });
+  const cell = (label: string) => summary.locator("dl > div").filter({ has: page.getByText(label, { exact: true }) });
+  await expect(cell("Outcome")).toContainText("Waiting for you");
+  await expect(cell("Type errors")).toContainText("3 → 0");
+  await expect(cell("Type errors")).toContainText("were in 2 files");
+  await expect(cell("Tests")).toContainText("Failing → Passing");
+  await expect(cell("Tests")).toContainText("2 runs");
+  await expect(cell("CI on the fix")).toContainText("Passed");
+  await expect(cell("CI on the fix")).toContainText("warden/zod-v4");
+  await expect(cell("Code changed")).toContainText("1 file");
+  await expect(cell("Code changed")).toContainText("+1 −1");
+  await expect(cell("Running for")).toContainText("waiting for approval since 15:30");
+  // The internal numbers sit in a closed "Run details" line.
+  await expect(summary.getByText(/LLM requests/)).toBeHidden();
+  await summary.getByText("Run details").click();
+  await expect(summary.getByText(/9 LLM requests · 72,000 tokens · 9 agent steps/)).toBeVisible();
+  // Users never see which model runs the job.
+  await expect(page.getByText(/gemini|flash-lite/i)).toHaveCount(0);
+});
+
 test("the back button on a job page returns to the jobs list", async ({ page }) => {
   await signIn(page);
   await page.goto("/jobs/job-1");

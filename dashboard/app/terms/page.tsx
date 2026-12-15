@@ -15,7 +15,7 @@ export default function Terms() {
         </p>
         <p>
           During the beta each person can watch up to 3 public repositories and run 1 job a day on
-          a shared free model quota; jobs over a limit wait in a queue. Access may be paused or
+          shared daily capacity; jobs over a limit wait in a queue. Access may be paused or
           withdrawn. Use it only on public repositories you are allowed to change.
         </p>
       </div>

@@ -19,7 +19,7 @@ export default function Privacy() {
         <h2 className="text-lg font-semibold text-ink">Where code goes</h2>
         <p>
           Only public repositories can be enabled. To fix a job, parts of the repository are sent to
-          a free model tier (Google Gemini), whose terms may allow prompts to be used for training.
+          an AI model provider (Google Gemini), whose terms may allow prompts to be used for training.
           Code runs in an isolated E2B sandbox that receives no secrets.
         </p>
         <h2 className="text-lg font-semibold text-ink">Deleting your data</h2>

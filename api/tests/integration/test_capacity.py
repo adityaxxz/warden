@@ -173,7 +173,7 @@ def test_the_global_user_pool_caps_all_users_together(
     alice, bob = _owner("alice"), _owner("bob")
     assert capacity.admit(_job(alice)).admitted
     blocked = capacity.admit(_job(bob))
-    assert not blocked.admitted and "shared free quota" in blocked.reason
+    assert not blocked.admitted and "today's capacity" in blocked.reason
 
     monkeypatch.setenv("GEMINI_DAILY_REQUESTS_USER_JOBS", str(45 * 10_000))
     get_settings.cache_clear()
@@ -182,7 +182,7 @@ def test_the_global_user_pool_caps_all_users_together(
         capacity, "_gemini_left", lambda: {"user_jobs": 300, "eval_dev": 0, "day": 10}
     )
     clock.next_day()
-    assert "shared free quota" in capacity.admit(_job(bob, 3)).reason
+    assert "today's capacity" in capacity.admit(_job(bob, 3)).reason
     q = _call("GET", "/quota", cookies=bob.cookie).json()
     assert q["high_demand"] is True  # the dashboard shows the high-demand notice
 
@@ -293,7 +293,7 @@ def test_older_jobs_from_other_people_take_the_shared_slots_first(
         assert row.queue_reason == waiting.reason  # the job page shows its place in line
     assert capacity.admit(first).admitted
     LIVE.discard(first)
-    assert "shared free quota" in capacity.admit(second).reason  # the last slot went to alice
+    assert "today's capacity" in capacity.admit(second).reason  # the last slot went to alice
 
 
 def test_the_repo_cap_and_the_blocked_message(clock: Clock) -> None:

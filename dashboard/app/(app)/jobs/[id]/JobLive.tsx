@@ -7,6 +7,7 @@ import { apiFetch } from "@/lib/client";
 import { LIVE_STATUSES, upgradeLabel, when } from "@/lib/format";
 import type { Approval, JobDetail, JobDiff } from "@/lib/types";
 
+import { Summary } from "./Summary";
 import { Timeline } from "./Timeline";
 
 const POLL_MS = 4000;
@@ -15,6 +16,7 @@ const POLL_MS = 4000;
 export function JobLive({ initial, staticDiff }: { initial: JobDetail; staticDiff?: JobDiff }) {
   const [job, setJob] = useState(initial);
   const [stale, setStale] = useState(false);
+  const { diff, error: diffError } = useDiff(initial.job_id, staticDiff);
   const live = LIVE_STATUSES.has(job.status);
 
   useEffect(() => {
@@ -58,9 +60,9 @@ export function JobLive({ initial, staticDiff }: { initial: JobDetail; staticDif
         <DecisionCard approval={decided} />
       ) : null}
 
-      <Totals job={job} />
+      <Summary job={job} diff={diff} />
       <Timeline audit={job.audit} createdAt={job.created_at} />
-      <Changes jobId={job.job_id} initial={staticDiff} />
+      <Changes diff={diff} error={diffError} />
     </div>
   );
 }
@@ -143,37 +145,8 @@ function DecisionCard({ approval }: { approval: Approval }) {
   );
 }
 
-function Totals({ job }: { job: JobDetail }) {
-  const t = job.totals;
-  // Running totals are recorded from 9 Dec 2026 (3.6); older jobs ran without them.
-  const recorded = t.steps > 0 || !job.audit.some((a) => a.actor === "agent");
-  const count = (n: number) => (recorded ? n.toLocaleString("en-US") : "Not recorded");
-  const tests = t.last_test_result;
-  const items: [string, string][] = [
-    ["Files changed", String(t.files_changed.length)],
-    // run_tests results read "ok: PASSED ..." or "ok: FAILED (exit code N) ..."
-    ["Visible tests", !tests ? "Not run" : tests.startsWith("ok: PASSED") ? "Passing" : "Failing"],
-    ["LLM requests", count(t.llm_requests)],
-    ["Tokens", count(t.tokens)],
-    ["Agent steps", count(t.steps)],
-    ["Sandbox", `${Math.round(t.sandbox_seconds / 60)} min · $${t.sandbox_cost_usd.toFixed(3)}`],
-  ];
-  return (
-    <Card>
-      <h2 className="text-lg font-semibold">Summary</h2>
-      <dl className="mt-4 grid grid-cols-2 gap-4 md:grid-cols-3">
-        {items.map(([k, v]) => (
-          <div key={k}>
-            <dt className="text-xs text-muted">{k}</dt>
-            <dd className="font-mono text-lg">{v}</dd>
-          </div>
-        ))}
-      </dl>
-    </Card>
-  );
-}
-
-function Changes({ jobId, initial }: { jobId: string; initial?: JobDiff }) {
+/** The job's diff, fetched once and shared by the Summary (line counts) and the Changes card. */
+function useDiff(jobId: string, initial?: JobDiff) {
   const [diff, setDiff] = useState<JobDiff | null>(initial ?? null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -188,7 +161,10 @@ function Changes({ jobId, initial }: { jobId: string; initial?: JobDiff }) {
       cancelled = true;
     };
   }, [jobId, initial]);
+  return { diff, error };
+}
 
+function Changes({ diff, error }: { diff: JobDiff | null; error: string | null }) {
   return (
     <Card>
       <div className="flex flex-wrap items-center justify-between gap-2">
