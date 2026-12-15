@@ -66,6 +66,27 @@ test("the policy preset dropdown works with the mouse and the keyboard", async (
   await expect(page.getByRole("button", { name: /Policy preset for tester\/secret/ })).toBeDisabled(); // private
 });
 
+test("saving a preset leaves the watch switch alone (no blink on a slow save)", async ({ page }) => {
+  await signIn(page);
+  // Production saves take a moment; hold the PATCH so the saving state is visible.
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route(/\/repos\/\d+$/, async (route) => {
+    if (route.request().method() === "PATCH") await held;
+    await route.continue();
+  });
+  const watch = page.getByRole("switch", { name: "Watch tester/app-a" });
+  await page.getByRole("button", { name: "Policy preset for tester/app-a: Standard" }).click();
+  await page.getByRole("option", { name: /^Strict/ }).click();
+  // While the preset saves, only the dropdown shows it: the switch keeps its look.
+  await expect(page.getByRole("button", { name: /Policy preset for tester\/app-a/ })).toBeDisabled();
+  await expect(watch).toBeEnabled();
+  await expect(watch).toHaveAttribute("aria-checked", "true");
+  release();
+  await expect(page.getByRole("button", { name: "Policy preset for tester/app-a: Strict" })).toBeEnabled();
+  await expect(watch).toHaveAttribute("aria-checked", "true");
+});
+
 test("a repository can be enabled and its effective policy shown", async ({ page }) => {
   await signIn(page);
   // New users see a policy without clicking: the first watched repo's, marked on its row.

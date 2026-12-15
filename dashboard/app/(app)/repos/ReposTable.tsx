@@ -24,7 +24,9 @@ export function ReposTable({
 }) {
   const [repos, setRepos] = useState(initial);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<number | null>(null);
+  // Which control of which row is saving. Only that control shows it (a preset save must not dim
+  // the watch switch); the whole row still ignores a second change until the save is done.
+  const [busy, setBusy] = useState<{ id: number; field: "enabled" | "preset" } | null>(null);
   // New users see a policy straight away: the first watched repo's (else the first public one's).
   const first = initial.find((r) => r.enabled && !r.private) ?? initial.find((r) => !r.private) ?? null;
   const [selected, setSelected] = useState<Repo | null>(first);
@@ -54,7 +56,8 @@ export function ReposTable({
   }, []);
 
   async function patch(repo: Repo, body: Partial<Pick<Repo, "enabled" | "preset">>) {
-    setBusy(repo.id);
+    if (busy?.id === repo.id) return;
+    setBusy({ id: repo.id, field: "enabled" in body ? "enabled" : "preset" });
     setError(null);
     const res = await apiFetch<Repo>(`/repos/${repo.id}`, { method: "PATCH", body });
     setBusy(null);
@@ -147,7 +150,7 @@ export function ReposTable({
                     ) : (
                       <WatchSwitch
                         repo={repo}
-                        busy={busy === repo.id}
+                        busy={busy?.id === repo.id && busy.field === "enabled"}
                         blocked={!repo.enabled && !canEnable}
                         onToggle={() => void patch(repo, { enabled: !repo.enabled })}
                       />
@@ -157,7 +160,7 @@ export function ReposTable({
                     <PresetSelect
                       value={repo.preset}
                       label={`Policy preset for ${repo.full_name}`}
-                      disabled={locked || busy === repo.id}
+                      disabled={locked || (busy?.id === repo.id && busy.field === "preset")}
                       onChange={(preset) => void patch(repo, { preset })}
                     />
                   </td>
