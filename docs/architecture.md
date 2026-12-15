@@ -84,7 +84,7 @@ sequenceDiagram
         else deny
             W-->>W: tool result names the rule, so the agent picks another route
         else ask
-            W->>DB: approval row; notify on the PR; durable wait for the decision
+            W->>DB: approval row, notify on the PR, durable wait for the decision
         end
         W->>DB: audit row (same key, written once)
     end
