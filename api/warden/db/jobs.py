@@ -35,9 +35,13 @@ def record_job_status(job_id: str, status: str) -> None:
         )
 
 
-def record_policy_hash(job_id: str, policy_hash: str) -> None:
+def record_policy_hash(job_id: str, policy_hash: str, policy_source: str | None = None) -> None:
     with new_session() as s, s.begin():
-        s.execute(update(Job).where(Job.id == job_id).values(policy_hash=policy_hash))
+        s.execute(
+            update(Job)
+            .where(Job.id == job_id)
+            .values(policy_hash=policy_hash, policy_source=policy_source)
+        )
 
 
 def get_job(job_id: str) -> Job | None:

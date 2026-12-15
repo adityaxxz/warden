@@ -43,6 +43,8 @@ class Job(Base):
     error: Mapped[str | None] = mapped_column(Text)
     # sha256 of the .warden/policy.yaml enforced for this job ("none" when the repo has none).
     policy_hash: Mapped[str | None] = mapped_column(String(64))
+    # Where that policy came from, saved at the start: "file", a preset name, or "none" (0017).
+    policy_source: Mapped[str | None] = mapped_column(String(16))
     # 3.6 summary: the agent's running totals, updated at every tool call.
     llm_requests: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
     tokens: Mapped[int] = mapped_column(BigInteger, server_default="0", default=0)

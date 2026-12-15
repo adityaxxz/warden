@@ -70,6 +70,9 @@ def comment_marker(idempotency_key: str) -> str:
 
 
 class UpgradeBackend:
+    # Where the last policy_text() came from: "file" or a preset name; saved on the job (0017).
+    policy_origin: str | None = None
+
     def __init__(
         self,
         job_id: str,
@@ -175,9 +178,12 @@ class UpgradeBackend:
         Without one, the repo's preset applies (3.5); a repo with no row has no policy at all."""
         text = self.github.file_text(POLICY_PATH, self.target.base_branch)
         if text is not None:
+            self.policy_origin = "file"
             return text
         repo = accounts.enabled_repo(self.target.repo)
-        return PRESETS.get(repo.preset) if repo else None
+        preset = PRESETS.get(repo.preset) if repo else None
+        self.policy_origin = repo.preset if repo and preset is not None else None
+        return preset
 
     def changed_files(self) -> list[str]:
         return self.workspace.changed_files()

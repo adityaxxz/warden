@@ -92,12 +92,17 @@ class JobTotals(BaseModel):
     model: str | None
 
 
-# A job with no committed .warden/policy.yaml enforces its repo's preset, whose exact text it
-# hashed; so the hash names the preset. Anything else came from a committed file.
+# Fallback for jobs from before 0017: a job without a committed .warden/policy.yaml hashed its
+# repo's preset text, so the hash names the preset (while the preset's text is unchanged).
 _PRESET_BY_HASH = {hash_policy(text): name for name, text in PRESETS.items()}
 
 
-def policy_source(h: str | None) -> Literal["standard", "strict", "file", "none"] | None:
+def policy_source(
+    h: str | None, stored: str | None = None
+) -> Literal["standard", "strict", "file", "none"] | None:
+    """The source saved when the job started (0017); older jobs fall back to matching the hash."""
+    if stored == "standard" or stored == "strict" or stored == "file" or stored == "none":
+        return stored
     if h is None:
         return None
     if h == NO_POLICY_HASH:
@@ -278,7 +283,9 @@ def get_job(viewer: Viewer, job_id: str) -> JobDetail | None:
         updated_at=job.updated_at if job else None,
         error=job.error if job else None,
         policy_hash=job.policy_hash if job else None,
-        policy_source=policy_source(job.policy_hash if job else None),
+        policy_source=policy_source(
+            job.policy_hash if job else None, job.policy_source if job else None
+        ),
         renovate_pr_url=f"https://github.com/{up.repo}/pull/{up.pr_number}" if up else None,
         delivered_pr_url=delivered,
         steps=_steps(job_id),

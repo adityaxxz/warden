@@ -170,6 +170,7 @@ def test_agent_edits_runs_tests_and_opens_pr_with_full_audit(
     job = get_job(job_id)
     assert job is not None and job.kind == "agent" and job.status == "succeeded"
     assert job.policy_hash == policy_hash(POLICY)
+    assert job.policy_source == "file"  # a committed policy, saved at the start
 
     # Starting the same job ID again returns the recorded result and repeats nothing.
     calls_before = len(fake.requests)
@@ -451,6 +452,7 @@ def test_without_a_policy_file_every_side_effect_is_denied(
     assert repo.effects == [] and repo.attempts == []
     job = get_job(job_id)
     assert job is not None and job.policy_hash == NO_POLICY_HASH
+    assert job.policy_source == "none"
 
 
 def test_agent_cannot_rewrite_its_policy(use_script: Callable[[Script], FakeLLM]) -> None:

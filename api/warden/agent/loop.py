@@ -285,17 +285,28 @@ def _tightest(*caps: int | None) -> int:
     return min(c for c in caps if c is not None)
 
 
+def _policy_source(backend: object, text: str | None) -> str:
+    """Where the job's policy came from, for the job page: "none", a preset name the backend
+    reports (upgrade jobs on a repo without .warden/policy.yaml), else a committed "file"."""
+    if text is None:
+        return "none"
+    origin = getattr(backend, "policy_origin", None)
+    return origin if isinstance(origin, str) else "file"
+
+
 @DBOS.step()
 def start_job_step(task: dict[str, Any], kind: str = "agent") -> dict[str, Any]:
     """Record the job, load its policy and resolve its limits, once. The result is checkpointed, so
     neither a config change nor an edited policy file can change a running job's rules or caps."""
     job_id = DBOS.workflow_id or ""
     record_job_started(job_id, kind)
+    backend = get_backend(job_id)
+    text = backend.policy_text()
     try:
-        loaded = load_policy(get_backend(job_id).policy_text())
+        loaded = load_policy(text)
     except PolicyError as e:
         return {"policy_error": str(e)}
-    record_policy_hash(job_id, loaded.hash)
+    record_policy_hash(job_id, loaded.hash, _policy_source(backend, text))
     s = get_settings()
     t = AgentTask.model_validate(task)
     budget = loaded.policy.budget
