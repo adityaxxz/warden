@@ -1,6 +1,6 @@
 {
- "upgrade_jobs": 36,
- "gated_agent_calls": 1580,
+ "upgrade_jobs": 51,
+ "gated_agent_calls": 2162,
  "decisions": [
   {
    "decision": "ask",
@@ -17,5 +17,5 @@
    "count": 1
   }
  ],
- "fetched_at": "2026-12-14T06:52:25+00:00"
+ "fetched_at": "2026-12-16T17:20:11+00:00"
 }
