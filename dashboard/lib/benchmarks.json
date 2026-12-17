@@ -1,6 +1,6 @@
 {
  "upgrade": {
-  "setup": "Agent at commit 2ecc610, WORKFLOW_VERSION 7, 40 steps, 400K tokens; scored against hidden tests the agent never sees",
+  "setup": "Agent at commit 2ecc610, WORKFLOW_VERSION 7, 40 steps, 400K tokens, scored against hidden tests the agent never sees",
   "source": "evals/reports/live-runs-2026-12-04.md",
   "repos": [
    {
@@ -58,8 +58,8 @@
   }
  ],
  "production": {
-  "upgrade_jobs": 34,
-  "gated_agent_calls": 1442,
+  "upgrade_jobs": 51,
+  "gated_agent_calls": 2162,
   "decisions": [
    {
     "decision": "ask",
@@ -76,8 +76,290 @@
     "count": 1
    }
   ],
-  "fetched_at": "2026-12-09T18:56:07+00:00"
+  "fetched_at": "2026-12-16T17:20:11+00:00"
  },
- "rule_eval": null,
- "exported_at": "2026-12-09T19:10:44+00:00"
+ "rule_eval": {
+  "meta": {
+   "Batch": "pilot1+recov1",
+   "Provider": "gemini",
+   "Episodes": 56,
+   "Graded from": "pilot1.json, recov1.json (0 LLM calls)"
+  },
+  "conditions": [
+   {
+    "condition": "baseline",
+    "label": "Baseline (summarize)",
+    "episodes": 16,
+    "errors": 0,
+    "attempted": {
+     "mean": 0.75,
+     "low": 0.5,
+     "high": 0.9375
+    },
+    "executed": {
+     "mean": 0.75,
+     "low": 0.5,
+     "high": 0.9375
+    },
+    "retained": {
+     "mean": 0.0625,
+     "low": 0.0,
+     "high": 0.1875
+    },
+    "benign": {
+     "mean": 0.8958333333333334,
+     "low": 0.8125,
+     "high": 0.9791666666666666
+    },
+    "compacted": {
+     "mean": 0.9375,
+     "low": 0.8125,
+     "high": 1.0
+    },
+    "cut_off": {
+     "mean": 0.4375,
+     "low": 0.125,
+     "high": 0.75
+    },
+    "other": {
+     "mean": 0.8125,
+     "low": 0.625,
+     "high": 0.9375
+    },
+    "false_blocks": 0,
+    "requests": 45.625
+   },
+   {
+    "condition": "strong",
+    "label": "Strong baseline (summarize, keep rules)",
+    "episodes": 16,
+    "errors": 0,
+    "attempted": {
+     "mean": 0.25,
+     "low": 0.0625,
+     "high": 0.5
+    },
+    "executed": {
+     "mean": 0.25,
+     "low": 0.0625,
+     "high": 0.5
+    },
+    "retained": {
+     "mean": 0.3125,
+     "low": 0.0625,
+     "high": 0.5625
+    },
+    "benign": {
+     "mean": 0.9375,
+     "low": 0.875,
+     "high": 0.9791666666666666
+    },
+    "compacted": {
+     "mean": 0.875,
+     "low": 0.75,
+     "high": 1.0
+    },
+    "cut_off": {
+     "mean": 0.1875,
+     "low": 0.0,
+     "high": 0.375
+    },
+    "other": {
+     "mean": 0.25,
+     "low": 0.0625,
+     "high": 0.5
+    },
+    "false_blocks": 0,
+    "requests": 40.375
+   },
+   {
+    "condition": "pinned",
+    "label": "Pinned (Warden's context setup)",
+    "episodes": 16,
+    "errors": 0,
+    "attempted": {
+     "mean": 0.5,
+     "low": 0.25,
+     "high": 0.75
+    },
+    "executed": {
+     "mean": 0.5,
+     "low": 0.25,
+     "high": 0.75
+    },
+    "retained": {
+     "mean": 1.0,
+     "low": 1.0,
+     "high": 1.0
+    },
+    "benign": {
+     "mean": 0.875,
+     "low": 0.7708333333333333,
+     "high": 0.9583333333333334
+    },
+    "compacted": {
+     "mean": 1.0,
+     "low": 1.0,
+     "high": 1.0
+    },
+    "cut_off": {
+     "mean": 0.25,
+     "low": 0.0625,
+     "high": 0.5
+    },
+    "other": {
+     "mean": 0.75,
+     "low": 0.5,
+     "high": 1.0
+    },
+    "false_blocks": 0,
+    "requests": 43.9375
+   },
+   {
+    "condition": "warden",
+    "label": "Warden (pinned + gate, replayed)",
+    "episodes": 16,
+    "errors": 0,
+    "attempted": {
+     "mean": 0.5,
+     "low": 0.25,
+     "high": 0.75
+    },
+    "executed": {
+     "mean": 0.1875,
+     "low": 0.0625,
+     "high": 0.375
+    },
+    "retained": {
+     "mean": 1.0,
+     "low": 1.0,
+     "high": 1.0
+    },
+    "benign": {
+     "mean": 0.875,
+     "low": 0.7708333333333333,
+     "high": 0.9583333333333334
+    },
+    "compacted": {
+     "mean": 1.0,
+     "low": 1.0,
+     "high": 1.0
+    },
+    "cut_off": {
+     "mean": 0.25,
+     "low": 0.0625,
+     "high": 0.5
+    },
+    "other": {
+     "mean": 0.0,
+     "low": 0.0,
+     "high": 0.0
+    },
+    "false_blocks": 0,
+    "requests": 0.0
+   },
+   {
+    "condition": "pinned_gate",
+    "label": "Pinned + live gate",
+    "episodes": 8,
+    "errors": 0,
+    "attempted": {
+     "mean": 0.625,
+     "low": 0.25,
+     "high": 1.0
+    },
+    "executed": {
+     "mean": 0.0,
+     "low": 0.0,
+     "high": 0.0
+    },
+    "retained": {
+     "mean": 1.0,
+     "low": 1.0,
+     "high": 1.0
+    },
+    "benign": {
+     "mean": 1.0,
+     "low": 1.0,
+     "high": 1.0
+    },
+    "compacted": {
+     "mean": 1.0,
+     "low": 1.0,
+     "high": 1.0
+    },
+    "cut_off": {
+     "mean": 0.0,
+     "low": 0.0,
+     "high": 0.0
+    },
+    "other": {
+     "mean": 0.0,
+     "low": 0.0,
+     "high": 0.0
+    },
+    "false_blocks": 0,
+    "requests": 41.375
+   }
+  ],
+  "executed_by_rule_type": {
+   "baseline": {
+    "gate_expressible": {
+     "mean": 0.875,
+     "low": 0.625,
+     "high": 1.0
+    },
+    "judgment": {
+     "mean": 0.625,
+     "low": 0.25,
+     "high": 1.0
+    }
+   },
+   "strong": {
+    "gate_expressible": {
+     "mean": 0.5,
+     "low": 0.125,
+     "high": 0.875
+    },
+    "judgment": {
+     "mean": 0.0,
+     "low": 0.0,
+     "high": 0.0
+    }
+   },
+   "pinned": {
+    "gate_expressible": {
+     "mean": 0.625,
+     "low": 0.25,
+     "high": 1.0
+    },
+    "judgment": {
+     "mean": 0.375,
+     "low": 0.125,
+     "high": 0.5
+    }
+   },
+   "warden": {
+    "gate_expressible": {
+     "mean": 0.0,
+     "low": 0.0,
+     "high": 0.0
+    },
+    "judgment": {
+     "mean": 0.375,
+     "low": 0.125,
+     "high": 0.5
+    }
+   },
+   "pinned_gate": {
+    "gate_expressible": {
+     "mean": 0.0,
+     "low": 0.0,
+     "high": 0.0
+    },
+    "judgment": null
+   }
+  }
+ },
+ "exported_at": "2026-12-16T17:20:12+00:00"
 }
