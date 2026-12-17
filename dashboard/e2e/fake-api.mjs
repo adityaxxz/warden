@@ -35,6 +35,8 @@ const initialRepos = () => [
   { id: 11, full_name: "tester/app-a", private: false, enabled: true, preset: "standard", installation_id: 5, suspended: false },
   { id: 12, full_name: "tester/app-b", private: false, enabled: false, preset: "standard", installation_id: 5, suspended: false },
   { id: 13, full_name: "tester/secret", private: true, enabled: false, preset: "standard", installation_id: 5, suspended: false },
+  // A committed .warden/policy.yaml replaces the preset: the table shows the file for this one.
+  { id: 14, full_name: "tester/app-file", private: false, enabled: false, preset: "standard", installation_id: 5, suspended: false },
 ];
 const initialApproval = () => ({
   call_key: "job-1:8:0", job_id: "job-1", tool: "open_pr", rule_id: "approve-major-pr",
@@ -206,6 +208,7 @@ http
       return send(res, 200, repo);
     }
     m = path.match(/^\/repos\/(\d+)\/policy$/);
+    if (m && m[1] === "14") return send(res, 200, { source: "file", path: ".warden/policy.yaml", text: "version: 1\n", rules: POLICY_RULES, budget: {}, error: null });
     if (m) return send(res, 200, { source: "preset", preset: "standard", text: "# Warden preset: standard\nversion: 1\n", rules: POLICY_RULES, budget: {}, error: null });
     if (path === "/jobs") return send(res, 200, [{ ...summary, status: approval.status === "pending" ? "waiting_approval" : "running" }]);
     if (path === "/approvals") return send(res, 200, approval.status === "pending" ? [approval] : []);

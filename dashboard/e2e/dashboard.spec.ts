@@ -314,3 +314,15 @@ test("no page is wider than the screen (a phone would zoom out and misplace taps
     expect(scroll, path).toBeLessThanOrEqual(inner);
   }
 });
+
+test("a repository with a committed policy file shows the file, not a preset", async ({ page }) => {
+  await signIn(page);
+  const row = page.getByRole("row", { name: /tester\/app-file/ });
+  await expect(row.getByText(".warden/policy.yaml")).toBeVisible();
+  await expect(row.getByText("Committed file; the preset is not used")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Policy preset for tester\/app-file/ })).toHaveCount(0);
+  // repositories without a file keep the preset dropdown
+  await expect(page.getByRole("button", { name: "Policy preset for tester/app-b: Standard" })).toBeVisible();
+  await page.getByRole("button", { name: "Show the policy for tester/app-file" }).click();
+  await expect(page.getByText("From the file committed on the default branch; it replaces the preset.")).toBeVisible();
+});

@@ -34,11 +34,34 @@ export function ReposTable({
   const [policyError, setPolicyError] = useState<string | null>(null);
   const policyRef = useRef<HTMLDivElement>(null);
 
+  // Where each public repo's policy comes from. A committed .warden/policy.yaml replaces the
+  // preset, so its row shows the file instead of the preset dropdown (unknown until loaded).
+  const [sources, setSources] = useState<Record<number, RepoPolicy["source"]>>({});
+
   async function loadPolicy(repo: Repo) {
     const res = await apiFetch<RepoPolicy>(`/repos/${repo.id}/policy`);
-    if (res.ok && res.data) setPolicy(res.data);
-    else setPolicyError(res.detail);
+    if (res.ok && res.data) {
+      const loaded = res.data;
+      setPolicy(loaded);
+      setSources((s) => ({ ...s, [repo.id]: loaded.source }));
+    } else setPolicyError(res.detail);
   }
+
+  useEffect(() => {
+    // Once: each public repo's policy source, in parallel; replies after unmount are ignored.
+    let live = true;
+    for (const repo of initial) {
+      if (repo.private) continue;
+      void apiFetch<RepoPolicy>(`/repos/${repo.id}/policy`).then((res) => {
+        const loaded = res.data;
+        if (live && res.ok && loaded) setSources((s) => ({ ...s, [repo.id]: loaded.source }));
+      });
+    }
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     // Once, for the repo picked on first render; a reply after unmount is ignored.
@@ -100,7 +123,7 @@ export function ReposTable({
             <tr className="border-b border-line bg-ground/60 text-xs uppercase tracking-wide text-muted">
               <th scope="col" className="px-5 py-3 font-semibold">Repository</th>
               <th scope="col" className="px-5 py-3 font-semibold">Status</th>
-              <th scope="col" className="px-5 py-3 font-semibold">Policy preset</th>
+              <th scope="col" className="px-5 py-3 font-semibold">Policy</th>
               <th scope="col" className="px-5 py-3 font-semibold">Last job</th>
             </tr>
           </thead>
@@ -157,12 +180,22 @@ export function ReposTable({
                     )}
                   </td>
                   <td className="px-5 py-4">
-                    <PresetSelect
-                      value={repo.preset}
-                      label={`Policy preset for ${repo.full_name}`}
-                      disabled={locked || (busy?.id === repo.id && busy.field === "preset")}
-                      onChange={(preset) => void patch(repo, { preset })}
-                    />
+                    {sources[repo.id] === "file" ? (
+                      <span className="flex items-center gap-2.5" title={CUSTOM}>
+                        <DocIcon />
+                        <span>
+                          <span className="block font-mono text-xs font-semibold text-ink">.warden/policy.yaml</span>
+                          <span className="block text-xs text-muted">Committed file; the preset is not used</span>
+                        </span>
+                      </span>
+                    ) : (
+                      <PresetSelect
+                        value={repo.preset}
+                        label={`Policy preset for ${repo.full_name}`}
+                        disabled={locked || (busy?.id === repo.id && busy.field === "preset")}
+                        onChange={(preset) => void patch(repo, { preset })}
+                      />
+                    )}
                   </td>
                   <td className="px-5 py-4">
                     {job ? (
