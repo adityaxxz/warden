@@ -16,6 +16,7 @@ from warden.integrations.e2b_sandbox import CommandOutput, SandboxGone
 from warden.tools.sandbox import (
     CHECK_SCRIPT,
     LOCK_UPDATED,
+    MEMBERS_SCRIPT,
     OLD_DIR,
     REPO_DIR,
     RESOLVE_INPUT,
@@ -199,6 +200,11 @@ class FakeSandbox:
                         found += [f"{rel}-{k}-{lines[k - 1]}" for k in range(max(1, n - 2), n)]
                         found.append(f"{rel}:{n}:{ln}")
             return CommandOutput(0 if found else 1, "\n".join(found), "")
+        if "warden-ts" in cmd:  # D-53: the pinned TypeScript for analysis is "installed"
+            return CommandOutput(0, "", "")
+        if MEMBERS_SCRIPT in cmd:  # D-53: member and name hints
+            self.provider.member_runs += 1
+            return CommandOutput(0, json.dumps(self.provider.member_hints or []), "")
         if RESOLVE_SCRIPT in cmd:  # D-51: the import resolver
             requests = json.loads(self.files.get(RESOLVE_INPUT, "[]"))
             self.provider.resolver_requests.append(requests)
@@ -276,6 +282,9 @@ class FakeProvider:
     # D-51: the resolver's modules for the requested (import path, names); None: none moved
     import_facts: Callable[[list[list[object]]], list[dict[str, object]]] | None = None
     resolver_requests: list[object] = field(default_factory=list[object])
+    # D-53: what the member-hint script reports after a failing compile, and how often it ran
+    member_hints: list[dict[str, object]] | None = None
+    member_runs: int = 0
 
     def create(self, *, timeout_s: int, metadata: dict[str, str]) -> FakeSandbox:
         self.created += 1

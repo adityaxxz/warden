@@ -19,6 +19,7 @@ from warden.upgrade.imports import (
     render_moved,
     requests_for,
 )
+from warden.upgrade.members import MemberHint, parse_hints, render_hints, wanted
 from warden.upgrade.workorder import build_work_order
 
 MISSING = (
@@ -279,3 +280,52 @@ def test_run_progress_orders_compile_errors_before_failing_tests_before_a_pass()
     tests_fail = run_progress("FAILED (exit code 1)  30 failed")
     one_error = run_progress("TypeScript errors: 1 in 1 files")
     assert tests_fail is not None and one_error is not None and tests_fail < one_error
+
+
+def test_member_hints_render_closest_names_full_lists_and_lost_names() -> None:
+    hints = [
+        MemberHint(
+            file="src/a.ts",
+            line=3,
+            code="TS2339",
+            missing="del",
+            kind="member",
+            closest=["delete"],
+            names=["delete", "get", "set"],
+            total=3,
+        ),
+        MemberHint(
+            file="src/a.ts",
+            line=9,
+            code="TS2353",
+            missing="comment",
+            kind="member",
+            closest=[],
+            names=[f"p{i}" for i in range(20)],
+            total=20,
+        ),
+        MemberHint(
+            file="src/b.ts",
+            line=1,
+            code="TS2304",
+            missing="Version3Client",
+            kind="name",
+            closest=["CloudClient (pkg)", "createCloudClient (pkg)"],
+            total=2,
+        ),
+    ]
+    text = render_hints(hints)
+    assert text.startswith("\n\nWarden: names the new types really have")
+    assert "- src/a.ts:3 'del': closest names on that type: delete" in text
+    assert "- src/a.ts:9 'comment': that type has: p0, p1" in text and "(20 in all)" in text
+    assert "'Version3Client' no longer exists. Exports sharing a word: CloudClient (pkg)" in text
+    assert render_hints([]) == ""
+
+
+def test_member_hint_output_is_validated_and_only_wanted_for_known_errors() -> None:
+    raw = '[{"file": "a.ts", "line": 1, "code": "TS2339", "missing": "x", "kind": "member"}]'
+    (h,) = parse_hints(raw)
+    assert h.closest == [] and h.total == 0
+    assert parse_hints("") == []
+    assert wanted("line 4: TS2339 Property 'del' does not exist")
+    assert not wanted("line 4: TS2345 Argument of type 'A' is not assignable")

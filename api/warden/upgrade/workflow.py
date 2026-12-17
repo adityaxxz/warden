@@ -139,6 +139,7 @@ def upgrade_backend(job_id: str) -> ToolBackend:
         RepoSpec(f"https://github.com/{row.repo}.git", row.head_sha, row.base_branch),
         sandbox_provider(),
         edit_checks=row.arm != "plain",  # D-46
+        hint_packages=tuple(c.name for c in changes) if row.arm != "plain" else (),  # D-53
     )
     backend = UpgradeBackend(
         job_id,

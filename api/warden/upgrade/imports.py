@@ -50,18 +50,44 @@ _INSTALL = re.compile(
 _TRAILING_MAJOR = re.compile(r"^(.*?)[-_.]?v?(\d+)$")
 
 
+# The TypeScript the analysis scripts use: the project's own when it has the JavaScript compiler
+# API, else a pinned copy Warden installs outside the repo (`ENSURE_TS`). TypeScript 7 is the
+# native compiler and has no `createProgram`, so on a TS 7 project the scripts found nothing.
+ANALYSIS_TS_DIR = "/tmp/warden-ts"  # noqa: S108 (a path in the sandbox)
+ANALYSIS_TYPESCRIPT = "typescript@6.0.3"
+TS_LOADER = (
+    "const loadTs = () => {\n"
+    f'  for (const base of [process.cwd(), "{ANALYSIS_TS_DIR}"]) {{\n'
+    '    try { const t = require(require.resolve("typescript", { paths: [base] }));\n'
+    "      if (t.createProgram && t.sys) return t; } catch (e) {}\n"
+    "  }\n"
+    "  return null;\n"
+    "};"
+)
+ENSURE_TS = (
+    """node -e 'try { const t = require(require.resolve("typescript", """
+    """{ paths: [process.cwd()] })); process.exit(t.createProgram ? 0 : 1) } """
+    """catch (e) { process.exit(1) }' """
+    f"|| [ -d {ANALYSIS_TS_DIR}/node_modules/typescript ] "
+    f"|| npm install --no-save --no-audit --no-fund --silent --prefix {ANALYSIS_TS_DIR} "
+    f"{ANALYSIS_TYPESCRIPT} >/dev/null 2>&1; true"
+)
+
 # Run as `node <script> <requests.json>` in the repo. Reads ./package.json and each package's
 # package.json; for the names asked about, compiles one throwaway file that imports every entry
 # point (written under node_modules, which git ignores, and removed) and asks the project's own
 # TypeScript compiler what each entry exports, so re-exports and `export *` count. Without
 # typescript it still lists the entry points.
-RESOLVER = r"""
+RESOLVER = (
+    r"""
 const fs = require("fs"), path = require("path");
 const read = (p) => {
   try { return JSON.parse(fs.readFileSync(p, "utf8")); } catch (e) { return null; }
 };
-let ts = null;
-try { ts = require(require.resolve("typescript", { paths: [process.cwd()] })); } catch (e) {}
+"""
+    + TS_LOADER
+    + r"""
+const ts = loadTs();
 const own = read("package.json") || {};
 const deps = Object.assign({}, own.peerDependencies, own.optionalDependencies,
   own.devDependencies, own.dependencies);
@@ -120,6 +146,7 @@ for (const [spec, names] of read(process.argv[2]) || []) {
 }
 process.stdout.write(JSON.stringify({ deps, modules }));
 """
+)
 
 
 @dataclass

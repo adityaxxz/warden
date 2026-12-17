@@ -42,7 +42,8 @@ from warden.tools.specs import (
     SearchCodeArgs,
     WriteFileArgs,
 )
-from warden.upgrade.imports import RESOLVER, ImportFacts, parse_facts
+from warden.upgrade.imports import ENSURE_TS, RESOLVER, ImportFacts, parse_facts
+from warden.upgrade.members import MEMBERS, parse_hints, render_hints, wanted
 from warden.upgrade.snapshot import OUT_FILE, PROBE_DIR, RECORDER, RUN_COMMAND, RUNNER
 
 log = logging.getLogger(__name__)
@@ -57,6 +58,9 @@ API_LOOKUP_CHARS = 3_500
 # D-51 import resolver: written outside the repo, so it is never pushed
 RESOLVE_SCRIPT = "/tmp/warden-resolve.cjs"  # noqa: S108 (a path in the sandbox)
 RESOLVE_INPUT = "/tmp/warden-resolve.json"  # noqa: S108
+# D-53 member hints, written outside the repo like the resolver
+MEMBERS_SCRIPT = "/tmp/warden-members.cjs"  # noqa: S108
+MEMBERS_INPUT = "/tmp/warden-members.json"  # noqa: S108
 _SEP = "@@WARDEN-LINE@@"
 _IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]{0,80}")
 _PACKAGE = re.compile(r"(@[a-z0-9][\w.-]*/)?[a-z0-9][\w.-]*")
@@ -183,10 +187,14 @@ class SandboxBackend:
         settings: Settings | None = None,
         http: httpx.Client | None = None,
         edit_checks: bool = True,
+        hint_packages: tuple[str, ...] = (),
     ) -> None:
         self.job_id = job_id
         # D-36 checks on edits; off for the plain-agent arm of the upgrade eval (D-46)
         self.edit_checks = edit_checks
+        # D-53: the upgraded packages; a failing compile then gets member and name hints. Empty
+        # (no hints) outside Warden-arm upgrade jobs.
+        self.hint_packages = hint_packages
         self.repo = repo
         self._provider = provider
         self._settings = settings or get_settings()
@@ -434,10 +442,12 @@ class SandboxBackend:
                     note = f"\n({LOCK_UPDATED}; it is pushed with your fix.)"
                 check = h.run(CHECK_SCRIPT, cwd=REPO_DIR, timeout_s=s.sandbox_test_timeout_s)
                 if check.exit_code != 0:
+                    report = failure_report(check.stdout + "\n" + check.stderr)
                     return (
                         f"FAILED: the project does not compile (its typecheck/build script, exit "
                         f"code {check.exit_code}); the tests were not run\n"
-                        + failure_report(check.stdout + "\n" + check.stderr)
+                        + report
+                        + self._member_hints(h, report)
                         + note
                     )
                 test = h.run(TEST_COMMAND, cwd=REPO_DIR, timeout_s=s.sandbox_test_timeout_s)
@@ -452,6 +462,23 @@ class SandboxBackend:
             )
 
         return self._call(run)
+
+    def _member_hints(self, h: SandboxHandle, report: str) -> str:
+        """D-53: for missing members and names in a failing compile, the names the new types
+        really have. Best effort: any failure leaves the report as it was."""
+        if not self.hint_packages or not wanted(report):
+            return ""
+        try:
+            h.run(ENSURE_TS, cwd=REPO_DIR, timeout_s=180)
+            h.write(MEMBERS_SCRIPT, MEMBERS)
+            h.write(MEMBERS_INPUT, json.dumps(list(self.hint_packages)))
+            out = h.run(f"node {MEMBERS_SCRIPT} {MEMBERS_INPUT}", cwd=REPO_DIR, timeout_s=180)
+            if out.exit_code != 0:
+                return ""
+            return render_hints(parse_hints(out.stdout))
+        except Exception:  # hints help; they never fail run_tests
+            log.warning("member hints failed", exc_info=True)
+            return ""
 
     # --- D-30: read-only views for the work order and api_lookup ------------------------------
 
@@ -529,6 +556,7 @@ class SandboxBackend:
             dep = self._install(h)
             if dep.exit_code != 0:
                 raise ToolError("dependencies did not install: " + output_tail(dep.stderr)[-300:])
+            h.run(ENSURE_TS, cwd=REPO_DIR, timeout_s=180)  # a TS with the JS API
             h.write(RESOLVE_SCRIPT, RESOLVER)
             h.write(RESOLVE_INPUT, json.dumps(requests))
             out = h.run(f"node {RESOLVE_SCRIPT} {RESOLVE_INPUT}", cwd=REPO_DIR, timeout_s=120)

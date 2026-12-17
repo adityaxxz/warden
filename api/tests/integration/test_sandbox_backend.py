@@ -387,3 +387,46 @@ def test_an_edit_that_loosens_tsconfig_is_refused_and_the_plain_arm_is_not_check
         edit_checks=False,
     )
     assert call(plain, "write_file", path="tsconfig.json", content=loose).ok  # D-46: no edit checks
+
+
+def test_a_failing_compile_gets_member_hints_on_the_warden_arm_only() -> None:
+    # D-53: the compiler truncates long types with ...; Warden appends the names the type has
+    line = "src/errors.ts(1,24): error TS2339: Property 'errors' does not exist on type 'ZodError'."
+    hint: dict[str, object] = {
+        "file": "src/errors.ts",
+        "line": 1,
+        "code": "TS2339",
+        "missing": "errors",
+        "kind": "member",
+        "closest": ["issues"],
+        "names": ["issues", "format", "flatten"],
+        "total": 3,
+    }
+
+    def backend(packages: tuple[str, ...]) -> tuple[SandboxBackend, FakeProvider]:
+        provider = FakeProvider(
+            dict(FILES), dict(EXPECT), build_errors={"src/errors.ts": line}, member_hints=[hint]
+        )
+        job_id = f"sbx-test-{time.time_ns()}"
+        return SandboxBackend(
+            job_id, REPO, provider, http=_no_policy(), hint_packages=packages
+        ), provider
+
+    warden, provider = backend(("zod",))
+    out = call(warden, "run_tests").output
+    assert out.startswith("FAILED: the project does not compile")
+    assert "Warden: names the new types really have" in out
+    assert "src/errors.ts:1 'errors': closest names on that type: issues" in out
+    assert provider.member_runs == 1
+    plain, plain_provider = backend(())  # D-46: the plain arm gets no hints
+    assert "names the new types" not in call(plain, "run_tests").output
+    assert plain_provider.member_runs == 0
+
+
+def test_member_hints_only_run_for_errors_they_can_explain() -> None:
+    line = "src/errors.ts(1,1): error TS2345: Argument of type 'A' is not assignable to 'B'."
+    provider = FakeProvider(dict(FILES), dict(EXPECT), build_errors={"src/errors.ts": line})
+    job_id = f"sbx-test-{time.time_ns()}"
+    warden = SandboxBackend(job_id, REPO, provider, http=_no_policy(), hint_packages=("zod",))
+    assert call(warden, "run_tests").output.startswith("FAILED: the project does not compile")
+    assert provider.member_runs == 0
