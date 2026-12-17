@@ -15,7 +15,8 @@ KEY = Path.home() / ".ssh" / "warden_admin"
 QUERY = (
     "import json,sys; from warden.db.sandbox import workspace_files; "
     "from warden.db.upgrade import get_upgrade_job; r = get_upgrade_job(sys.argv[1]); "
-    "print(json.dumps({'files': workspace_files(sys.argv[1]), 'arm': r.arm if r else 'warden'}))"
+    # No single quotes: the query travels inside single quotes to the remote shell.
+    'print(json.dumps(dict(files=workspace_files(sys.argv[1]), arm=r.arm if r else "warden")))'
 )
 # Written beside the files; demo_breaks.py labels the candidate's column with it (D-46).
 META = ".warden-job.json"

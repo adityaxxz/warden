@@ -8,11 +8,27 @@ code example, and the lines to check are returned as `flagged` so Warden can hol
 until each one was looked at.
 """
 
+import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
 from warden.upgrade.guides import Guide, Section, all_sections, scored_example
+from warden.upgrade.imports import (
+    ImportFacts,
+    import_spec,
+    imported_names,
+    path_tokens,
+    render_companions,
+    render_moved,
+    requests_for,
+    type_only_name,
+)
+
+log = logging.getLogger(__name__)
+# D-51: (import path, names) -> facts from the installed packages (the sandbox's import_facts)
+Resolver = Callable[[list[tuple[str, list[str]]]], ImportFacts]
 
 MAX_SECTIONS_PER_ITEM = 2
 MAX_CHECKS = 10
@@ -93,6 +109,10 @@ class WorkOrder:
     # The same items as checklist groups for the item-driven executor (D-37), as plain data
     # (`warden.upgrade.executor.Group`): one per guide section, or per file with no section.
     groups: list[dict[str, object]] = field(default_factory=list[dict[str, object]])
+    # D-51: missing imports Warden located in the installed package, and guide-named packages
+    # the project does not have.
+    moved: int = 0
+    companions: int = 0
 
 
 def parse_errors(report: str) -> list[tuple[str, int, str]]:
@@ -189,10 +209,25 @@ def _rank(scores: dict[int, int]) -> list[int]:
 
 
 def build_work_order(
-    guides: list[Guide], report: str, code: CodeView, codemod_diff: str = ""
+    guides: list[Guide],
+    report: str,
+    code: CodeView,
+    codemod_diff: str = "",
+    resolve: Resolver | None = None,
+    upgraded: frozenset[str] = frozenset(),
 ) -> WorkOrder:
+    """`resolve` (D-51) locates imports that no longer resolve in the installed packages; without
+    it the work order matches by API names only, as before."""
     sections = all_sections(guides)
     by_number = {s.number: s for s in sections}
+    # D-51: path segments are matched without case (`version3` against `Version3.Models`)
+    lowered = {
+        s.number: (
+            frozenset(t.lower() for t in s.heading_tokens),
+            frozenset(t.lower() for t in s.body_tokens),
+        )
+        for s in sections
+    }
     errors = parse_errors(report)
 
     # Old-API patterns found in the code; only specific ones (few hits) count as evidence.
@@ -224,9 +259,16 @@ def build_work_order(
             if ln.strip() and (file, line - CONTEXT_LINES + j) not in error_lines
         ]
         tokens = error_tokens(message)
+        # D-51: a module that no longer resolves is matched by its path's segments and by the
+        # names the line imports from it
+        segments = {t.lower() for t in path_tokens(message)}
+        if message.startswith("TS2307"):
+            tokens |= set(imported_names(text)) - _STOP
         scores: dict[int, int] = {}
         for s in sections:
             score = 3 * len(tokens & s.heading_tokens) + len(tokens & s.body_tokens)
+            heading_low, body_low = lowered[s.number]
+            score += 3 * len(segments & heading_low) + len(segments & body_low)
             if s.number in specific and s.search:
                 for candidate in [text, *above]:
                     if re.search(s.search, candidate):
@@ -305,7 +347,10 @@ def build_work_order(
     check_items = sorted(list(checks.values())[:MAX_CHECKS], key=lambda i: (i.file, i.line))
 
     codemod_items = list(rewritten.values())
-    text, referenced = _render(guides, sections, items, codemod_items, check_items, report)
+    moved, companions = _imports(resolve, code, items, by_number, upgraded)
+    text, referenced = _render(
+        guides, sections, items, codemod_items, check_items, report, moved, companions
+    )
     flagged = causes + [(i.file, i.anchor or i.code) for i in [*codemod_items, *check_items]]
     flagged = [(f, c) for f, c in flagged if c]
     return WorkOrder(
@@ -316,7 +361,46 @@ def build_work_order(
         sections=referenced,
         flagged=list(dict.fromkeys(flagged)),
         groups=_groups(by_number, items, codemod_items, check_items),
+        moved=sum(1 for ln in moved if ln.startswith("- ")),
+        companions=len(companions),
     )
+
+
+def _imports(
+    resolve: Resolver | None,
+    code: CodeView,
+    items: list[Item],
+    by_number: dict[int, Section],
+    upgraded: frozenset[str],
+) -> tuple[list[str], list[str]]:
+    """D-51: where each import that no longer resolves went, and the packages the guide sections
+    matched to the errors name that the project lacks. Best effort: a failed lookup leaves the
+    work order as it was."""
+    if resolve is None or not items:
+        return [], []
+    requests = requests_for([(i.error, i.code, _imported_from(code, i)) for i in items])
+    try:
+        facts = resolve(requests)
+    except Exception:
+        log.warning("import resolver failed", exc_info=True)
+        return [], []
+    as_value = frozenset(n for i in items if (n := type_only_name(i.error)))
+    moved = render_moved(facts, requests, as_value) if requests else []
+    matched = [by_number[n] for n in dict.fromkeys(n for i in items for n in i.sections)]
+    return moved, render_companions(matched, facts, upgraded)
+
+
+def _imported_from(code: CodeView, item: Item) -> str | None:
+    """For a TS2693 error (a name used as a value that is only a type now): the module the
+    item's file imports that name from."""
+    name = type_only_name(item.error)
+    if name is None:
+        return None
+    for hit in code.grep_code("import.*" + name.replace("$", "[$]")):
+        path, _, rest = hit.partition(":")
+        if path == item.file and (spec := import_spec(rest.partition(":")[2], name)):
+            return spec
+    return None
 
 
 def _groups(
@@ -377,6 +461,8 @@ def _render(
     rewritten: list[Item],
     checks: list[Item],
     report: str,
+    moved: list[str] | None = None,
+    companions: list[str] | None = None,
 ) -> tuple[str, list[int]]:
     by_number = {s.number: s for s in sections}
     shown: set[tuple[int, str]] = set()  # (section, example) already in the work order
@@ -419,6 +505,19 @@ def _render(
             "No official migration guide was found for this upgrade: use api_lookup on the new "
             "version's type definitions, and read_release_notes."
         )
+    if moved:
+        out.append(
+            "\nImports that no longer resolve. Warden read the installed packages' entry points "
+            "and asked the TypeScript compiler what each exports (facts, not guesses; import "
+            "only from the entry points listed):"
+        )
+        out.extend(moved)
+    if companions:
+        out.append(
+            "\nPackages the matched guide sections name that this project does not have (add "
+            "one to package.json only if the upgrade needs it; run_tests installs it):"
+        )
+        out.extend(companions)
     k = 0
     if items:
         out.append(

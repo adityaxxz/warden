@@ -21,12 +21,14 @@ and its tokens count toward the job's token cap.
 
 import json
 import logging
+import re
 from typing import Any, Literal
 
 from dbos import DBOS
 from pydantic import BaseModel, Field
 
 from warden.agent.prompt import NUDGE, STALL_NUDGE, render_rules, repeat_notice
+from warden.agent.revisits import EditHistory
 from warden.config import get_settings
 from warden.context.manager import CompactionRecord, ContextManager, ContextMode
 from warden.db import approvals as approvals_db
@@ -167,6 +169,26 @@ def pr_denied(policy: Policy, ctx: GateContext) -> bool:
     return decision.outcome == "deny" and not (decision.rule_id or "").startswith("builtin:")
 
 
+# D-50: run_tests reports compile errors as "TypeScript errors: N in M files" (failure_report)
+# and test runners report "N failed" (vitest, jest) or "N failing" (mocha).
+_TS_ERRORS = re.compile(r"TypeScript errors: (\d+)")
+_FAILED_TESTS = re.compile(r"\b(\d+) (?:failed|failing)\b")
+
+
+def run_progress(output: str) -> tuple[int, int] | None:
+    """How far a run_tests result is from passing, comparable across the job's runs: (2, compile
+    errors), then (1, failing tests), then (0, 0) for a pass, so fixing the last compile error
+    counts as progress even when it lets more tests run and fail. None when the output gives no
+    count (an install failure, a timeout): that run neither grants nor resets anything."""
+    if output.startswith("PASSED"):
+        return (0, 0)
+    if m := _TS_ERRORS.search(output):
+        return (2, int(m.group(1)))
+    if m := _FAILED_TESTS.search(output):
+        return (1, int(m.group(1)))
+    return None
+
+
 def delivery_notice(left: int) -> str:
     return (
         f"Warden: {left} steps left and nothing pushed yet. If run_tests passes, finish the job "
@@ -275,6 +297,11 @@ class _Limits(BaseModel):
     compaction_threshold: int
     keep_raw_turns: int
     summary_max_output_tokens: int
+    # D-50 progress-based budget. Defaults keep jobs started before it on the fixed cap when DBOS
+    # recovers them (their checkpointed limits lack these fields).
+    step_grant: int = 0
+    step_ceiling: int = 0  # 0: max_steps
+    token_ceiling: int | None = None  # a policy's own budget.max_tokens stays a hard cap
     # Default keeps jobs started before 3.3 replayable (their checkpointed limits lack it).
     ci_wait_timeout_s: int = 1_800
     ci_start_grace_s: int = 180
@@ -313,6 +340,10 @@ def start_job_step(task: dict[str, Any], kind: str = "agent") -> dict[str, Any]:
     limits = _Limits(
         max_steps=_tightest(t.max_steps or s.agent_max_steps, budget.max_steps),
         token_cap=_tightest(t.token_cap or s.agent_job_token_cap, budget.max_tokens),
+        # D-50: a task with its own step cap (tests, evals) or a policy budget stays fixed
+        step_grant=0 if (t.max_steps or budget.max_steps) else s.agent_step_grant,
+        step_ceiling=max(s.agent_step_ceiling, t.max_steps or s.agent_max_steps),
+        token_ceiling=budget.max_tokens,
         max_context_tokens=s.job_max_context_tokens,
         max_output_tokens=s.agent_max_output_tokens,
         tool_output_chars=s.agent_tool_output_chars,
@@ -738,7 +769,6 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
     reviewed = False  # advisor review (D-28): once per job, on the first open_pr
     held = False  # flagged-lines hold (D-36): once per job, on the first git_push
     idle_turns = 0  # progress guard: turns since the last successful write_file
-    nudged = False
     compactions: list[CompactionRecord] = []
 
     def end(
@@ -766,10 +796,13 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
         tokens += response.usage.total_tokens
         return response
 
+    token_cap = {"now": limits.token_cap}  # D-50: raised with the step budget
+
     def over_cap(request: LLMRequest) -> str | None:
         needed = heuristic_input_tokens(request) + request.max_output_tokens
-        if tokens + needed > limits.token_cap:
-            return f"next call needs ~{needed} tokens; {tokens} of {limits.token_cap} already used"
+        cap = token_cap["now"]
+        if tokens + needed > cap:
+            return f"next call needs ~{needed} tokens; {tokens} of {cap} already used"
         return None
 
     # --- item phase (D-37): Warden walks the work order, one group per short session ---------
@@ -1046,11 +1079,20 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
         return end("succeeded", n, None, f"{why}. {pr.output}")
 
     pushed = False
-    first_step = step + 1
-    for step in range(first_step, limits.max_steps + 1):
-        if task.deliver and not pushed and limits.max_steps - step + 1 == DELIVERY_RESERVE:
+    # D-50: the budget starts at max_steps and grows by step_grant each time run_tests beats every
+    # earlier result in the job, up to step_ceiling; the token cap grows in proportion.
+    budget = limits.max_steps
+    ceiling = max(limits.step_ceiling, limits.max_steps)
+    best: tuple[int, int] | None = None
+    last_progress: tuple[int, int] | None = None  # D-51: the latest run_tests result
+    edits = EditHistory()  # D-51: edits that bring back replaced text
+    noticed = False
+    while step < budget:  # `step` continues from the item phase, if it ran
+        step += 1
+        if task.deliver and not pushed and not noticed and budget - step + 1 == DELIVERY_RESERVE:
             ctx.append(Message(role="user", content=delivery_notice(DELIVERY_RESERVE)))
             held = True  # no push hold from here: the last steps go to finishing
+            noticed = True
         pending = ctx.pending_compaction()
         if pending is not None:
             if (why := over_cap(pending.request)) is not None:
@@ -1113,31 +1155,54 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             if call.name == "git_push" and not held and (flagged or task.behaviour):
                 held, hold, check = True, flagged or None, task.behaviour
             out = perform(step, index, call_json, stats, hold, check)
+            revisit: str | None = None
             if task.progress_guard:
                 if call.name in FILE_WRITE_TOOLS and out.ok:
                     wrote = True
                     forget_after_write(seen, call)
+                    # D-51: an edit that brings back text an earlier edit replaced
+                    revisit = edits.record(call.name, call.arguments, step, last_progress)
                 elif sig is not None:
                     seen[sig] = step
             if call.name == "git_push" and out.ok:
                 pushed = True
+            if call.name == "run_tests" and out.ok and (now := run_progress(out.output)):
+                last_progress = now
+                if best is not None and now < best and budget < ceiling:
+                    # D-50: better than every earlier run: this job is getting somewhere
+                    grown = min(ceiling, budget + limits.step_grant)
+                    token_cap["now"] = _tightest(
+                        limits.token_cap * grown // limits.max_steps, limits.token_ceiling
+                    )
+                    log.info(
+                        "step budget extended",
+                        extra={"step": step, "from": budget, "to": grown, "progress": now},
+                    )
+                    budget = grown
+                best = now if best is None else min(best, now)
             if call.name == FINISH and out.ok:
                 fin = FinishArgs.model_validate(call.arguments)
                 if fin.status != "succeeded":
                     return wrap_up("failed", step, f"agent gave up: {fin.summary}")
                 return end(fin.status, step, None, fin.summary)
+            content = out.output if out.ok else f"error: {out.output}"
             ctx.append(
                 Message(
                     role="tool",
-                    content=out.output if out.ok else f"error: {out.output}",
+                    content=f"{content}\n{revisit}" if revisit else content,
                     tool_call_id=call.id,
                     name=call.name,
                 )
             )
         if task.progress_guard:
             idle_turns = 0 if wrote else idle_turns + 1
-            nudged = nudged and not wrote
-            if idle_turns >= STALL_TURNS and not nudged:
+            # D-51: again every STALL_TURNS idle turns, not once per stall (live jira runs made
+            # 14 and 22 lookups after a single reminder, then gave up without an edit)
+            if idle_turns and idle_turns % STALL_TURNS == 0:
                 ctx.append(Message(role="user", content=STALL_NUDGE.format(turns=idle_turns)))
-                nudged = True
-    return wrap_up("failed", limits.max_steps, f"step cap of {limits.max_steps} reached")
+    grew = (
+        f" (grown from {limits.max_steps} while tests improved)"
+        if budget > limits.max_steps
+        else ""
+    )
+    return wrap_up("failed", budget, f"step cap of {budget} reached{grew}")

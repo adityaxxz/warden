@@ -1,6 +1,6 @@
 {
  "upgrade": {
-  "setup": "Agent at commit 2ecc610, WORKFLOW_VERSION 7, 40 steps, 400K tokens, Gemini 3.5 Flash-Lite; scored against hidden tests the agent never sees",
+  "setup": "Agent at commit 2ecc610, WORKFLOW_VERSION 7, 40 steps, 400K tokens; scored against hidden tests the agent never sees",
   "source": "evals/reports/live-runs-2026-12-04.md",
   "repos": [
    {"repo": "zod 3 to 4", "breaks": 9, "runs": [3, 6, 6], "working_prs": 2, "codemod": 3, "held_out": false},

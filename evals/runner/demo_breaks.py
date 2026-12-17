@@ -159,7 +159,12 @@ def main() -> None:
         arm = json.loads(meta.read_text(encoding="utf-8")).get("arm", "warden") if meta.exists() else "?"
         phases.append(run_phase(f"{cand.name} [{arm}]", work, expected))
         # D-47 amendment: how much of the candidate silences the compiler instead of fixing it
-        silenced[phases[-1].name] = silencing.summary(silencing.count(pristine, cand / "src"))
+        found = silencing.count(pristine, cand / "src")
+        config, notes = silencing.config_loosening(src, cand)  # tsconfig checks switched off
+        found.update(config)
+        silenced[phases[-1].name] = silencing.summary(found) + "".join(
+            f"; check by hand: {n}" for n in notes
+        )
     shutil.rmtree(pristine, ignore_errors=True)
 
     print(f"\n## {manifest['repo']}: {manifest['upgrade']}\n")

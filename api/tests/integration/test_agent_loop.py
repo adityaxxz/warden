@@ -671,3 +671,88 @@ def test_permanent_provider_errors_fail_at_once(use_script: Callable[[Script], F
     fake = use_script([ProviderError("gemini HTTP 400: bad request")])
     _, result = _start(_task(), _repo())
     assert result.status == "failed" and len(fake.requests) == 1
+
+
+# --- D-50 progress-based step budget, D-51 repeated stall nudges and revisits -----------------
+
+
+class CountingRepo(FakeRepo):
+    """run_tests reports how many expectations fail, as a test runner's "N failed" line."""
+
+    def _run_tests(self, _: Any) -> str:
+        failing = [p for p, needle in self.test_expectations.items() if needle not in self.files[p]]
+        if failing:
+            return f"FAILED (exit code 1)\n Tests  {len(failing)} failed | 0 passed"
+        return f"PASSED ({len(self.test_expectations)} checks)"
+
+
+def _three_files() -> CountingRepo:
+    files = {f"src/n{i}.ts": BROKEN for i in range(3)} | {".warden/policy.yaml": POLICY}
+    return CountingRepo(files, test_expectations={f"src/n{i}.ts": "_.map(" for i in range(3)})
+
+
+@pytest.fixture
+def small_budget(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("AGENT_MAX_STEPS", "4")
+    monkeypatch.setenv("AGENT_STEP_GRANT", "3")
+    monkeypatch.setenv("AGENT_STEP_CEILING", "9")
+    get_settings.cache_clear()
+    yield
+    monkeypatch.undo()
+    get_settings.cache_clear()
+
+
+def _fix_one_at_a_time() -> Script:
+    script: Script = [tool_reply("run_tests", "t0")]  # step 1: 3 failed
+    for i in range(3):  # steps 2-7: fix one file, run the tests (2, 1, 0 failed)
+        script.append(tool_reply("write_file", f"w{i}", path=f"src/n{i}.ts", content=FIXED))
+        script.append(tool_reply("run_tests", f"t{i + 1}"))
+    return [*script, tool_reply("finish", "f", status="succeeded", summary="fixed")]  # step 8
+
+
+def test_the_step_budget_grows_while_tests_improve(
+    use_script: Callable[[Script], FakeLLM], small_budget: None
+) -> None:
+    use_script(_fix_one_at_a_time())
+    job_id, result = _start(_task(), _three_files())
+    # the base cap of 4 would have stopped it before the second fix; each better run_tests
+    # added 3 steps (4 -> 7 -> 9, the ceiling)
+    assert result.status == "succeeded"
+    assert [r.action for r in list_audit(job_id)][-1] == "finish"
+
+
+def test_a_stalled_job_still_stops_at_the_base_cap(
+    use_script: Callable[[Script], FakeLLM], small_budget: None
+) -> None:
+    use_script([tool_reply("run_tests", f"t{i}") for i in range(8)])
+    _, result = _start(_task(), _three_files())
+    assert result.status == "failed"
+    assert result.reason == "step cap of 4 reached"
+
+
+def test_a_task_with_its_own_step_cap_keeps_it_fixed(
+    use_script: Callable[[Script], FakeLLM], small_budget: None
+) -> None:
+    use_script(_fix_one_at_a_time())
+    _, result = _start(_task(max_steps=4), _three_files())
+    assert result.status == "failed"
+    assert result.reason == "step cap of 4 reached"
+
+
+def test_the_stall_nudge_repeats_and_a_revisit_is_named(
+    use_script: Callable[[Script], FakeLLM],
+) -> None:
+    old, new = "_.pluck(xs, 'name')", "_.map(xs, 'name')"
+    script: Script = [
+        tool_reply("replace_in_file", "r1", path="src/names.ts", old_text=old, new_text=new),
+        tool_reply("replace_in_file", "r2", path="src/names.ts", old_text=new, new_text=old),
+    ]
+    script += [tool_reply("search_code", f"s{i}", query=f"q{i}") for i in range(10)]
+    fake = use_script([*script, tool_reply("finish", "f", status="failed", summary="stuck")])
+    _start(_task(progress_guard=True), _repo())
+
+    step2 = _tool_messages(fake.requests[2])[-1]
+    assert "puts back text in src/names.ts that your edit at step 1 replaced" in step2
+    last = fake.requests[-1]
+    nudges = sum("without changing any file" in str(m.content) for m in last.messages)
+    assert nudges == 2  # after 5 and after 10 idle turns

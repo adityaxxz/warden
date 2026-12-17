@@ -577,7 +577,14 @@ def knowledge_step() -> dict[str, Any]:
         except Exception:  # the codemod items are a help; the work order stands without them
             log.warning("codemod diff unavailable", exc_info=True)
             diff = ""
-        order = build_work_order(guides, report.removeprefix("ok: "), backend.workspace, diff)
+        order = build_work_order(
+            guides,
+            report.removeprefix("ok: "),
+            backend.workspace,
+            diff,
+            resolve=backend.workspace.import_facts,  # D-51
+            upgraded=frozenset(backend.target.packages),
+        )
         item_phase = get_settings().upgrade_item_phase  # read in the step: recorded once
         if item_phase:
             lookup_unmatched(order.groups, backend)
@@ -598,6 +605,7 @@ def knowledge_step() -> dict[str, Any]:
         f"{len(guides)} guide(s), {sum(len(g.sections) for g in guides)} sections; "
         f"{order.errors} errors ({order.matched} matched to a section), {order.checks} lines to "
         f"check ({len(order.flagged)} held at the first push); sections {order.sections}; "
+        f"{order.moved} missing imports located, {order.companions} guide packages listed; "
         f"sources: {sources}"
     )
     write_audit(

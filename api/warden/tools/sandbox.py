@@ -14,6 +14,7 @@ own npm scripts and so cannot be trusted to report its default branch honestly.
 
 import contextlib
 import difflib
+import json
 import logging
 import re
 import shlex
@@ -41,6 +42,7 @@ from warden.tools.specs import (
     SearchCodeArgs,
     WriteFileArgs,
 )
+from warden.upgrade.imports import RESOLVER, ImportFacts, parse_facts
 from warden.upgrade.snapshot import OUT_FILE, PROBE_DIR, RECORDER, RUN_COMMAND, RUNNER
 
 log = logging.getLogger(__name__)
@@ -52,6 +54,9 @@ MAX_OLD_SOURCE_CHARS = 200_000
 MAX_SEARCH_MATCHES = 20
 MAX_DIFF_CHARS = 60_000
 API_LOOKUP_CHARS = 3_500
+# D-51 import resolver: written outside the repo, so it is never pushed
+RESOLVE_SCRIPT = "/tmp/warden-resolve.cjs"  # noqa: S108 (a path in the sandbox)
+RESOLVE_INPUT = "/tmp/warden-resolve.json"  # noqa: S108
 _SEP = "@@WARDEN-LINE@@"
 _IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]{0,80}")
 _PACKAGE = re.compile(r"(@[a-z0-9][\w.-]*/)?[a-z0-9][\w.-]*")
@@ -514,6 +519,24 @@ class SandboxBackend:
             f"Declarations of {name} in the installed type definitions (node_modules; lines with "
             f"'-' are context above a match):\n{text}"
         )
+
+    def import_facts(self, requests: list[tuple[str, list[str]]]) -> ImportFacts:
+        """D-51: the project's dependencies, and for each (import path, names) the installed
+        package's entry points and which of them export each name (the project's own TypeScript
+        compiler reads them; see `warden.upgrade.imports.RESOLVER`)."""
+
+        def run(h: SandboxHandle) -> ImportFacts:
+            dep = self._install(h)
+            if dep.exit_code != 0:
+                raise ToolError("dependencies did not install: " + output_tail(dep.stderr)[-300:])
+            h.write(RESOLVE_SCRIPT, RESOLVER)
+            h.write(RESOLVE_INPUT, json.dumps(requests))
+            out = h.run(f"node {RESOLVE_SCRIPT} {RESOLVE_INPUT}", cwd=REPO_DIR, timeout_s=120)
+            if out.exit_code != 0:
+                raise ToolError("the import resolver failed: " + output_tail(out.stderr)[-300:])
+            return parse_facts(out.stdout)
+
+        return self._call(run)
 
     def run_codemod(self, command: tuple[str, ...], keep_prefix: str = "src/") -> CodemodRun:
         """Run an allowlisted codemod (D-27) in the sandbox. Changes outside `keep_prefix` are

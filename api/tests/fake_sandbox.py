@@ -13,7 +13,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from warden.integrations.e2b_sandbox import CommandOutput, SandboxGone
-from warden.tools.sandbox import CHECK_SCRIPT, LOCK_UPDATED, OLD_DIR, REPO_DIR, TEST_COMMAND
+from warden.tools.sandbox import (
+    CHECK_SCRIPT,
+    LOCK_UPDATED,
+    OLD_DIR,
+    REPO_DIR,
+    RESOLVE_INPUT,
+    RESOLVE_SCRIPT,
+    TEST_COMMAND,
+)
 from warden.upgrade.snapshot import OUT_FILE, PROBE_DIR, TSX
 
 LOCKFILE = f"{REPO_DIR}/package-lock.json"
@@ -191,6 +199,13 @@ class FakeSandbox:
                         found += [f"{rel}-{k}-{lines[k - 1]}" for k in range(max(1, n - 2), n)]
                         found.append(f"{rel}:{n}:{ln}")
             return CommandOutput(0 if found else 1, "\n".join(found), "")
+        if RESOLVE_SCRIPT in cmd:  # D-51: the import resolver
+            requests = json.loads(self.files.get(RESOLVE_INPUT, "[]"))
+            self.provider.resolver_requests.append(requests)
+            meta = json.loads(self.files.get(f"{REPO_DIR}/package.json", "{}") or "{}")
+            deps = {**meta.get("devDependencies", {}), **meta.get("dependencies", {})}
+            modules = self.provider.import_facts(requests) if self.provider.import_facts else []
+            return CommandOutput(0, json.dumps({"deps": deps, "modules": modules}), "")
         if cmd.startswith("git grep"):
             parts = shlex.split(cmd.split(" | head")[0])  # the regex may contain |
             query = parts[parts.index("-e") + 1]
@@ -258,6 +273,9 @@ class FakeProvider:
     probe_outputs: Callable[[str, dict[str, str]], dict[str, object]] | None = None
     probe_runs: list[str] = field(default_factory=list[str])
     probes: list[str] = field(default_factory=list[str])
+    # D-51: the resolver's modules for the requested (import path, names); None: none moved
+    import_facts: Callable[[list[list[object]]], list[dict[str, object]]] | None = None
+    resolver_requests: list[object] = field(default_factory=list[object])
 
     def create(self, *, timeout_s: int, metadata: dict[str, str]) -> FakeSandbox:
         self.created += 1

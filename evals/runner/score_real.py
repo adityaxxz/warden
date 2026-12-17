@@ -156,35 +156,52 @@ def main() -> None:
     before = root / "before"
     extract(repo, "FETCH_HEAD", before)
 
-    fixes: list[tuple[str, str, Path, bool]] = []  # (label, arm, tree, npm-install fallback)
+    # (label, arm, tree, npm-install fallback, files it changed outside src/ and package files)
+    fixes: list[tuple[str, str, Path, bool, list[str]]] = []
     if args.reference:
         git("fetch", "-q", f"https://github.com/{case.upstream}.git", case.fix, cwd=repo)
         human = root / "maintainer"
         extract(repo, "FETCH_HEAD", human)
-        fixes.append(("maintainer", "human", human, True))
+        fixes.append(("maintainer", "human", human, True, []))
     for i, cand in enumerate(map(Path, args.candidate)):
         tree = root / f"cand-{i}"
         shutil.copytree(before, tree)
         shutil.copytree(cand, tree, dirs_exist_ok=True, ignore=shutil.ignore_patterns(META))
         meta = cand / META
         arm = json.loads(meta.read_text(encoding="utf-8")).get("arm", "?") if meta.exists() else "?"
-        fixes.append((cand.name, arm, tree, False))
+        # A fix that rewrites configuration (tsconfig.json, .eslintrc) can quiet the compiler
+        # without touching code: list it beside the score, so a reviewer sees it.
+        outside = sorted(
+            p.relative_to(cand).as_posix()
+            for p in cand.rglob("*")
+            if p.is_file()
+            and p.name != META
+            and p.relative_to(cand).parts[0] != "src"
+            and p.name not in ("package.json", "package-lock.json")
+        )
+        fixes.append((cand.name, arm, tree, False, outside))
 
     human_files = set(changed_src(before, root / "maintainer")) if args.reference else set()
     print(f"\n## {args.case}: {case.package} ({case.fork}, from {case.pr_branch})\n")
     print("| Fix | Arm | Install | Compiles | Tests | Silencing | src files changed (+/-) | "
-          "Same files as maintainer |")  # fmt: skip
-    print("|---|---|---|---|---|---|---|---|")
+          "Same files as maintainer | Other files changed |")  # fmt: skip
+    print("|---|---|---|---|---|---|---|---|---|")
     details: list[str] = []
-    for label, arm, tree, fallback in fixes:
+    for label, arm, tree, fallback, outside in fixes:
         r = run_checks(tree, root, fallback=fallback)
         found = silencing.count(before / "src", tree / "src")
+        # A tsconfig that switches compiler checks off is silencing too (D-47 amendment)
+        config, notes = silencing.config_loosening(before, tree)
+        found.update(config)
+        if notes:
+            outside = [*outside, f"(check: {'; '.join(notes)})"]
         changes = changed_src(before, tree)
         lines = sum(a + b for a, b in changes.values())
         same = f"{len(set(changes) & human_files)} of {len(human_files)}" if human_files else "n/a"
         print(
             f"| {label} | {arm} | {r['install']} | {r.get('check', '-')} | {r.get('tests', '-')} | "
-            f"{silencing.summary(found)} | {len(changes)} files, {lines} lines | {same} |"
+            f"{silencing.summary(found)} | {len(changes)} files, {lines} lines | {same} | "
+            f"{', '.join(outside) or 'none'} |"
         )
         if r["detail"]:
             details.append(f"{label}:\n{r['detail']}")

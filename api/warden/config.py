@@ -110,6 +110,12 @@ class Settings(BaseSettings):
     # D-41: 40 steps at the 8-9K a turn that upgrade jobs use (brief, work order, behaviour) need
     # about 350K; run 22 stopped at 242K of 250K near step 30.
     agent_job_token_cap: int = 400_000
+    # D-50: the step budget grows only while the job makes progress. Each run_tests that is better
+    # than every earlier one in the job (fewer compile errors, then fewer failing tests, then
+    # passing) adds this many steps, never beyond the ceiling; the token cap grows with it. A job
+    # that stalls still stops at agent_max_steps. 0 switches the growth off.
+    agent_step_grant: int = 10
+    agent_step_ceiling: int = 100
     # D-37 item phase (Warden walks the work order group by group before the loop). Off by
     # default (D-39): live runs 13, 14, 16, 17 scored below the plain loop with Flash-Lite.
     upgrade_item_phase: bool = False
