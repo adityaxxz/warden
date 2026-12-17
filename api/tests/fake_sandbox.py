@@ -19,7 +19,6 @@ from warden.tools.sandbox import (
     MEMBERS_SCRIPT,
     OLD_DIR,
     REPO_DIR,
-    RESOLVE_INPUT,
     RESOLVE_SCRIPT,
     TEST_COMMAND,
 )
@@ -200,13 +199,15 @@ class FakeSandbox:
                         found += [f"{rel}-{k}-{lines[k - 1]}" for k in range(max(1, n - 2), n)]
                         found.append(f"{rel}:{n}:{ln}")
             return CommandOutput(0 if found else 1, "\n".join(found), "")
+        if cmd.startswith("test -f "):
+            return CommandOutput(0 if cmd.split()[-1] in self.files else 1, "", "")
         if "warden-ts" in cmd:  # D-53: the pinned TypeScript for analysis is "installed"
             return CommandOutput(0, "", "")
-        if MEMBERS_SCRIPT in cmd:  # D-53: member and name hints
+        if MEMBERS_SCRIPT.removesuffix(".cjs") in cmd:  # D-53: member and name hints
             self.provider.member_runs += 1
             return CommandOutput(0, json.dumps(self.provider.member_hints or []), "")
-        if RESOLVE_SCRIPT in cmd:  # D-51: the import resolver
-            requests = json.loads(self.files.get(RESOLVE_INPUT, "[]"))
+        if RESOLVE_SCRIPT.removesuffix(".cjs") in cmd:  # D-51: the import resolver
+            requests = json.loads(shlex.split(cmd)[-1])  # the JSON argument
             self.provider.resolver_requests.append(requests)
             meta = json.loads(self.files.get(f"{REPO_DIR}/package.json", "{}") or "{}")
             deps = {**meta.get("devDependencies", {}), **meta.get("dependencies", {})}
@@ -240,6 +241,9 @@ class FakeSandbox:
 
     def write(self, path: str, content: str) -> None:
         self._check()
+        if path.startswith("/tmp/") and path in self.files:  # noqa: S108 (a sandbox path)
+            # like E2B: a file in /tmp is never overwritten (live jira jobs, 2026-12-17)
+            raise RuntimeError(f"500: error opening file: open {path}: permission denied")
         self.files[path] = content
 
     def keep_alive(self, timeout_s: int) -> None:

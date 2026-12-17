@@ -14,6 +14,7 @@ own npm scripts and so cannot be trusted to report its default branch honestly.
 
 import contextlib
 import difflib
+import hashlib
 import json
 import logging
 import re
@@ -57,10 +58,29 @@ MAX_DIFF_CHARS = 60_000
 API_LOOKUP_CHARS = 3_500
 # D-51 import resolver: written outside the repo, so it is never pushed
 RESOLVE_SCRIPT = "/tmp/warden-resolve.cjs"  # noqa: S108 (a path in the sandbox)
-RESOLVE_INPUT = "/tmp/warden-resolve.json"  # noqa: S108
 # D-53 member hints, written outside the repo like the resolver
 MEMBERS_SCRIPT = "/tmp/warden-members.cjs"  # noqa: S108
-MEMBERS_INPUT = "/tmp/warden-members.json"  # noqa: S108
+
+
+def _script_path(base: str, script: str) -> str:
+    """Where an analysis script lives in the sandbox: its name plus a hash of its text. E2B
+    refuses to overwrite a file in /tmp (live jira jobs, 2026-12-17: the first write of the
+    member script worked, every later one was denied), so a script is written once per sandbox
+    and never again; a changed script gets a new name."""
+    digest = hashlib.sha256(script.encode()).hexdigest()[:12]
+    return base.replace(".cjs", f"-{digest}.cjs")
+
+
+def _run_script(
+    h: SandboxHandle, base: str, script: str, arg: object, timeout_s: int
+) -> CommandOutput:
+    """Write the script unless it is already there, then run it with `arg` as JSON in argv."""
+    path = _script_path(base, script)
+    if h.run(f"test -f {path}", timeout_s=30).exit_code != 0:
+        h.write(path, script)
+    return h.run(f"node {path} {shlex.quote(json.dumps(arg))}", cwd=REPO_DIR, timeout_s=timeout_s)
+
+
 _SEP = "@@WARDEN-LINE@@"
 _IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]{0,80}")
 _PACKAGE = re.compile(r"(@[a-z0-9][\w.-]*/)?[a-z0-9][\w.-]*")
@@ -470,9 +490,7 @@ class SandboxBackend:
             return ""
         try:
             h.run(ENSURE_TS, cwd=REPO_DIR, timeout_s=180)
-            h.write(MEMBERS_SCRIPT, MEMBERS)
-            h.write(MEMBERS_INPUT, json.dumps(list(self.hint_packages)))
-            out = h.run(f"node {MEMBERS_SCRIPT} {MEMBERS_INPUT}", cwd=REPO_DIR, timeout_s=180)
+            out = _run_script(h, MEMBERS_SCRIPT, MEMBERS, list(self.hint_packages), 180)
             if out.exit_code != 0:
                 return ""
             return render_hints(parse_hints(out.stdout))
@@ -557,9 +575,7 @@ class SandboxBackend:
             if dep.exit_code != 0:
                 raise ToolError("dependencies did not install: " + output_tail(dep.stderr)[-300:])
             h.run(ENSURE_TS, cwd=REPO_DIR, timeout_s=180)  # a TS with the JS API
-            h.write(RESOLVE_SCRIPT, RESOLVER)
-            h.write(RESOLVE_INPUT, json.dumps(requests))
-            out = h.run(f"node {RESOLVE_SCRIPT} {RESOLVE_INPUT}", cwd=REPO_DIR, timeout_s=120)
+            out = _run_script(h, RESOLVE_SCRIPT, RESOLVER, requests, 120)
             if out.exit_code != 0:
                 raise ToolError("the import resolver failed: " + output_tail(out.stderr)[-300:])
             return parse_facts(out.stdout)

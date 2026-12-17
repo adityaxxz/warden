@@ -413,11 +413,14 @@ def test_a_failing_compile_gets_member_hints_on_the_warden_arm_only() -> None:
         ), provider
 
     warden, provider = backend(("zod",))
-    out = call(warden, "run_tests").output
-    assert out.startswith("FAILED: the project does not compile")
-    assert "Warden: names the new types really have" in out
-    assert "src/errors.ts:1 'errors': closest names on that type: issues" in out
-    assert provider.member_runs == 1
+    # every failing compile gets them, not just the first: E2B refuses to overwrite a file in
+    # /tmp (the fake too), and the live jira jobs of 2026-12-17 lost every hint after the first
+    for _ in range(2):
+        out = call(warden, "run_tests").output
+        assert out.startswith("FAILED: the project does not compile")
+        assert "Warden: names the new types really have" in out
+        assert "src/errors.ts:1 'errors': closest names on that type: issues" in out
+    assert provider.member_runs == 2
     plain, plain_provider = backend(())  # D-46: the plain arm gets no hints
     assert "names the new types" not in call(plain, "run_tests").output
     assert plain_provider.member_runs == 0

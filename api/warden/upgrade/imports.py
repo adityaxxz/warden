@@ -92,7 +92,7 @@ const own = read("package.json") || {};
 const deps = Object.assign({}, own.peerDependencies, own.optionalDependencies,
   own.devDependencies, own.dependencies);
 const modules = [];
-for (const [spec, names] of read(process.argv[2]) || []) {
+for (const [spec, names] of JSON.parse(process.argv[2] || "[]")) {
   const parts = spec.split("/");
   const pkg = spec.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
   const meta = read(path.join("node_modules", pkg, "package.json"));

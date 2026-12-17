@@ -31,7 +31,7 @@ const fs = require("fs"), path = require("path");
     + r"""
 const ts = loadTs();
 if (!ts) { process.stdout.write("[]"); process.exit(0); }
-const packages = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const packages = JSON.parse(process.argv[2] || "[]");
 const cfgPath = ts.findConfigFile(".", ts.sys.fileExists, "tsconfig.json");
 if (!cfgPath) { process.stdout.write("[]"); process.exit(0); }
 const raw = ts.readConfigFile(cfgPath, ts.sys.readFile).config || {};
