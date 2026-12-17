@@ -35,7 +35,7 @@ from warden.integrations.e2b_sandbox import (
     SandboxProvider,
 )
 from warden.tools.base import ToolError, ToolResult
-from warden.tools.edit_checks import silencing_edit, silencing_message
+from warden.tools.edit_checks import check_edit, silencing_message
 from warden.tools.specs import (
     ReadFileArgs,
     ReplaceInFileArgs,
@@ -370,7 +370,7 @@ class SandboxBackend:
             current = self._read_file(ReadFileArgs(path=path))
         except ToolError:
             current = ""  # a new file
-        if self.edit_checks and (why := silencing_edit(current, a.content)):
+        if self.edit_checks and (why := check_edit(path, current, a.content)):
             raise ToolError(silencing_message(path, why))
         self._call(lambda h: h.write(f"{REPO_DIR}/{path}", a.content))
         db.save_workspace_file(self.job_id, path, a.content)
@@ -390,7 +390,7 @@ class SandboxBackend:
                 "is unique"
             )
         updated = current.replace(a.old_text, a.new_text, 1)
-        if self.edit_checks and (why := silencing_edit(current, updated)):
+        if self.edit_checks and (why := check_edit(path, current, updated)):
             raise ToolError(silencing_message(path, why))
         self._call(lambda h: h.write(f"{REPO_DIR}/{path}", updated))
         db.save_workspace_file(self.job_id, path, updated)

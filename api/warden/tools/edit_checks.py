@@ -9,7 +9,9 @@ left alone.
 """
 
 import difflib
+import json
 import re
+from typing import cast
 
 _SUPPRESSION = re.compile(
     r"@ts-(?:ignore|expect-error|nocheck)\b|\bas\s+any\b|\bas\s+unknown\s+as\b|:\s*any\b|<any>"
@@ -47,6 +49,69 @@ def silencing_edit(old: str, new: str) -> str | None:
                 if _bare(candidate) == _bare(before):
                     return f"its only change to `{after.strip()[:120]}` is {what}"
     return None
+
+
+# D-52: compiler checks a tsconfig can switch off for the whole project (the scorer's list,
+# evals/runner/silencing.py), and skipLibCheck, which stops checking the packages' own types.
+STRICT_FLAGS = (
+    "strict",
+    "noImplicitAny",
+    "strictNullChecks",
+    "strictFunctionTypes",
+    "strictBindCallApply",
+    "strictPropertyInitialization",
+    "noImplicitThis",
+    "alwaysStrict",
+    "useUnknownInCatchVariables",
+    "noUncheckedIndexedAccess",
+    "exactOptionalPropertyTypes",
+    "checkJs",
+)
+_TSCONFIG = re.compile(r"(?:^|/)[jt]sconfig[\w.-]*\.json$")
+# tsconfig allows comments and trailing commas: strip them (never inside strings) to parse.
+_JSONC = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.DOTALL)
+_TRAILING_COMMA = re.compile(r",(\s*[}\]])")
+
+
+def _options(text: str) -> dict[str, object] | None:
+    """A tsconfig's compilerOptions; None when the text does not parse."""
+    try:
+        data = json.loads(_TRAILING_COMMA.sub(r"\1", _JSONC.sub(lambda m: m.group(1) or "", text)))
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    options = cast(dict[str, object], data).get("compilerOptions")
+    return cast(dict[str, object], options) if isinstance(options, dict) else {}
+
+
+def config_loosening_edit(path: str, old: str, new: str) -> str | None:
+    """D-52: why an edit to a tsconfig switches compiler checks off, or None. A flag counts as
+    switched off when it was true and no longer is, or is newly set to false (an inherited
+    `strict` from `extends` is on unless the file says otherwise); turning skipLibCheck on counts
+    too. A file that does not parse is left to the compiler, which reports it."""
+    if not _TSCONFIG.search(path.replace("\\", "/")):
+        return None
+    was = _options(old) if old.strip() else {}
+    now = _options(new)
+    if was is None or now is None:
+        return None
+    off = [
+        f"{flag} off"
+        for flag in STRICT_FLAGS
+        if (was.get(flag) is True and now.get(flag) is not True)
+        or (flag not in was and now.get(flag) is False)
+    ]
+    if was.get("skipLibCheck") is not True and now.get("skipLibCheck") is True:
+        off.append("skipLibCheck on")
+    if not off:
+        return None
+    return f"it sets {', '.join(off)} in {path}, which turns type checks off for the whole project"
+
+
+def check_edit(path: str, old: str, new: str) -> str | None:
+    """Why an edit only silences the compiler (in code, D-36, or in a tsconfig, D-52), or None."""
+    return config_loosening_edit(path, old, new) or silencing_edit(old, new)
 
 
 def silencing_message(path: str, why: str) -> str:

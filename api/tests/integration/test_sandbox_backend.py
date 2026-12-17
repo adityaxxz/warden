@@ -355,3 +355,35 @@ def test_a_new_dependency_in_package_json_is_installed_and_its_lockfile_pushed(m
     assert "package-lock.json" in backend.changed_files()  # pushed with the fix, for review
     again = call(backend, "run_tests").output
     assert provider.lock_updates == 1 and "updated package-lock.json" not in again
+
+
+def test_an_edit_that_loosens_tsconfig_is_refused_and_the_plain_arm_is_not_checked() -> None:
+    files = dict(FILES) | {"tsconfig.json": '{"compilerOptions": {"strict": true}}'}
+    loose = '{"compilerOptions": {"strict": true, "noImplicitAny": false}}'
+    checked = SandboxBackend(
+        f"sbx-test-{time.time_ns()}",
+        REPO,
+        FakeProvider(dict(files), dict(EXPECT)),
+        http=_no_policy(),
+    )
+    out = call(checked, "write_file", path="tsconfig.json", content=loose)
+    assert not out.ok
+    assert out.output.startswith("edit to tsconfig.json rejected: it sets noImplicitAny off")
+    out = call(
+        checked,
+        "replace_in_file",
+        path="tsconfig.json",
+        old_text='"strict": true',
+        new_text='"strict": false',
+    )
+    assert not out.ok and "strict off" in out.output
+    assert call(checked, "read_file", path="tsconfig.json").output == files["tsconfig.json"]
+    assert checked.changed_files() == []
+    plain = SandboxBackend(
+        f"sbx-test-{time.time_ns()}",
+        REPO,
+        FakeProvider(dict(files), dict(EXPECT)),
+        http=_no_policy(),
+        edit_checks=False,
+    )
+    assert call(plain, "write_file", path="tsconfig.json", content=loose).ok  # D-46: no edit checks

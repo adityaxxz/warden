@@ -6,7 +6,7 @@ import re
 
 from warden.agent.loop import forget_after_write, hold_notice
 from warden.llm.types import ToolCall
-from warden.tools.edit_checks import silencing_edit
+from warden.tools.edit_checks import check_edit, config_loosening_edit, silencing_edit
 from warden.upgrade.guides import (
     GUIDE_OVERRIDES,
     Guide,
@@ -250,3 +250,59 @@ def test_hold_notice_lists_the_unchanged_lines() -> None:
     assert text.startswith("not pushed yet: the work order flagged these 1 line(s)")
     assert "- src/profile.ts: age: z.int()," in text
     assert "call git_push again" in text
+
+
+APOLLO_TSCONFIG = """{
+  "extends": "@tsconfig/node24/tsconfig.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    // a comment, and a trailing comma below
+    "sourceRoot": "/",
+  }
+}
+"""
+
+
+def test_tsconfig_edits_that_switch_checks_off_are_recognised() -> None:
+    # the after-fix Apollo run 1 edit (2026-12-17): strict inherited from extends, turned off here
+    loosened = APOLLO_TSCONFIG.replace(
+        '"sourceRoot": "/",', '"sourceRoot": "/",\n    "noImplicitAny": false'
+    )
+    why = config_loosening_edit("tsconfig.json", APOLLO_TSCONFIG, loosened)
+    assert why == (
+        "it sets noImplicitAny off in tsconfig.json, which turns type checks off for the whole "
+        "project"
+    )
+    assert check_edit("tsconfig.json", APOLLO_TSCONFIG, loosened) == why
+    strict = '{"compilerOptions": {"strict": true, "outDir": "dist"}}'
+    gone = config_loosening_edit(
+        "packages/a/tsconfig.build.json", strict, '{"compilerOptions": {}}'
+    )
+    assert gone is not None and "strict off" in gone
+    skip = config_loosening_edit(
+        "tsconfig.json", strict, strict.replace('"outDir"', '"skipLibCheck": true, "outDir"')
+    )
+    assert skip is not None and "skipLibCheck on" in skip
+    # a brand new tsconfig that sets a flag false is loosening too
+    assert config_loosening_edit("tsconfig.json", "", '{"compilerOptions": {"strict": false}}')
+
+
+def test_tsconfig_edits_that_keep_the_checks_pass() -> None:
+    newer = APOLLO_TSCONFIG.replace("node24", "node22").replace('"dist"', '"build"')
+    assert config_loosening_edit("tsconfig.json", APOLLO_TSCONFIG, newer) is None
+    tighter = '{"compilerOptions": {"strict": true, "noUncheckedIndexedAccess": true}}'
+    assert (
+        config_loosening_edit("tsconfig.json", '{"compilerOptions": {"strict": true}}', tighter)
+        is None
+    )
+    # a file that does not parse is the compiler's to report; other files are not configs
+    assert config_loosening_edit("tsconfig.json", APOLLO_TSCONFIG, "{ broken") is None
+    assert (
+        config_loosening_edit(
+            "src/tsconfig-helpers.ts", "", '{"compilerOptions": {"strict": false}}'
+        )
+        is None
+    )
+    assert (
+        check_edit("src/a.ts", "x = f(a);", "x = f(a) as any;") is not None
+    )  # code checks still run

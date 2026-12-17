@@ -57,7 +57,9 @@ def clock(dbos_runtime: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[Clock
     monkeypatch.setenv("DASHBOARD_ORIGIN", ORIGIN)
     monkeypatch.setenv("REPO_ALLOWLIST", "")
     # The user pool is global: give tests room, except the one that tests the pool itself.
-    monkeypatch.setenv("GEMINI_DAILY_REQUESTS_USER_JOBS", str(45 * 10_000))
+    monkeypatch.setenv(
+        "GEMINI_DAILY_REQUESTS_USER_JOBS", str(get_settings().user_job_request_estimate * 10_000)
+    )
     get_settings.cache_clear()
     monkeypatch.setattr(capacity, "_gemini_left", lambda: None)  # no Gemini ledger in tests
     c = Clock()
@@ -167,7 +169,10 @@ def test_the_global_user_pool_caps_all_users_together(
 ) -> None:
     with new_session() as s:  # user jobs already admitted today by other tests
         used = capacity.user_jobs_today(s, capacity.day_bounds(clock.at, get_settings())[0])
-    monkeypatch.setenv("GEMINI_DAILY_REQUESTS_USER_JOBS", str(45 * (used + 1)))  # one slot left
+    monkeypatch.setenv(
+        "GEMINI_DAILY_REQUESTS_USER_JOBS",
+        str(get_settings().user_job_request_estimate * (used + 1)),
+    )  # one slot left
     get_settings.cache_clear()
     assert capacity.user_slots(get_settings()) == used + 1
     alice, bob = _owner("alice"), _owner("bob")
@@ -175,7 +180,9 @@ def test_the_global_user_pool_caps_all_users_together(
     blocked = capacity.admit(_job(bob))
     assert not blocked.admitted and "today's capacity" in blocked.reason
 
-    monkeypatch.setenv("GEMINI_DAILY_REQUESTS_USER_JOBS", str(45 * 10_000))
+    monkeypatch.setenv(
+        "GEMINI_DAILY_REQUESTS_USER_JOBS", str(get_settings().user_job_request_estimate * 10_000)
+    )
     get_settings.cache_clear()
     # The ledger: the users' pool has room, but the day's 500 are nearly gone (an admin used them).
     monkeypatch.setattr(
@@ -281,7 +288,10 @@ def test_older_jobs_from_other_people_take_the_shared_slots_first(
 ) -> None:
     with new_session() as s:
         used = capacity.user_jobs_today(s, capacity.day_bounds(clock.at, get_settings())[0])
-    monkeypatch.setenv("GEMINI_DAILY_REQUESTS_USER_JOBS", str(45 * (used + 1)))  # one slot left
+    monkeypatch.setenv(
+        "GEMINI_DAILY_REQUESTS_USER_JOBS",
+        str(get_settings().user_job_request_estimate * (used + 1)),
+    )  # one slot left
     get_settings.cache_clear()
     alice, bob = _owner("firstalice"), _owner("secondbob")
     first, second = _queue(alice, 1), _queue(bob, 1)

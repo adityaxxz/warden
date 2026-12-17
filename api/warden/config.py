@@ -115,7 +115,8 @@ class Settings(BaseSettings):
     # passing) adds this many steps, never beyond the ceiling; the token cap grows with it. A job
     # that stalls still stops at agent_max_steps. 0 switches the growth off.
     agent_step_grant: int = 10
-    agent_step_ceiling: int = 100
+    # 60, not 100 (developer, 2026-12-17): a grown job uses ~70 requests, a fixed 40-step job ~45.
+    agent_step_ceiling: int = 60
     # D-37 item phase (Warden walks the work order group by group before the loop). Off by
     # default (D-39): live runs 13, 14, 16, 17 scored below the plain loop with Flash-Lite.
     upgrade_item_phase: bool = False
@@ -206,9 +207,10 @@ class Settings(BaseSettings):
     user_jobs_per_day: int = 1
     user_jobs_running: int = 1
     user_repos_max: int = 3
-    # Gemini requests one upgrade job uses (measured: ~45 at 40 steps). The user pool admits
-    # gemini_daily_requests_user_jobs // this many jobs a day across all users.
-    user_job_request_estimate: int = 45
+    # Gemini requests one upgrade job uses (measured: ~45 at 40 steps, ~70 when D-50 grows it to
+    # 60). The user pool admits gemini_daily_requests_user_jobs // this many jobs a day across all
+    # users, and a job starts only when this many are left, so a job that grows can still finish.
+    user_job_request_estimate: int = 60
     # How often a queued job checks again while another job runs or the switch is on.
     admission_recheck_s: int = 600
     # Sandbox seconds one job may use across all its sandboxes (the E2B credit is one-time).
