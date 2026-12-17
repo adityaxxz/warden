@@ -180,22 +180,13 @@ export function ReposTable({
                     )}
                   </td>
                   <td className="px-5 py-4">
-                    {sources[repo.id] === "file" ? (
-                      <span className="flex items-center gap-2.5" title={CUSTOM}>
-                        <DocIcon />
-                        <span>
-                          <span className="block font-mono text-xs font-semibold text-ink">.warden/policy.yaml</span>
-                          <span className="block text-xs text-muted">Committed file; the preset is not used</span>
-                        </span>
-                      </span>
-                    ) : (
-                      <PresetSelect
-                        value={repo.preset}
-                        label={`Policy preset for ${repo.full_name}`}
-                        disabled={locked || (busy?.id === repo.id && busy.field === "preset")}
-                        onChange={(preset) => void patch(repo, { preset })}
-                      />
-                    )}
+                    <PresetSelect
+                      value={repo.preset}
+                      custom={sources[repo.id] === "file"}
+                      label={`Policy preset for ${repo.full_name}`}
+                      disabled={locked || (busy?.id === repo.id && busy.field === "preset")}
+                      onChange={(preset) => void patch(repo, { preset })}
+                    />
                   </td>
                   <td className="px-5 py-4">
                     {job ? (

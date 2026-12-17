@@ -315,14 +315,28 @@ test("no page is wider than the screen (a phone would zoom out and misplace taps
   }
 });
 
-test("a repository with a committed policy file shows the file, not a preset", async ({ page }) => {
+test("a committed policy file shows as Custom; presets that cannot apply are dimmed", async ({ page }) => {
   await signIn(page);
-  const row = page.getByRole("row", { name: /tester\/app-file/ });
-  await expect(row.getByText(".warden/policy.yaml")).toBeVisible();
-  await expect(row.getByText("Committed file; the preset is not used")).toBeVisible();
-  await expect(page.getByRole("button", { name: /Policy preset for tester\/app-file/ })).toHaveCount(0);
-  // repositories without a file keep the preset dropdown
-  await expect(page.getByRole("button", { name: "Policy preset for tester/app-b: Standard" })).toBeVisible();
+  // the file applies: Custom is selected, the presets are visible but cannot be picked
+  const fileRepo = page.getByRole("button", { name: "Policy preset for tester/app-file: Custom" });
+  await expect(fileRepo).toBeVisible();
+  await fileRepo.click();
+  const menu = page.getByRole("listbox", { name: "Policy preset for tester/app-file" });
+  await expect(menu.getByRole("option", { name: /Custom/ })).toHaveAttribute("aria-selected", "true");
+  for (const name of [/Standard/, /Strict/]) {
+    await expect(menu.getByRole("option", { name })).toHaveAttribute("aria-disabled", "true");
+  }
+  await expect(menu.getByText("Not used while .warden/policy.yaml is committed.").first()).toBeVisible();
+  await menu.getByRole("option", { name: /Strict/ }).click({ force: true }); // dimmed: nothing changes
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(fileRepo).toBeVisible();
+  // no file: the presets work and Custom is the dimmed one
+  await page.getByRole("button", { name: "Policy preset for tester/app-b: Standard" }).click();
+  const other = page.getByRole("listbox", { name: "Policy preset for tester/app-b" });
+  await expect(other.getByRole("option", { name: /Custom/ })).toHaveAttribute("aria-disabled", "true");
+  await expect(other.getByRole("option", { name: /Strict/ })).toHaveAttribute("aria-disabled", "false");
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Show the policy for tester/app-file" }).click();
   await expect(page.getByText("From the file committed on the default branch; it replaces the preset.")).toBeVisible();
 });

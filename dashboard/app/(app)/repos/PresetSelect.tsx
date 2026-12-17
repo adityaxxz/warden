@@ -14,7 +14,35 @@ export const PRESET_INFO: Record<Preset, { name: string; blurb: string }> = {
   strict: { name: "Strict", blurb: "Everything in Standard, plus a person approves every push." },
 };
 
-const OPTIONS: Preset[] = ["standard", "strict"];
+// The dropdown's choices: the two presets, and Custom (a committed .warden/policy.yaml). Custom
+// cannot be picked here (it comes from the repo's default branch); while it applies, the presets
+// cannot be picked either (the file replaces them).
+type Choice = Preset | "custom";
+const OPTIONS: Choice[] = ["standard", "strict", "custom"];
+const CUSTOM_INFO = {
+  name: "Custom",
+  active: "Your committed .warden/policy.yaml. It replaces the presets.",
+  idle: "Commit .warden/policy.yaml to the default branch to use your own rules.",
+};
+const FILE_WINS = "Not used while .warden/policy.yaml is committed.";
+
+function choiceName(c: Choice): string {
+  return c === "custom" ? CUSTOM_INFO.name : PRESET_INFO[c].name;
+}
+
+function FileIcon({ className = "h-4 w-4" }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className={className}>
+      <path d="M5 2.5h6.5L15 6v11.5H5V2.5Z" strokeLinejoin="round" />
+      <path d="M11.5 2.5V6H15M7.5 10h5M7.5 13h5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function ChoiceIcon({ choice, className }: { choice: Choice; className: string }) {
+  if (choice === "custom") return <FileIcon className={`${className} text-ink`} />;
+  return <ShieldIcon className={`${className} ${choice === "strict" ? "text-amber-ink" : "text-accent"}`} />;
+}
 
 export function ShieldIcon({ className = "h-4 w-4" }: { className?: string }) {
   return (
@@ -42,21 +70,28 @@ function Check() {
 
 type Place = { left: number; minWidth: number; maxWidth: number; top?: number; bottom?: number };
 
-/** A listbox-style dropdown for the policy preset. The menu is fixed-positioned, so the table's
- * scroll container cannot clip it; it opens upwards when there is no room below. */
+/** A listbox-style dropdown for the repo's policy: Standard, Strict or Custom. It shows the policy
+ * in effect; choices that cannot apply stay visible but dimmed, with the reason. The menu is
+ * fixed-positioned, so the table's scroll container cannot clip it; it opens upwards when there
+ * is no room below. */
 export function PresetSelect({
   value,
   onChange,
   disabled,
   label,
+  custom = false,
 }: {
   value: Preset;
   onChange: (preset: Preset) => void;
   disabled?: boolean;
   label: string;
+  /** A committed .warden/policy.yaml applies: Custom is selected and the presets are dimmed. */
+  custom?: boolean;
 }) {
+  const current: Choice = custom ? "custom" : value;
+  const usable = (c: Choice) => (custom ? c === "custom" : c !== "custom");
   const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(OPTIONS.indexOf(value));
+  const [active, setActive] = useState(OPTIONS.indexOf(current));
   const [place, setPlace] = useState<Place | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
@@ -77,7 +112,7 @@ export function PresetSelect({
 
   function show() {
     setPlace(anchor());
-    setActive(OPTIONS.indexOf(value));
+    setActive(OPTIONS.indexOf(current));
     setOpen(true);
   }
 
@@ -86,9 +121,16 @@ export function PresetSelect({
     if (refocus) button.current?.focus();
   }
 
-  function choose(preset: Preset) {
+  function choose(choice: Choice) {
+    if (!usable(choice)) return; // dimmed: its reason is shown, nothing changes
     close();
-    if (preset !== value) onChange(preset);
+    if (choice !== "custom" && choice !== value) onChange(choice);
+  }
+
+  /** The next usable option from `from` in direction `step` (stays put at the ends). */
+  function step(from: number, by: 1 | -1): number {
+    for (let i = from + by; i >= 0 && i < OPTIONS.length; i += by) if (usable(OPTIONS[i])) return i;
+    return from;
   }
 
   useEffect(() => {
@@ -116,10 +158,10 @@ export function PresetSelect({
   }, [open]);
 
   function onKey(e: KeyboardEvent<HTMLUListElement>) {
-    if (e.key === "ArrowDown") setActive((i) => Math.min(OPTIONS.length - 1, i + 1));
-    else if (e.key === "ArrowUp") setActive((i) => Math.max(0, i - 1));
-    else if (e.key === "Home") setActive(0);
-    else if (e.key === "End") setActive(OPTIONS.length - 1);
+    if (e.key === "ArrowDown") setActive((i) => step(i, 1));
+    else if (e.key === "ArrowUp") setActive((i) => step(i, -1));
+    else if (e.key === "Home") setActive(step(-1, 1));
+    else if (e.key === "End") setActive(step(OPTIONS.length, -1));
     else if (e.key === "Enter" || e.key === " ") choose(OPTIONS[active]);
     else if (e.key === "Escape") close();
     else if (e.key === "Tab") close(false);
@@ -135,7 +177,7 @@ export function PresetSelect({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
-        aria-label={`${label}: ${PRESET_INFO[value].name}`}
+        aria-label={`${label}: ${choiceName(current)}`}
         disabled={disabled}
         onClick={() => (open ? close() : show())}
         onKeyDown={(e) => {
@@ -147,8 +189,8 @@ export function PresetSelect({
         className="inline-flex min-w-36 items-center justify-between gap-2 rounded-md border border-line bg-card px-3 py-1.5 text-sm font-semibold text-ink shadow-sm hover:border-accent/50 hover:bg-ground focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50"
       >
         <span className="inline-flex items-center gap-2">
-          <ShieldIcon className={`h-4 w-4 ${value === "strict" ? "text-amber-ink" : "text-accent"}`} />
-          {PRESET_INFO[value].name}
+          <ChoiceIcon choice={current} className="h-4 w-4" />
+          {choiceName(current)}
         </span>
         <Chevron open={open} />
       </button>
@@ -166,24 +208,32 @@ export function PresetSelect({
           style={{ position: "fixed", left: place.left, top: place.top, bottom: place.bottom, minWidth: place.minWidth, maxWidth: place.maxWidth, outline: "none" }}
           className="z-50 space-y-1 rounded-lg border border-line bg-card p-1.5 shadow-lg outline-none"
         >
-          {OPTIONS.map((p, i) => (
-            <li
-              key={p}
-              id={`${id}-${p}`}
-              role="option"
-              aria-selected={p === value}
-              onMouseEnter={() => setActive(i)}
-              onClick={() => choose(p)}
-              className={`flex cursor-pointer items-start gap-3 rounded-md px-3 py-2 ring-inset ${i === active ? "bg-cyan-50 ring-1 ring-accent/40" : ""}`}
-            >
-              <ShieldIcon className={`mt-0.5 h-4 w-4 shrink-0 ${p === "strict" ? "text-amber-ink" : "text-accent"}`} />
-              <span className="flex-1">
-                <span className="block text-sm font-semibold text-ink">{PRESET_INFO[p].name}</span>
-                <span className="mt-0.5 block text-xs leading-snug text-muted">{PRESET_INFO[p].blurb}</span>
-              </span>
-              <span className="mt-0.5 w-4 shrink-0">{p === value ? <Check /> : null}</span>
-            </li>
-          ))}
+          {OPTIONS.map((p, i) => {
+            const ok = usable(p);
+            const blurb =
+              p === "custom" ? (custom ? CUSTOM_INFO.active : CUSTOM_INFO.idle) : ok ? PRESET_INFO[p].blurb : FILE_WINS;
+            return (
+              <li
+                key={p}
+                id={`${id}-${p}`}
+                role="option"
+                aria-selected={p === current}
+                aria-disabled={!ok}
+                onMouseEnter={() => ok && setActive(i)}
+                onClick={() => choose(p)}
+                className={`flex items-start gap-3 rounded-md px-3 py-2 ring-inset ${
+                  ok ? "cursor-pointer" : "cursor-not-allowed opacity-50"
+                } ${ok && i === active ? "bg-cyan-50 ring-1 ring-accent/40" : ""}`}
+              >
+                <ChoiceIcon choice={p} className="mt-0.5 h-4 w-4 shrink-0" />
+                <span className="flex-1">
+                  <span className="block text-sm font-semibold text-ink">{choiceName(p)}</span>
+                  <span className="mt-0.5 block text-xs leading-snug text-muted">{blurb}</span>
+                </span>
+                <span className="mt-0.5 w-4 shrink-0">{p === current ? <Check /> : null}</span>
+              </li>
+            );
+          })}
         </ul>
       ) : null}
     </>
