@@ -15,10 +15,13 @@ const CUSTOM = "Commit .warden/policy.yaml to the default branch: it replaces th
 
 export function ReposTable({
   repos: initial,
+  policies = {},
   lastJob,
   canEnable,
 }: {
   repos: Repo[];
+  /** Each public repo's effective policy, read by the server, so the first paint is right. */
+  policies?: Record<number, RepoPolicy>;
   lastJob: Record<string, JobSummary>;
   canEnable: boolean;
 }) {
@@ -30,13 +33,15 @@ export function ReposTable({
   // New users see a policy straight away: the first watched repo's (else the first public one's).
   const first = initial.find((r) => r.enabled && !r.private) ?? initial.find((r) => !r.private) ?? null;
   const [selected, setSelected] = useState<Repo | null>(first);
-  const [policy, setPolicy] = useState<RepoPolicy | null>(null);
+  const [policy, setPolicy] = useState<RepoPolicy | null>(first ? (policies[first.id] ?? null) : null);
   const [policyError, setPolicyError] = useState<string | null>(null);
   const policyRef = useRef<HTMLDivElement>(null);
 
-  // Where each public repo's policy comes from. A committed .warden/policy.yaml replaces the
-  // preset, so its row shows the file instead of the preset dropdown (unknown until loaded).
-  const [sources, setSources] = useState<Record<number, RepoPolicy["source"]>>({});
+  // Where each public repo's policy comes from (a committed .warden/policy.yaml shows as Custom).
+  // The server's reads seed it; the browser only fetches the ones the server could not read.
+  const [sources, setSources] = useState<Record<number, RepoPolicy["source"]>>(() =>
+    Object.fromEntries(Object.entries(policies).map(([id, p]) => [id, p.source])),
+  );
 
   async function loadPolicy(repo: Repo) {
     const res = await apiFetch<RepoPolicy>(`/repos/${repo.id}/policy`);
@@ -48,10 +53,11 @@ export function ReposTable({
   }
 
   useEffect(() => {
-    // Once: each public repo's policy source, in parallel; replies after unmount are ignored.
+    // Once: the policy source of each public repo the server could not read, in parallel;
+    // replies after unmount are ignored.
     let live = true;
     for (const repo of initial) {
-      if (repo.private) continue;
+      if (repo.private || policies[repo.id]) continue;
       void apiFetch<RepoPolicy>(`/repos/${repo.id}/policy`).then((res) => {
         const loaded = res.data;
         if (live && res.ok && loaded) setSources((s) => ({ ...s, [repo.id]: loaded.source }));
@@ -64,8 +70,9 @@ export function ReposTable({
   }, []);
 
   useEffect(() => {
-    // Once, for the repo picked on first render; a reply after unmount is ignored.
-    if (!first) return;
+    // Once, for the repo picked on first render unless the server read it already; a reply after
+    // unmount is ignored.
+    if (!first || policies[first.id]) return;
     let live = true;
     void apiFetch<RepoPolicy>(`/repos/${first.id}/policy`).then((res) => {
       if (!live) return;

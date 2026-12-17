@@ -2,7 +2,7 @@ import { Suspense } from "react";
 
 import { Notice, PageTitle } from "@/components/ui";
 import { apiGet, requireAccount } from "@/lib/api";
-import type { JobSummary, Repo } from "@/lib/types";
+import type { JobSummary, Repo, RepoPolicy } from "@/lib/types";
 
 import { ReposTable } from "./ReposTable";
 
@@ -28,6 +28,15 @@ async function ReposBody() {
     apiGet<JobSummary[]>("/jobs?limit=200"),
   ]);
   if (!repos.data) return <Notice tone="red">Could not load repositories: {repos.detail}</Notice>;
+  // Each public repo's effective policy, read here so the table's first paint shows the policy in
+  // use (a committed .warden/policy.yaml shows as Custom) instead of switching after a client fetch.
+  const shown = repos.data.repos.filter((r) => !r.private);
+  const loaded = await Promise.all(shown.map((r) => apiGet<RepoPolicy>(`/repos/${r.id}/policy`)));
+  const policies: Record<number, RepoPolicy> = {};
+  shown.forEach((r, i) => {
+    const res = loaded[i];
+    if (res.data) policies[r.id] = res.data;
+  });
   const lastJob: Record<string, JobSummary> = {};
   for (const j of jobs.data ?? []) {
     const key = j.repo?.toLowerCase();
@@ -43,7 +52,7 @@ async function ReposBody() {
           once you are let in.
         </Notice>
       ) : null}
-      <ReposTable repos={repos.data.repos} lastJob={lastJob} canEnable={me.beta_status === "allowed"} />
+      <ReposTable repos={repos.data.repos} policies={policies} lastJob={lastJob} canEnable={me.beta_status === "allowed"} />
     </div>
   );
 }

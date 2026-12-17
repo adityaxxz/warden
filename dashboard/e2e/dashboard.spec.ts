@@ -340,3 +340,12 @@ test("a committed policy file shows as Custom; presets that cannot apply are dim
   await page.getByRole("button", { name: "Show the policy for tester/app-file" }).click();
   await expect(page.getByText("From the file committed on the default branch; it replaces the preset.")).toBeVisible();
 });
+
+test("the policy in use is right on the first paint, without waiting for the browser", async ({ page }) => {
+  // The browser may not ask for any policy: what the table shows must come from the server.
+  await page.route(/\/repos\/\d+\/policy$/, (route) => route.abort());
+  await signIn(page);
+  await expect(page.getByRole("button", { name: "Policy preset for tester/app-file: Custom" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Policy preset for tester/app-b: Standard" })).toBeVisible();
+  await expect(page.getByText("Effective policy for tester/app-a")).toBeVisible(); // card filled by the server too
+});
