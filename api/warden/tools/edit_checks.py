@@ -11,6 +11,7 @@ left alone.
 import difflib
 import json
 import re
+from collections import Counter
 from typing import cast
 
 _SUPPRESSION = re.compile(
@@ -28,10 +29,14 @@ def _bare(line: str) -> str:
 
 def silencing_edit(old: str, new: str) -> str | None:
     """Why the edit from `old` to `new` only silences the compiler, or None if it does not."""
-    added = len(_SUPPRESSION.findall(new)) - len(_SUPPRESSION.findall(old))
-    if added > 0:
-        found = next(m.group(0) for m in _SUPPRESSION.finditer(new) if m.group(0) not in old)
-        return f"it adds `{found.strip()}`, which switches the type check off"
+    # Per kind, not by text search: a file that already has a `@ts-expect-error` and gets a second
+    # one adds a suppression whose text is in `old` too (martian, 2026-12-18: looking for a match
+    # not in `old` raised StopIteration and crashed the job instead of refusing the edit).
+    before = Counter(m.group(0) for m in _SUPPRESSION.finditer(old))
+    grown = [s for s, n in Counter(m.group(0) for m in _SUPPRESSION.finditer(new)).items()
+             if n > before[s]]  # fmt: skip
+    if grown:
+        return f"it adds `{grown[0].strip()}`, which switches the type check off"
     old_lines, new_lines = old.splitlines(), new.splitlines()
     matcher = difflib.SequenceMatcher(a=old_lines, b=new_lines, autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():

@@ -306,3 +306,15 @@ def test_tsconfig_edits_that_keep_the_checks_pass() -> None:
     assert (
         check_edit("src/a.ts", "x = f(a);", "x = f(a) as any;") is not None
     )  # code checks still run
+
+
+def test_a_second_copy_of_an_existing_suppression_is_refused_not_a_crash() -> None:
+    # martian (2026-12-18): the file already had one `@ts-expect-error`; an edit adding a second
+    # raised StopIteration inside the check and crashed the job instead of being refused.
+    old = "// @ts-expect-error Typings are not perfect" + chr(10) + "a(x);" + chr(10)
+    new = old + "// @ts-expect-error Typings are not perfect" + chr(10) + "b(y);" + chr(10)
+    why = silencing_edit(old, new)
+    assert why is not None and "@ts-expect-error" in why
+    assert silencing_edit(old, old.replace("a(x)", "a(z)")) is None  # untouched suppression
+    # swapping one suppression for another kind still adds one
+    assert silencing_edit("f(x as any);", "// @ts-ignore" + chr(10) + "f(x);") is not None
