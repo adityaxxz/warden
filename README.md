@@ -39,7 +39,7 @@ the upgrade agent is its first real workload.
 4. In an [E2B](https://e2b.dev) sandbox: the package's official codemod runs first, then a
    behaviour snapshot records what the old version did, and a work order maps every compiler error
    to the matching section of the official migration guide.
-5. The agent loop (Gemini Flash-Lite) reads, edits and runs the tests. Every tool call passes the
+5. The agent loop (Gemini) reads, edits and runs the tests. Every tool call passes the
    **policy gate** first; pushes go to a `warden/` branch only, and Warden waits for CI while the
    job sleeps.
 6. Opening the fix PR is an `ask` rule by default: the job waits (up to 24 hours) until someone
@@ -60,7 +60,7 @@ flowchart LR
     gate -->|allow| sbx["E2B sandbox<br/>read, edit, test"]
     gate -->|allow| ghw["GitHub<br/>push warden/*, PR, comment"]
     gate -->|ask| inbox["Approval inbox<br/>waits up to 24 h"]
-    llm --> gemini["Gemini Flash-Lite<br/>(free tier)"]
+    llm --> gemini["Gemini<br/>(free tier)"]
     dbos --> pg[("Postgres<br/>checkpoints, audit log,<br/>row-level security")]
 ```
 
@@ -73,7 +73,7 @@ flowchart LR
   from the default branch once per job; every decision and its rule land in the audit log.
 - **Context manager:** `pinned` mode keeps the rules in the never-compacted system message plus a
   task-state block, and logs per compaction whether each rule survived.
-- **Free-tier LLM layer:** Gemini 3.5 Flash-Lite and Groq gpt-oss-120b behind one interface. A
+- **Free-tier LLM layer:** every model call (Gemini's free tier) goes through one interface. A
   Postgres budget ledger enforces per-minute and per-day limits and splits the day into pools
   (user jobs vs evals), so one never eats the other. When quota runs out, jobs sleep until the
   reset instead of failing, and the dashboard says "high demand".
