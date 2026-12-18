@@ -1,6 +1,6 @@
 {
  "upgrade": {
-  "setup": "Agent at commit 2ecc610, WORKFLOW_VERSION 7, 40 steps, 400K tokens, scored against hidden tests the agent never sees",
+  "setup": "Agent at commit 2ecc610, WORKFLOW_VERSION 7, 40 steps, 400K tokens; scored against hidden tests the agent never sees",
   "source": "evals/reports/live-runs-2026-12-04.md",
   "repos": [
    {
@@ -38,6 +38,64 @@
     "working_prs": 2,
     "codemod": null,
     "held_out": true
+   }
+  ]
+ },
+ "real_world": {
+  "source": "evals/reports/upgrade-quality-2026-12-18.md",
+  "comparison": {
+   "setup": "One frozen agent setup (commit b22fe5c), 40 steps, 3 runs per arm per case, only on cases Warden was never tuned on",
+   "rows": [
+    {
+     "case": "lru-cache 6 to 11 (demo repo, hidden tests)",
+     "warden": "4, 11, 1 of 11 breaks",
+     "warden_working": 1,
+     "plain": "0, 0, 0 of 11 breaks",
+     "plain_working": 0
+    },
+    {
+     "case": "@apollo/server 4 to 5 (quizlord-api)",
+     "warden": "does not compile in any run",
+     "warden_working": 0,
+     "plain": "no edits in any run",
+     "plain_working": 0
+    },
+    {
+     "case": "jira.js 5 to 6 (jira)",
+     "warden": "does not compile in any run",
+     "warden_working": 0,
+     "plain": "no edits in any run",
+     "plain_working": 0
+    }
+   ],
+   "runs": 3,
+   "silencing": "Warden: 0 silencing edits in its 9 runs (the plain agent applied no edits)",
+   "note": "The plain agent (same model and tools, told to fix, run the tests and stop) never got started: it spent 90% or more of its steps reading and applied no edit in 9 runs. Warden's preparation and its reminder after idle turns got the agent editing in 7 of 9 runs. So this shows Warden getting a small model from reading to editing, not that it edits better."
+  },
+  "cases": [
+   {
+    "case": "martian, @notionhq/client 1 to 2",
+    "label": "held out (never tuned on)",
+    "runs": 3,
+    "working": 0,
+    "result": "1 of 3 a working fix (compiles, 32 of 32 tests, the maintainer's approach) stopped by one lint line-wrap; 2 of 3 did not compile",
+    "silencing": "0 (one @ts-ignore refused)"
+   },
+   {
+    "case": "@apollo/server 4 to 5",
+    "label": "after fixes informed by this case",
+    "runs": 3,
+    "working": 3,
+    "result": "3 of 3 compile and pass, each using the maintainer's package in the same file",
+    "silencing": "1 run switched a strict check off (now refused); 2 of 3 clean"
+   },
+   {
+    "case": "jira.js 5 to 6",
+    "label": "after fixes informed by this case",
+    "runs": 3,
+    "working": 0,
+    "result": "0 of 3: the last errors come from a typing bug in jira.js whose fix needs a cast, which Warden refuses by design",
+    "silencing": "0"
    }
   ]
  },
@@ -81,7 +139,6 @@
  "rule_eval": {
   "meta": {
    "Batch": "pilot1+recov1",
-   "Provider": "gemini",
    "Episodes": 56,
    "Graded from": "pilot1.json, recov1.json (0 LLM calls)"
   },
@@ -361,5 +418,5 @@
    }
   }
  },
- "exported_at": "2026-12-16T17:20:12+00:00"
+ "exported_at": "2026-12-18T16:16:08+00:00"
 }

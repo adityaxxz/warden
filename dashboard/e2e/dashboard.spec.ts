@@ -267,7 +267,11 @@ test("benchmarks show the measured results signed out, with no API calls", async
   await page.getByRole("link", { name: "All results" }).click();
   await expect(page).toHaveURL(/\/benchmarks$/);
   await expect(page.getByRole("heading", { name: "Upgrade agent: breaking changes fixed" })).toBeVisible();
-  await expect(page.getByRole("row", { name: /lru-cache 6 to 11/ })).toContainText("6, 11, 11 of 11");
+  await expect(page.getByRole("row", { name: /lru-cache 6 to 11/ }).first()).toContainText("6, 11, 11 of 11");
+  // 4.2: the real-world results, with the plain-agent caveat and the held-out label
+  await expect(page.getByRole("heading", { name: "Upgrade agent on real projects" })).toBeVisible();
+  await expect(page.getByText(/never got started/)).toBeVisible();
+  await expect(page.getByRole("row", { name: /martian/ })).toContainText("held out (never tuned on)");
   await expect(page.getByText("0 duplicate side effects").first()).toBeVisible();
   expect(apiCalls).toEqual([]);
 });

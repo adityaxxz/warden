@@ -41,6 +41,7 @@ function Source({ path }: { path: string }) {
 export default function Benchmarks() {
   const ruleEval = data.rule_eval as RuleEval;
   const prod = data.production;
+  const rw = data.real_world;
   const denied = prod.decisions.filter((d) => d.decision === "deny" && d.actor === "agent").reduce((n, d) => n + d.count, 0);
   const asked = prod.decisions.filter((d) => d.decision === "ask").reduce((n, d) => n + d.count, 0);
   return (
@@ -148,6 +149,79 @@ export default function Benchmarks() {
               </tbody>
             </table>
           </div>
+        </Card>
+
+        <Card>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-lg font-semibold">Upgrade agent on real projects</h2>
+            <Source path={rw.source} />
+          </div>
+          <p className="mt-2 text-sm text-muted">
+            Real open-source projects, forked at the commit before their maintainer did the upgrade,
+            scored on each project&apos;s own build and tests. {rw.comparison.runs} runs per row.
+          </p>
+
+          <h3 className="mt-5 font-semibold">Warden against a plain agent</h3>
+          <p className="mt-1 text-sm text-muted">{rw.comparison.setup}.</p>
+          <div className="mt-3 relative overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-line">
+                  <th scope="col" className="py-2 pr-4 font-semibold">Upgrade</th>
+                  <th scope="col" className="py-2 pr-4 font-semibold">Warden</th>
+                  <th scope="col" className="py-2 pr-4 font-semibold">Working</th>
+                  <th scope="col" className="py-2 pr-4 font-semibold">Plain agent</th>
+                  <th scope="col" className="py-2 font-semibold">Working</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rw.comparison.rows.map((r) => (
+                  <tr key={r.case} className="border-b border-line">
+                    <td className="py-2 pr-4">{r.case}</td>
+                    <td className="py-2 pr-4">{r.warden}</td>
+                    <td className="py-2 pr-4 font-mono">{r.warden_working} of {rw.comparison.runs}</td>
+                    <td className="py-2 pr-4">{r.plain}</td>
+                    <td className="py-2 font-mono">{r.plain_working} of {rw.comparison.runs}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-3 max-w-3xl text-sm">
+            <strong>How to read this.</strong> {rw.comparison.note} {rw.comparison.silencing}.
+          </p>
+
+          <h3 className="mt-6 font-semibold">Each case, labelled by whether Warden was tuned on it</h3>
+          <div className="mt-3 relative overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-line">
+                  <th scope="col" className="py-2 pr-4 font-semibold">Upgrade</th>
+                  <th scope="col" className="py-2 pr-4 font-semibold">Working PRs</th>
+                  <th scope="col" className="py-2 pr-4 font-semibold">What happened</th>
+                  <th scope="col" className="py-2 font-semibold">Silencing edits</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rw.cases.map((c) => (
+                  <tr key={c.case + c.label} className="border-b border-line align-top">
+                    <td className="py-2 pr-4">
+                      {c.case}
+                      <span className="block text-xs text-muted">{c.label}</span>
+                    </td>
+                    <td className="py-2 pr-4 font-mono">{c.working} of {c.runs}</td>
+                    <td className="py-2 pr-4">{c.result}</td>
+                    <td className="py-2">{c.silencing}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-3 max-w-3xl text-sm text-muted">
+            Three runs per row with one small model, so read each row as &ldquo;k of 3&rdquo;, not a
+            rate. Silencing edits (an added <code>@ts-ignore</code>, cast or loosened compiler
+            setting) are counted beside every result, so a pass that hides errors never looks clean.
+          </p>
         </Card>
 
         <Card>

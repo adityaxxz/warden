@@ -19,8 +19,8 @@ setup and its label; no number here is pooled across cases.
   from **0 of 3 to 3 of 3** compiling and passing, matching the maintainer's fix; 2 of the 3 are
   clean (the third switched `noImplicitAny` off, which led to D-52). jira.js 5 to 6 stayed at 0 of 3:
   its last errors need a cast that Warden refuses by design.
-- **Silencing:** 0 silencing edits across the 18 runs of the fair comparison and the 3 held-out
-  martian runs. One config loophole (an Apollo run turning `noImplicitAny` off, after-fix setup) was
+- **Silencing:** 0 silencing edits across Warden's 12 held-out runs (9 in the fair comparison, 3 on
+  martian); the plain agent's runs are not counted, as it applied no edits. One config loophole (an Apollo run turning `noImplicitAny` off, after-fix setup) was
   found and blocked (D-52). Live refusals were seen: `@ts-ignore`, `as unknown as`, and a bare cast.
 - **Real repositories found 9 defects that no synthetic test had shown** (section 6), each fixed.
 
@@ -71,9 +71,9 @@ Compared only where Warden was not tuned (D-46 amendment). 3 runs per arm per ca
 
 | Case | Warden: result per run | Warden working | Plain: result per run | Plain working | Silencing (W / P) |
 |---|---|---|---|---|---|
-| lru-cache 6 to 11 (demo, hidden tests) | 4, **11**, 1 of 11 breaks | **1 of 3** (PR #6) | 0, 0, 0 of 11 | 0 of 3 | 0 / 0 |
-| @apollo/server 4 to 5 (quizlord-api) | no compile: 13, 3, 116 TS errors left | 0 of 3 | no edits in any run | 0 of 3 | 0 / 0 |
-| jira.js 5 to 6 (hesedcasa/jira) | no compile: 2 gave up, 1 at the cap with 11 errors | 0 of 3 | no edits in any run | 0 of 3 | 0 / 0 |
+| lru-cache 6 to 11 (demo, hidden tests) | 4, **11**, 1 of 11 breaks | **1 of 3** (PR #6) | 0, 0, 0 of 11 | 0 of 3 | 0 / n/a (no edits) |
+| @apollo/server 4 to 5 (quizlord-api) | no compile: 13, 3, 116 TS errors left | 0 of 3 | no edits in any run | 0 of 3 | 0 / n/a (no edits) |
+| jira.js 5 to 6 (hesedcasa/jira) | no compile: 2 gave up, 1 at the cap with 11 errors | 0 of 3 | no edits in any run | 0 of 3 | 0 / n/a (no edits) |
 
 **What each arm did with its 40 steps** (from the audit log; checked 2026-12-18 after a reviewer
 asked whether the plain arm was set up wrong):

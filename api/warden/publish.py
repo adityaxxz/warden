@@ -140,8 +140,12 @@ def cmd_benchmarks(args: argparse.Namespace) -> None:
     facts = json.loads((RESULTS / "facts.json").read_text(encoding="utf-8"))
     evidence = json.loads((RESULTS / "evidence.json").read_text(encoding="utf-8"))
     rule_eval = json.loads(Path(args.eval).read_text(encoding="utf-8")) if args.eval else None
+    if rule_eval is not None:
+        # Published data never names the model or provider (developer rule, 2026-12-17).
+        rule_eval.get("meta", {}).pop("Provider", None)
     data = {
         "upgrade": facts["upgrade"],
+        "real_world": facts["real_world"],  # 4.2 upgrade-quality report, 2026-12-18
         "chaos": facts["chaos"],
         "production": evidence,
         "rule_eval": rule_eval,
