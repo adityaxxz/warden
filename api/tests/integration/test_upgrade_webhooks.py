@@ -18,14 +18,22 @@ from dbos import DBOS, WorkflowHandle
 
 from tests.fake_github import FakeGitHub, make_private_key
 from tests.fake_sandbox import FakeProvider
-from tests.github_payloads import REPO, ci_result, failing_renovate_suite, renovate_pull, signed
+from tests.github_payloads import (
+    DEPENDABOT_BRANCH,
+    REPO,
+    ci_result,
+    dependabot_pull,
+    failing_renovate_suite,
+    renovate_pull,
+    signed,
+)
 from warden.accounts import capacity
 from warden.accounts import store as accounts
 from warden.agent.loop import AgentTask
 from warden.config import get_settings
 from warden.db import approvals as approvals_db
 from warden.db import upgrade as upgrade_db
-from warden.db.jobs import get_job
+from warden.db.jobs import get_job, record_job_started, record_job_status
 from warden.db.models import UpgradeJob
 from warden.llm.budget import ProviderLimits, QuotaCalendar
 from warden.llm.fake import FakeLLM, tool_reply
@@ -1376,3 +1384,74 @@ def test_where_the_policy_denies_prs_the_wrap_up_delivers_by_pushing(
         "ci_result",
         "open_pr",
     ]
+
+
+# --- D-54: Dependabot PRs, and one job per upgrade across bots ----------------------------------
+
+
+def _holding_job(pr_number: int, status: str, branch: str = "renovate/zod-4.x") -> str:
+    """Another job on the same repo for zod 4, from another PR, in `status`."""
+    job_id = f"up-test-other-{pr_number}-{time.time_ns()}"
+    upgrade_db.save_upgrade_job(
+        UpgradeJob(
+            job_id=job_id,
+            repo=REPO,
+            installation_id=1,
+            pr_number=pr_number,
+            head_sha="e" * 40,
+            head_ref=branch,
+            base_branch="main",
+            title="Update dependency zod to v4",
+            bump="major",
+            packages="zod 3.25.76 -> 4.0.0",
+        )
+    )
+    record_job_started(job_id, "upgrade")
+    record_job_status(job_id, status)
+    return job_id
+
+
+def test_a_failing_dependabot_pr_is_fixed_like_a_renovate_one(world: World) -> None:
+    world.github.pulls[1] = dependabot_pull(head={"ref": DEPENDABOT_BRANCH, "sha": world.sha})
+    earlier = _holding_job(7, "failed")  # a failed attempt at zod 4 does not block a new one
+    fake = _script(
+        [
+            tool_reply("read_file", "c1", path="src/errors.ts"),
+            tool_reply("write_file", "c2", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "c3"),
+            tool_reply("git_push", "c4", branch=BRANCH),
+            tool_reply("wait_for_ci", "c5", branch=BRANCH),
+            tool_reply("open_pr", "c6", branch=BRANCH, title="Fix zod v4", body="Migrates .errors"),
+            tool_reply("finish", "c7", status="succeeded", summary="fixed zod v4 breaks"),
+        ]
+    )
+    out = _post(failing_renovate_suite(sha=world.sha, branch=DEPENDABOT_BRANCH), "check_suite")
+    assert out == {"result": "upgrade_started", "job_ids": [world.job_id]}
+    pushed = str(_wait_until(lambda: upgrade_db.latest_push(world.job_id, BRANCH)))
+    _post(ci_result(pushed, BRANCH, "success", suite_id=time.time_ns()), "check_suite")
+    result = _result(world.job_id)
+    assert result["status"] == "succeeded", result
+    assert earlier not in str(result)
+
+    row = upgrade_db.get_upgrade_job(world.job_id)
+    assert row is not None and row.head_ref == DEPENDABOT_BRANCH
+    assert row.packages == "zod 3.25.76 -> 4.6.7"
+    assert row.release_notes.startswith("## Release notes")  # from Dependabot's HTML
+    brief = " ".join(str(m.content) for m in fake.requests[0].messages)
+    assert "Dependabot PR #1 in " in brief and "Renovate PR" not in brief
+    commit = world.github.commits[pushed]["message"]
+    assert commit.startswith("Fix breaking changes from Dependabot PR #1")
+
+
+def test_a_second_bots_pr_for_the_same_upgrade_is_skipped(world: World) -> None:
+    world.github.pulls[1] = dependabot_pull(head={"ref": DEPENDABOT_BRANCH, "sha": world.sha})
+    holding = _holding_job(7, "running")  # Renovate's PR #7 is already being fixed
+    try:
+        _post(failing_renovate_suite(sha=world.sha, branch=DEPENDABOT_BRANCH), "check_suite")
+        result = _result(world.job_id)
+        assert result["status"] == "skipped", result
+        assert result["reason"] == f"zod 4 is already handled by job {holding} (Renovate PR #7)"
+        assert upgrade_db.get_upgrade_job(world.job_id) is None
+        assert world.sandbox.created == 0 and world.github.count("commits") == 0
+    finally:
+        record_job_status(holding, "failed")  # rows outlive the test: stop holding zod 4

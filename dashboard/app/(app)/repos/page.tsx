@@ -12,7 +12,7 @@ export default function ReposPage() {
   return (
     <>
       <PageTitle title="Repositories">
-        Warden watches enabled repositories for Renovate major-version PRs whose CI fails.
+        Warden watches enabled repositories for Renovate and Dependabot major-version PRs whose CI fails.
       </PageTitle>
       <Suspense fallback={<p className="text-muted">Loading repositories…</p>}>
         <ReposBody />

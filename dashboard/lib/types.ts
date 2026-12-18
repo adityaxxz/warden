@@ -133,6 +133,7 @@ export type JobDetail = JobSummary & {
   policy_hash: string | null;
   policy_source?: "standard" | "strict" | "file" | "none" | null;
   renovate_pr_url: string | null;
+  bot?: string | null; // "Renovate" or "Dependabot": who opened the PR (D-54)
   delivered_pr_url: string | null;
   steps: Step[];
   audit: AuditRow[];

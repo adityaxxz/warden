@@ -1,7 +1,8 @@
 # Warden
 
 An open-source, durable, policy-enforced runtime for long-running AI agents, shipped with an
-upgrade agent that fixes breaking changes in Renovate major-version PRs on npm/TypeScript repos.
+upgrade agent that fixes breaking changes in Renovate and Dependabot major-version PRs on
+npm/TypeScript repos.
 
 Live at [warden.adra.pw](https://warden.adra.pw) (beta). The LLM only proposes tool calls; Warden
 decides, executes, records, and never runs a side effect twice.
@@ -29,8 +30,9 @@ the upgrade agent is its first real workload.
 ## How it works
 
 **The upgrade job, end to end:**
-1. Renovate opens a major-version PR on a repo you enabled (say `zod` 3 to 4) and CI fails.
-2. GitHub sends a signed webhook. Warden checks it is a Renovate major bump at the same commit and
+1. Renovate or Dependabot opens a major-version PR on a repo you enabled (say `zod` 3 to 4) and CI
+   fails. If both bots open a PR for the same upgrade, Warden runs one job for it.
+2. GitHub sends a signed webhook. Warden checks it is a bot's major bump at the same commit and
    that the repo's owner may run jobs, then starts a durable job.
 3. **Admission:** each person gets 1 job a day and 1 running at a time on a shared free model
    quota. A job over a limit waits in a queue (durably, across restarts) and starts after the
@@ -47,7 +49,7 @@ the upgrade agent is its first real workload.
 
 ```mermaid
 flowchart LR
-    gh["GitHub<br/>Renovate PR + failing CI"] -->|signed webhook| api
+    gh["GitHub<br/>Renovate or Dependabot PR + failing CI"] -->|signed webhook| api
     user["Developer<br/>dashboard (Vercel)"] -->|session cookie| api
     subgraph vm["One Azure VM (Docker Compose, Caddy)"]
         api["FastAPI"] --> dbos["DBOS durable workflows"]

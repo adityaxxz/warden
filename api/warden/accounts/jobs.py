@@ -22,6 +22,7 @@ from warden.db.models import Approval, AuditLog, Job, UpgradeJob, WorkspaceFile
 from warden.db.sandbox import sandbox_usage
 from warden.policy.loader import NO_POLICY_HASH
 from warden.policy.loader import policy_hash as hash_policy
+from warden.upgrade.trigger import bot_of
 
 _URL = re.compile(r"https://github\.com/\S+/pull/\d+")
 
@@ -121,7 +122,8 @@ class JobDetail(JobSummary):
     policy_hash: str | None
     # Which policy the hash is, in words: a preset's exact text, no policy, or a committed file.
     policy_source: Literal["standard", "strict", "file", "none"] | None = None
-    renovate_pr_url: str | None
+    renovate_pr_url: str | None  # the bot's PR (the name predates Dependabot jobs, D-54)
+    bot: str | None = None  # D-54: who opened it, "Renovate" or "Dependabot"
     delivered_pr_url: str | None
     steps: list[StepView]
     audit: list[AuditView]
@@ -287,6 +289,7 @@ def get_job(viewer: Viewer, job_id: str) -> JobDetail | None:
             job.policy_hash if job else None, job.policy_source if job else None
         ),
         renovate_pr_url=f"https://github.com/{up.repo}/pull/{up.pr_number}" if up else None,
+        bot=bot_of(up.head_ref) if up else None,
         delivered_pr_url=delivered,
         steps=_steps(job_id),
         audit=[

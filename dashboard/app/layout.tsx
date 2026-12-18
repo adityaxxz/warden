@@ -9,7 +9,7 @@ const mono = JetBrains_Mono({ variable: "--font-jetbrains-mono", subsets: ["lati
 export const metadata: Metadata = {
   title: "Warden: major upgrades, fixed by an agent that follows your rules",
   description:
-    "Warden fixes the breaking changes in Renovate major-version pull requests, inside a policy gate that never acts twice.",
+    "Warden fixes the breaking changes in Renovate and Dependabot major-version pull requests, inside a policy gate that never acts twice.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

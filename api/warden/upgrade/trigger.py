@@ -1,9 +1,10 @@
 """Trigger rules (3.3): which webhook starts which upgrade job. Pure functions, unit tested.
 
-A job starts when GitHub Actions reports a failing check suite on a PR from a `renovate/` branch.
-The triage step then confirms the PR is Renovate's and the bump is major (the check_suite payload
-does not carry the PR author or body). One job per PR head commit: the job ID is derived from
-repo, PR number and head SHA, and DBOS ignores a second start with the same ID.
+A job starts when GitHub Actions reports a failing check suite on a PR from a `renovate/` branch,
+or (D-54) a `dependabot/npm_and_yarn/` branch. The triage step then confirms the PR is that bot's
+and the bump is major (the check_suite payload does not carry the PR author or body). One job
+per PR head commit: the job ID is derived from repo, PR number and head SHA, and DBOS ignores a
+second start with the same ID.
 """
 
 import hashlib
@@ -13,12 +14,22 @@ from typing import Any, cast
 
 RENOVATE_LOGIN = "renovate[bot]"
 RENOVATE_BRANCH = "renovate/"
+# D-54: Dependabot, GitHub's built-in version bot. npm only (D-03): its other ecosystems
+# (github_actions, pip, ...) use other branch folders and never start a job.
+DEPENDABOT_LOGIN = "dependabot[bot]"
+DEPENDABOT_BRANCH = "dependabot/npm_and_yarn/"
+BOT_BRANCHES = (RENOVATE_BRANCH, DEPENDABOT_BRANCH)
 CI_APP = "github-actions"
 FAILING = frozenset({"failure", "timed_out"})
 
 _ROW = re.compile(r"^\|\s*\[([^\]]+)\][^|]*\|\s*\[?`([^`]+)`\s*(?:->|→)\s*`([^`]+)`", re.MULTILINE)
 _TITLE_MAJOR = re.compile(r"(\bto v\d+\s*(\(major\))?\s*$)|\(major\)", re.IGNORECASE)
 _MAJOR = re.compile(r"^[\^~v=]*(\d+)")
+# Dependabot (real PRs, tests/fixtures/github/real_dependabot_*): one package in the title, with
+# an optional commit prefix ("chore(deps): bump") and folder ("in /web"); a group in a body table
+# "| [zod](url) | `3.25.76` | `4.6.7` |".
+_DEP_TITLE = re.compile(r"\bbump (\S+) from (\S+) to (\S+?)(?: in \S+)?\s*$", re.IGNORECASE)
+_DEP_ROW = re.compile(r"^\|\s*\[([^\]]+)\][^|]*\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|", re.MULTILINE)
 
 
 def as_dict(value: object) -> dict[str, Any]:
@@ -46,9 +57,12 @@ class PackageChange:
 
 
 @dataclass(frozen=True)
-class RenovateBump:
+class Bump:
+    """The dependency update in a bot's PR."""
+
     changes: tuple[PackageChange, ...]
     major: bool
+    bot: str = "Renovate"  # who opened the PR, for messages ("Renovate" or "Dependabot")
 
     @property
     def summary(self) -> str:
@@ -67,7 +81,7 @@ class RenovateBump:
         return f"{name}-v{m.group(1)}" if m else name
 
 
-def parse_renovate_pr(pr: dict[str, Any]) -> RenovateBump | None:
+def parse_renovate_pr(pr: dict[str, Any]) -> Bump | None:
     """The bump in a Renovate PR, or None if the PR is not Renovate's."""
     user = as_dict(pr.get("user")).get("login")
     head = str(as_dict(pr.get("head")).get("ref", ""))
@@ -76,7 +90,49 @@ def parse_renovate_pr(pr: dict[str, Any]) -> RenovateBump | None:
     body = str(pr.get("body") or "")
     changes = tuple(PackageChange(n.strip(), o, v) for n, o, v in _ROW.findall(body))
     major = any(c.is_major for c in changes) or bool(_TITLE_MAJOR.search(str(pr.get("title", ""))))
-    return RenovateBump(changes, major)
+    return Bump(changes, major)
+
+
+def parse_dependabot_pr(pr: dict[str, Any]) -> Bump | None:
+    """D-54: the bump in a Dependabot npm PR, or None if the PR is not one. A single update is
+    named in the title; a grouped one in the body's package table."""
+    user = as_dict(pr.get("user")).get("login")
+    head = str(as_dict(pr.get("head")).get("ref", ""))
+    if user != DEPENDABOT_LOGIN or not head.startswith(DEPENDABOT_BRANCH):
+        return None
+    if m := _DEP_TITLE.search(str(pr.get("title", ""))):
+        changes = (PackageChange(m.group(1), m.group(2), m.group(3)),)
+    else:
+        body = str(pr.get("body") or "")
+        changes = tuple(PackageChange(n.strip(), o, v) for n, o, v in _DEP_ROW.findall(body))
+    return Bump(changes, any(c.is_major for c in changes), bot="Dependabot")
+
+
+def parse_bot_pr(pr: dict[str, Any]) -> Bump | None:
+    """The bump in a Renovate or Dependabot PR; None for any other PR."""
+    return parse_renovate_pr(pr) or parse_dependabot_pr(pr)
+
+
+_CHANGE = re.compile(r"^(\S+) (\S+) -> (\S+)$")
+
+
+def changes_of(summary: str) -> tuple[PackageChange, ...]:
+    """A stored `Bump.summary` ("zod 3.25.76 -> 4.6.7; ...") back into its changes."""
+    return tuple(
+        PackageChange(*m.groups()) for part in summary.split("; ") if (m := _CHANGE.match(part))
+    )
+
+
+def major_targets(changes: tuple[PackageChange, ...]) -> frozenset[tuple[str, str]]:
+    """(package, new major) of each major change: what two bots' PRs have in common (D-54)."""
+    return frozenset(
+        (c.name, m.group(1)) for c in changes if c.is_major and (m := _MAJOR.match(c.new))
+    )
+
+
+def bot_of(head_ref: str) -> str:
+    """The bot whose branch this is, for messages: "Dependabot" or "Renovate"."""
+    return "Dependabot" if head_ref.startswith(DEPENDABOT_BRANCH) else "Renovate"
 
 
 def upgrade_job_id(repo: str, pr_number: int, head_sha: str) -> str:

@@ -26,7 +26,7 @@ from warden.accounts.job_routes import DecisionRequest, _decide  # pyright: igno
 from warden.accounts.tenant import Viewer
 from warden.config import get_settings
 from warden.mcp import tokens
-from warden.upgrade.trigger import CI_APP, FAILING, RENOVATE_BRANCH, as_dict, upgrade_job_id
+from warden.upgrade.trigger import BOT_BRANCHES, CI_APP, FAILING, as_dict, upgrade_job_id
 
 log = logging.getLogger(__name__)
 
@@ -42,7 +42,8 @@ mcp = MCPServer(
     name="warden",
     title="Warden",
     instructions=(
-        "Warden fixes the breaking changes in Renovate major-version upgrade PRs on the user's "
+        "Warden fixes the breaking changes in Renovate and Dependabot major-version upgrade PRs on "
+        "the user's "
         "public npm/TypeScript repos, under policy. Use these tools to see the user's jobs, "
         "check a job's progress, and approve or reject what Warden asks before opening a pull "
         "request. "
@@ -187,8 +188,8 @@ def _start(viewer: Viewer, repo: str, pr_number: int) -> dict[str, Any]:
     pr = gh.get_pull(pr_number)
     head = as_dict(pr.get("head"))
     ref, sha = str(head.get("ref", "")), str(head.get("sha", ""))
-    if pr.get("state") != "open" or not ref.startswith(RENOVATE_BRANCH):
-        raise ToolFailure(f"#{pr_number} is not an open Renovate pull request")
+    if pr.get("state") != "open" or not ref.startswith(BOT_BRANCHES):
+        raise ToolFailure(f"#{pr_number} is not an open Renovate or Dependabot (npm) pull request")
     suites = [s for s in gh.check_suites(sha) if as_dict(s.get("app")).get("slug") == CI_APP]
     if not any(s.get("conclusion") in FAILING for s in suites):
         state = (
@@ -218,8 +219,9 @@ def _start(viewer: Viewer, repo: str, pr_number: int) -> dict[str, Any]:
 
 @mcp.tool()
 async def start_upgrade_job(ctx: Context, repo: str, pr_number: int) -> dict[str, Any]:
-    """Start Warden on a Renovate major-version PR whose CI failed, in one of the user's enabled
-    repos (normally this happens by itself when CI fails). The usual daily limits apply."""
+    """Start Warden on a Renovate or Dependabot major-version PR whose CI failed, in one of the
+    user's enabled repos (normally this happens by itself when CI fails). The usual daily limits
+    apply."""
     viewer = await _viewer(ctx)
     return await asyncio.to_thread(_start, viewer, repo, pr_number)
 

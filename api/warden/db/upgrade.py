@@ -1,9 +1,9 @@
 """Upgrade jobs and pushed commits (Checkpoint 3.3)."""
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
-from warden.db.models import PushedCommit, UpgradeJob
+from warden.db.models import Job, PushedCommit, UpgradeJob
 from warden.db.session import new_session
 
 
@@ -19,6 +19,30 @@ def save_upgrade_job(job: UpgradeJob) -> None:
 def get_upgrade_job(job_id: str) -> UpgradeJob | None:
     with new_session() as s:
         return s.get(UpgradeJob, job_id)
+
+
+# D-54: jobs that still hold an upgrade (going, waiting, or done with a PR). A failed or skipped
+# job does not: a later PR for the same upgrade may try again.
+HOLDING = ("queued", "running", "waiting_approval", "succeeded")
+
+
+def holding_jobs(repo: str, other_than_pr: int) -> list[tuple[str, int, str, str]]:
+    """(job_id, pr_number, packages, head_ref) of the repo's upgrade jobs on other PRs that still
+    hold their upgrade (D-54: Renovate and Dependabot can open a PR each for the same update)."""
+    with new_session() as s:
+        rows = s.execute(
+            select(
+                UpgradeJob.job_id, UpgradeJob.pr_number, UpgradeJob.packages, UpgradeJob.head_ref
+            )
+            .join(Job, Job.id == UpgradeJob.job_id)
+            .where(
+                func.lower(UpgradeJob.repo) == repo.lower(),
+                UpgradeJob.pr_number != other_than_pr,
+                Job.status.in_(HOLDING),
+            )
+            .order_by(UpgradeJob.created_at)
+        )
+        return [(r[0], r[1], r[2], r[3]) for r in rows]
 
 
 def save_behaviour(job_id: str, probe: str, baseline: str) -> None:

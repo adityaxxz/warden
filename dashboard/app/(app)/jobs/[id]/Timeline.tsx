@@ -138,7 +138,7 @@ export function describe(a: AuditRow): Event {
       return { title: rejected ? "Rejected by a person" : "Approved by a person", detail: firstLine(text), outcome: { label: rejected ? "rejected" : "approved", tone: rejected ? "red" : "green" }, kind: rejected ? "danger" : "good", key: true };
     }
     case "post_comment":
-      return { title: "Commented on the Renovate pull request", kind: "info", key: true };
+      return { title: "Commented on the upgrade pull request", kind: "info", key: true };
     case "finish": {
       const ok = /succeeded/i.test(text);
       return { title: ok ? "Finished: succeeded" : "Finished", detail: firstLine(text), outcome: ok ? { label: "done", tone: "green" } : undefined, kind: ok ? "good" : "info", key: true };
@@ -337,7 +337,7 @@ export function Timeline({ audit, createdAt }: { audit: AuditRow[]; createdAt: s
           <Dot kind="info" />
           <p className="text-sm font-semibold">Job started</p>
           <p className="mt-0.5 text-xs text-muted">
-            <span className="font-mono">{when(createdAt)}</span> · Renovate major-version PR with failing CI confirmed
+            <span className="font-mono">{when(createdAt)}</span> · Major-version upgrade PR with failing CI confirmed
           </p>
         </li>
         {items.map((item, i) => {

@@ -50,7 +50,7 @@ export function JobsTable({ jobs, approvals }: { jobs: JobSummary[]; approvals: 
         <Card>
           <h2 className="font-semibold">No jobs yet</h2>
           <p className="mt-2 text-sm text-muted">
-            A job starts by itself when Renovate opens a major-version pull request on a repository
+            A job starts by itself when Renovate or Dependabot opens a major-version pull request on a repository
             you enabled and that PR&apos;s CI fails. Warden then fixes it on a{" "}
             <code className="font-mono">warden/</code> branch and asks you before opening the pull request.
           </p>

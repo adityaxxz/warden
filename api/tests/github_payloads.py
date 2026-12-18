@@ -2,7 +2,7 @@
 (`tests/fixtures/github/real_*.json`, commit author email replaced) so field names and shapes
 match production. Only the fields a scenario needs are changed; `renovate_pull_zod_major.json`
 mirrors a Renovate PR as the API returns it (the demo repos had no Renovate PR yet when these
-were saved)."""
+were saved). `real_dependabot_pull_*.json` are real Dependabot PRs from public repos (D-54)."""
 
 import copy
 import hashlib
@@ -54,6 +54,24 @@ def ci_result(
 
 def renovate_pull(**overrides: Any) -> dict[str, Any]:
     pr = load("renovate_pull_zod_major.json")
+    for key, value in overrides.items():
+        pr[key] = copy.deepcopy(value)
+    return pr
+
+
+# D-54: real Dependabot PRs as the API returns them (public repos, owner and repo replaced).
+DEPENDABOT_BRANCH = "dependabot/npm_and_yarn/zod-4.6.7"
+
+
+def dependabot_pull(**overrides: Any) -> dict[str, Any]:
+    pr = load("real_dependabot_pull_zod_major.json")
+    for key, value in overrides.items():
+        pr[key] = copy.deepcopy(value)
+    return pr
+
+
+def dependabot_group_pull(**overrides: Any) -> dict[str, Any]:
+    pr = load("real_dependabot_pull_group.json")
     for key, value in overrides.items():
         pr[key] = copy.deepcopy(value)
     return pr

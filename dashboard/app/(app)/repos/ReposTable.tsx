@@ -285,7 +285,7 @@ function WatchSwitch({ repo, busy, blocked, onToggle }: { repo: Repo; busy: bool
       <span>
         <span className={`block font-semibold ${on ? "text-green-ink" : "text-ink"}`}>{on ? "Watching" : "Paused"}</span>
         <span className="block text-xs text-muted">
-          {repo.suspended ? "App suspended on this account" : on ? "Fixes failing Renovate majors" : "No new jobs start"}
+          {repo.suspended ? "App suspended on this account" : on ? "Fixes failing major upgrades" : "No new jobs start"}
         </span>
       </span>
     </div>

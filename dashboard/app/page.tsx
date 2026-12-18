@@ -26,7 +26,7 @@ const ARCH: [string, string][] = [
 
 const STEPS = [
   ["Sign in with GitHub", "One GitHub screen signs you in and installs the Warden app on the public repos you pick."],
-  ["Renovate opens a major bump", "When its CI fails, a signed webhook starts one durable job for that exact commit."],
+  ["Renovate or Dependabot opens a major bump", "When its CI fails, a signed webhook starts one durable job for that exact commit."],
   ["Warden fixes it inside your rules", "A codemod first, then an agent in a sandbox. Every tool call passes a deterministic policy gate."],
   ["You approve the pull request", "Warden asks before it opens the fix PR. No answer in 24 hours counts as a no."],
 ];
@@ -60,7 +60,7 @@ export default function Landing() {
               Major upgrades, fixed by an agent that follows your rules
             </h1>
             <p className="mt-5 text-lg text-muted">
-              When a Renovate major-version PR breaks your npm/TypeScript build, Warden fixes it in a
+              When a Renovate or Dependabot major-version PR breaks your npm/TypeScript build, Warden fixes it in a
               sandbox, pushes to a <code className="font-mono">warden/</code> branch, and asks you
               before it opens the pull request. The model only proposes; Warden gates, runs, records,
               and never does anything twice.

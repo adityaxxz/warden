@@ -59,10 +59,11 @@ _BRANCH = re.compile(r"^warden/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
 @dataclass(frozen=True)
 class UpgradeTarget:
     repo: str  # owner/name
-    pr_number: int  # the Renovate PR
+    pr_number: int  # the bot's PR (Renovate, or Dependabot: D-54)
     head_sha: str  # its head commit: what the sandbox clones and Warden's commits build on
     base_branch: str  # the repo's default branch: where the policy is read and PRs go
     packages: tuple[str, ...] = ()  # upgraded packages (D-30: where api_lookup looks)
+    bot: str = "Renovate"  # who opened the PR, for messages and the commit (D-54)
 
 
 def comment_marker(idempotency_key: str) -> str:
@@ -291,7 +292,7 @@ class UpgradeBackend:
                 replayed=True,
             )
         sha = gh.create_commit(
-            message=f"Fix breaking changes from Renovate PR #{self.target.pr_number}\n\n"
+            message=f"Fix breaking changes from {self.target.bot} PR #{self.target.pr_number}\n\n"
             f"Warden-Job: {self.job_id}\nWarden-Call: {key}",
             tree=tree,
             parent=existing or self.target.head_sha,
@@ -419,7 +420,8 @@ class UpgradeBackend:
     def _release_notes(self, a: ReadReleaseNotesArgs) -> ToolResult:
         row = upgrade_db.get_upgrade_job(self.job_id)
         notes = row.release_notes if row else ""
-        return ToolResult(ok=True, output=render_page(notes, a.page, self.target.pr_number))
+        page = render_page(notes, a.page, self.target.pr_number, self.target.bot)
+        return ToolResult(ok=True, output=page)
 
     def _wait_for_ci(self, a: WaitForCiArgs) -> ToolResult:
         branch = _branch(a.branch)

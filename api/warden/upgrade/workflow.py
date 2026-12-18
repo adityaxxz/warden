@@ -39,7 +39,7 @@ from warden.tools.specs import parse_args
 from warden.upgrade.advisor import plan_note, plan_request
 from warden.upgrade.codemods import codemod_for
 from warden.upgrade.guides import load_guides, parse_changes
-from warden.upgrade.notes import extract_release_notes
+from warden.upgrade.notes import extract_dependabot_notes, extract_release_notes
 from warden.upgrade.snapshot import (
     PROBE_FAILED,
     behaviour_note,
@@ -50,7 +50,7 @@ from warden.upgrade.snapshot import (
     probe_request,
     source_literals,
 )
-from warden.upgrade.trigger import parse_renovate_pr
+from warden.upgrade.trigger import bot_of, changes_of, major_targets, parse_bot_pr
 from warden.upgrade.workorder import build_work_order
 
 log = logging.getLogger(__name__)
@@ -133,6 +133,7 @@ def upgrade_backend(job_id: str) -> ToolBackend:
         row.head_sha,
         row.base_branch,
         packages=tuple(c.name for c in changes),
+        bot=bot_of(row.head_ref),
     )
     workspace = SandboxBackend(
         job_id,
@@ -186,7 +187,8 @@ RULES = [
 def build_task(row: UpgradeJob, slug: str) -> AgentTask:
     """The agent's brief (3.4): the facts, a plan it can follow, and the pinned rules."""
     branch = f"{BRANCH_PREFIX}{slug}"
-    goal = f"""Renovate PR #{row.pr_number} in {row.repo} ("{row.title}") upgrades {row.packages}, \
+    bot = bot_of(row.head_ref)  # D-54: "Renovate" or "Dependabot"
+    goal = f"""{bot} PR #{row.pr_number} in {row.repo} ("{row.title}") upgrades {row.packages}, \
 a new major version, and CI fails on it. Make the project compile and its existing tests \
 pass on the new version.
 
@@ -244,7 +246,8 @@ def build_plain_task(row: UpgradeJob, slug: str) -> AgentTask:
     as Warden's task, but no preparation and none of Warden's checks: fix, run the visible tests,
     push, stop."""
     task = build_task(row, slug)
-    goal = f"""Renovate PR #{row.pr_number} in {row.repo} ("{row.title}") upgrades {row.packages}, \
+    bot = bot_of(row.head_ref)
+    goal = f"""{bot} PR #{row.pr_number} in {row.repo} ("{row.title}") upgrades {row.packages}, \
 a new major version, and CI fails on it. Make the project compile and its existing tests \
 pass on the new version.
 
@@ -263,7 +266,8 @@ pass on the new version.
 
 @DBOS.step()
 def triage_step(trigger_json: dict[str, Any]) -> dict[str, Any]:
-    """Confirm it is a Renovate major bump at the same head commit; save the job's target."""
+    """Confirm it is a Renovate or Dependabot (D-54) major bump at the same head commit; save the
+    job's target."""
     t = UpgradeTrigger.model_validate(trigger_json)
     pr = github_app().repo(t.repo, t.installation_id).get_pull(t.pr_number)
     head_sha = str(pr["head"]["sha"])
@@ -271,11 +275,20 @@ def triage_step(trigger_json: dict[str, Any]) -> dict[str, Any]:
         return {"skip": f"PR moved on to {head_sha[:12]}; that commit gets its own check suite"}
     if pr.get("state") != "open":
         return {"skip": "PR is not open"}
-    bump = parse_renovate_pr(pr)
+    bump = parse_bot_pr(pr)
     if bump is None:
-        return {"skip": "not a Renovate PR"}
+        return {"skip": "not a Renovate or Dependabot PR"}
     if not bump.major:
         return {"skip": f"not a major bump ({bump.summary})"}
+    # D-54: Renovate and Dependabot may each open a PR for the same update; one job per upgrade.
+    mine = major_targets(bump.changes)
+    for other, other_pr, packages, head_ref in upgrade_db.holding_jobs(t.repo, t.pr_number):
+        if shared := sorted(mine & major_targets(changes_of(packages))):
+            what = ", ".join(f"{name} {major}" for name, major in shared)
+            return {
+                "skip": f"{what} is already handled by job {other} "
+                f"({bot_of(head_ref)} PR #{other_pr})"
+            }
     row = UpgradeJob(
         job_id=DBOS.workflow_id or "",
         repo=t.repo,
@@ -287,7 +300,9 @@ def triage_step(trigger_json: dict[str, Any]) -> dict[str, Any]:
         title=str(pr.get("title", "")),
         bump="major",
         packages=bump.summary,
-        release_notes=extract_release_notes(str(pr.get("body") or "")),
+        release_notes=(
+            extract_dependabot_notes if bump.bot == "Dependabot" else extract_release_notes
+        )(str(pr.get("body") or "")),
         repo_id=accounts.repo_id(t.repo),  # 3.6: links the job to the dashboard's repo
     )
     row.arm = arm_for(t.repo, row.repo_id, t.installation_id)
@@ -374,12 +389,13 @@ def _pr_moved_on(job: UpgradeJob) -> str:
             "queued job: PR check failed", extra={"error": f"{type(e).__name__}: {e}"[:200]}
         )
         return ""
+    bot = bot_of(job.head_ref)
     if pr.get("state") != "open":
-        return "The Renovate PR was closed or merged while this job waited, so it stopped."
+        return f"The {bot} PR was closed or merged while this job waited, so it stopped."
     head = str(pr["head"]["sha"])
     if head != job.head_sha:
         return (
-            f"The Renovate PR moved on to {head[:12]} while this job waited, so it stopped; "
+            f"The {bot} PR moved on to {head[:12]} while this job waited, so it stopped; "
             "that commit gets its own job if its CI fails."
         )
     return ""

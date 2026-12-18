@@ -4,7 +4,8 @@ required instead. Without a configured secret every request is refused.
 
 Routing (`route_event`) is separate from DBOS (`DbosActions`) so it is unit-testable:
 - check_suite completed on a commit Warden pushed -> deliver the CI result to the waiting job
-- check_suite completed, failing, GitHub Actions, on a PR from a renovate/ branch -> start (or
+- check_suite completed, failing, GitHub Actions, on a PR from a renovate/ or (D-54)
+  dependabot/npm_and_yarn/ branch -> start (or
   re-find) the upgrade job for that PR commit
 - installation / installation_repositories -> keep installations and repos in sync (3.5); an
   uninstall starts a durable cleanup
@@ -35,9 +36,9 @@ from warden.accounts.sync import (
 from warden.config import Settings, get_settings
 from warden.db import upgrade as upgrade_db
 from warden.upgrade.trigger import (
+    BOT_BRANCHES,
     CI_APP,
     FAILING,
-    RENOVATE_BRANCH,
     as_dict,
     as_list,
     ci_topic,
@@ -133,7 +134,7 @@ def route_event(
     started: list[str] = []
     for pr in map(as_dict, as_list(suite.get("pull_requests"))):
         head = as_dict(pr.get("head"))
-        if not str(head.get("ref", "")).startswith(RENOVATE_BRANCH) or head.get("sha") != sha:
+        if not str(head.get("ref", "")).startswith(BOT_BRANCHES) or head.get("sha") != sha:
             continue
         number = int(pr["number"])
         job = upgrade_job_id(repo, number, sha)
@@ -149,7 +150,7 @@ def route_event(
         )
         started.append(job)
     if not started:
-        return {"result": "ignored", "why": "failing suite, but not on a Renovate PR"}
+        return {"result": "ignored", "why": "failing suite, but not on a Renovate or Dependabot PR"}
     return {"result": "upgrade_started", "job_ids": started}
 
 

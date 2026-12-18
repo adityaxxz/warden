@@ -12,7 +12,7 @@ export const metadata = { title: "Jobs · Warden" };
 export default function JobsPage() {
   return (
     <>
-      <PageTitle title="Jobs">One job per Renovate major-version PR whose CI failed.</PageTitle>
+      <PageTitle title="Jobs">One job per Renovate or Dependabot major-version PR whose CI failed.</PageTitle>
       <Suspense fallback={<p className="text-muted">Loading jobs…</p>}>
         <JobsBody />
       </Suspense>

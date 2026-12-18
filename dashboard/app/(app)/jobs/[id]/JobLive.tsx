@@ -216,7 +216,7 @@ function JobFacts({ job }: { job: JobDetail }) {
     });
   }
   if (job.renovate_pr_url) {
-    facts.push({ label: "Renovate PR", value: <a href={job.renovate_pr_url} className="font-semibold text-accent hover:underline">#{job.pr_number}</a> });
+    facts.push({ label: `${job.bot ?? "Renovate"} PR`, value: <a href={job.renovate_pr_url} className="font-semibold text-accent hover:underline">#{job.pr_number}</a> });
   }
   facts.push({ label: "Started", value: when(job.created_at) });
   if (job.policy_source) {

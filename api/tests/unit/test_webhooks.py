@@ -160,7 +160,10 @@ def test_failing_renovate_suite_starts_one_deterministic_job() -> None:
     ("payload", "why"),
     [
         (load("real_check_suite_completed.json"), "github-actions check suite success"),
-        (failing_renovate_suite(branch="feature/x"), "failing suite, but not on a Renovate PR"),
+        (
+            failing_renovate_suite(branch="feature/x"),
+            "failing suite, but not on a Renovate or Dependabot PR",
+        ),
         (
             ci_result("b" * 40, "renovate/zod-4.x", "failure", app="other-ci"),
             "other-ci check suite failure",
