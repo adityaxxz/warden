@@ -61,6 +61,14 @@ CASES = {
         "2fe51f1f05f645ca5c51632154c6758203d32738",
         "@apollo/server 4 -> 5.5.1",
     ),
+    # Held out (never tuned on): set up 2026-12-18 after the D-53 runs.
+    "martian": Case(
+        "adityaxxz/warden-eval-martian",
+        "renovate/notionhq-client-2.x",
+        "tryfabric/martian",
+        "0ee473828179f2eb80f41eb86a8f1508f1eee736",
+        "@notionhq/client 1.0.4 -> 2.2.15",
+    ),
 }
 
 # Runs inside the container on a copy of the fix. `npm ci` for agents' fixes (what CI does); the
@@ -77,7 +85,32 @@ bash /check.sh >/tmp/check.log 2>&1 && check=pass || check=$(errors)
 npm test >/tmp/test.log 2>&1 && tests=pass || tests=FAIL
 echo "install=$install"; echo "check=$check"; echo "tests=$tests"
 grep -m3 'error TS' /tmp/check.log | cut -c1-160 | sed 's/^/  check> /'
-[ "$tests" = FAIL ] && grep -E -m3 'failing|Error|FAIL' /tmp/test.log | cut -c1-160   | sed 's/^/  test> /'
+[ "$tests" = FAIL ] \
+  && grep -E -m3 'failing|Error|FAIL' /tmp/test.log | cut -c1-160 | sed 's/^/  test> /'
+# When `npm test` fails, split it into its parts, so a fix that passes every test but fails only
+# the project's lint (martian runs `gts lint` as posttest) is reported as a formatting miss, not
+# as a failed upgrade. Whether the project's own `fix` script clears the lint tells formatting
+# (prettier) apart from real lint problems.
+script() { node -e "process.exit(require('./package.json').scripts?.['$1'] ? 0 : 1)"; }
+if [ "$tests" = FAIL ]; then
+  if script pretest; then
+    npm run pretest >/tmp/pre.log 2>&1 && echo "parts.pretest=pass" || echo "parts.pretest=FAIL"
+  fi
+  npm test --ignore-scripts >/tmp/only.log 2>&1 \
+    && echo "parts.test_only=pass" || echo "parts.test_only=FAIL"
+  grep -E -m1 '^Tests:' /tmp/only.log | sed 's/^/  test> /'
+  if script posttest; then
+    if npm run posttest >/tmp/post.log 2>&1; then echo "parts.posttest=pass"
+    else
+      echo "parts.posttest=FAIL ($(grep -cE '^ +[0-9]+:[0-9]+ ' /tmp/post.log) problems)"
+      grep -E -m3 '^ +[0-9]+:[0-9]+ ' /tmp/post.log | cut -c1-160 | sed 's/^/  posttest> /'
+      if script fix; then
+        npm run fix >/dev/null 2>&1; npm run posttest >/dev/null 2>&1 \
+          && echo "parts.posttest_after_fix=pass" || echo "parts.posttest_after_fix=FAIL"
+      fi
+    fi
+  fi
+fi
 exit 0
 """
 
@@ -111,7 +144,9 @@ def run_checks(tree: Path, scratch: Path, *, fallback: bool) -> dict[str, str]:
         key, sep, value = line.partition("=")
         if sep and key in ("install", "check", "tests"):
             result[key] = value
-        elif line.startswith(("  check>", "  test>", "npm")):
+        elif sep and key.startswith("parts."):  # the parts of a failing `npm test`
+            result["detail"] += f"  {key.removeprefix('parts.')}: {value}\n"
+        elif line.startswith(("  check>", "  test>", "  posttest>", "npm")):
             result["detail"] += line + "\n"
     if "install" not in result:
         result["install"] = f"container error: {(out.stderr or out.stdout).strip()[-300:]}"
@@ -151,7 +186,11 @@ def main() -> None:
     root = Path(tempfile.mkdtemp(prefix=f"warden-real-{args.case}-"))
     repo = root / "repo"
     url = f"https://github.com/{case.fork}.git"
-    subprocess.run(["git", "clone", "-q", "--filter=blob:none", url, str(repo)], check=True)  # noqa: S603, S607
+    # core.autocrlf=false: on Windows, git archive would otherwise write CRLF files, which fail
+    # line-ending-sensitive checks (martian's prettier lint and a test that compares file text)
+    crlf_off = ["-c", "core.autocrlf=false"]
+    clone = ["git", "clone", "-q", *crlf_off, "--filter=blob:none", url, str(repo)]
+    subprocess.run(clone, check=True)  # noqa: S603
     git("fetch", "-q", "origin", case.pr_branch, cwd=repo)
     before = root / "before"
     extract(repo, "FETCH_HEAD", before)
