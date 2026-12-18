@@ -74,11 +74,20 @@ def _script_path(base: str, script: str) -> str:
 def _run_script(
     h: SandboxHandle, base: str, script: str, arg: object, timeout_s: int
 ) -> CommandOutput:
-    """Write the script unless it is already there, then run it with `arg` as JSON in argv."""
+    """Write the script unless it is already there, then run it with `arg` as JSON in argv.
+    NODE_HEAP like the project's own checks: type-checking a whole project needs more than Node's
+    default heap (live jira, 2026-12-17: out of memory at ~920 MB, so no hint ever appeared)."""
     path = _script_path(base, script)
     if h.run(f"test -f {path}", timeout_s=30).exit_code != 0:
         h.write(path, script)
-    return h.run(f"node {path} {shlex.quote(json.dumps(arg))}", cwd=REPO_DIR, timeout_s=timeout_s)
+    cmd = NODE_HEAP + f"node {path} {shlex.quote(json.dumps(arg))}"
+    out = h.run(cmd, cwd=REPO_DIR, timeout_s=timeout_s)
+    if out.exit_code != 0:  # best effort for the caller, but never silent
+        log.warning(
+            "analysis script failed",
+            extra={"script": base, "exit_code": out.exit_code, "stderr": out.stderr[-600:]},
+        )
+    return out
 
 
 _SEP = "@@WARDEN-LINE@@"
