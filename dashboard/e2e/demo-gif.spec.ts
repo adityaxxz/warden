@@ -185,7 +185,8 @@ test("record the demo", async ({ page, request }) => {
   await page.getByRole("heading", { name: /Approved by/ }).waitFor();
   await pause(page, 1700);
   await camera(page, page.locator("dl").first());
-  await glide(page, page.getByRole("link", { name: "Fix PR" }));
+  // exact: the summary's "Fix PR opened" link matches "Fix PR" too
+  await glide(page, page.getByRole("link", { name: "Fix PR", exact: true }));
   await pause(page, 1300);
   await camera(page);
   await scroll(page, 700);
