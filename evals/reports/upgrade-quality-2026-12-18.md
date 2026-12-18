@@ -9,7 +9,9 @@ setup and its label; no number here is pooled across cases.
 
 - **Fair comparison (held-out cases, one frozen setup, 3 runs each):** Warden delivered **1 of 9**
   working upgrades, the plain agent **0 of 9**. The one success is lru-cache 6 to 11 (PR #6, all 11
-  breaks fixed). On the two real-world cases neither arm got the project to compile.
+  breaks fixed). On the two real-world cases neither arm got the project to compile. **Read this as
+  "the plain agent never got started", not "Warden fixes more":** in its 9 runs the plain agent
+  spent 90% or more of its steps reading and made 2 edit attempts, both of which missed (section 3).
 - **Fresh real-world case, never tuned on (martian, @notionhq/client 1 to 2):** **0 of 3** working
   PRs. One run produced a working fix (compiles, 32 of 32 tests, the same `TableRowBlock` idea the
   maintainer used) and missed delivery on a single prettier line-wrap.
@@ -72,6 +74,25 @@ Compared only where Warden was not tuned (D-46 amendment). 3 runs per arm per ca
 | lru-cache 6 to 11 (demo, hidden tests) | 4, **11**, 1 of 11 breaks | **1 of 3** (PR #6) | 0, 0, 0 of 11 | 0 of 3 | 0 / 0 |
 | @apollo/server 4 to 5 (quizlord-api) | no compile: 13, 3, 116 TS errors left | 0 of 3 | no edits in any run | 0 of 3 | 0 / 0 |
 | jira.js 5 to 6 (hesedcasa/jira) | no compile: 2 gave up, 1 at the cap with 11 errors | 0 of 3 | no edits in any run | 0 of 3 | 0 / 0 |
+
+**What each arm did with its 40 steps** (from the audit log; checked 2026-12-18 after a reviewer
+asked whether the plain arm was set up wrong):
+
+| Case | Plain: reads / edit attempts / edits that applied | Warden: reads / edit attempts / applied, first edit at step |
+|---|---|---|
+| lru-cache | 36-37 / 0-1 / 0 in every run | 17-35 / 15-23 / 14-18, steps 13, 22, 17 |
+| Apollo | 36-39 / 0 / 0 in every run | 17-20 / 7-9 / 6-8, steps 22, 5, 16 |
+| jira | 36-38 / 0 / 0 in every run | 22-31 / 0, 0, 26 / 0, 0, 22, one run at step 9 |
+
+The plain arm was not broken: its brief told it to read, then `replace_in_file`, and it had the
+same tools (it called `replace_in_file` twice; both edits missed their text). It ran every job to
+the 40-step cap while reading. What it lacks by design (D-46) is Warden's preparation (codemod and
+work order) and the progress guard, whose reminder after idle turns pushes the agent from reading
+to editing. So with this small model the comparison mostly shows that **Warden gets the agent
+started** (7 of 9 Warden runs edited, against 0 of 9 plain runs that changed a file); it says little
+about which arm edits better, because the plain arm rarely edited. Warden too made no edits in 2 of
+its 3 jira runs. A stronger baseline (plain plus only the idle reminder, or a larger step budget)
+was not run.
 
 Notes: lru-cache scored lower here than at setup A (4, 11, 1 vs 6, 11, 11): at n = 3 per setup the
 spread between runs is larger than the difference between these setups. Warden's Apollo attempts 2
