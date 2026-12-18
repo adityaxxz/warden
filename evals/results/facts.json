@@ -55,6 +55,13 @@
    "completed": 10,
    "duplicate_side_effects": 0,
    "source": "evals/reports/chaos-vm-2026-12-02.md"
+  },
+  {
+   "test": "Real upgrade jobs: an API restart mid-loop, a VM reboot during a CI wait, and a VM reboot while waiting for approval",
+   "jobs": 2,
+   "completed": 2,
+   "duplicate_side_effects": 0,
+   "source": "evals/reports/chaos-final-2026-12-18.md"
   }
  ],
  "real_world": {
