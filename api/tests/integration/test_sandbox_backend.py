@@ -433,3 +433,31 @@ def test_member_hints_only_run_for_errors_they_can_explain() -> None:
     warden = SandboxBackend(job_id, REPO, provider, http=_no_policy(), hint_packages=("zod",))
     assert call(warden, "run_tests").output.startswith("FAILED: the project does not compile")
     assert provider.member_runs == 0
+
+
+def test_a_compile_failure_inside_npm_ci_is_reported_as_a_compile_failure(make: Make) -> None:
+    # Held-out martian (2026-12-18): npm ci runs the project's own `prepare` build, and tsc prints
+    # its pretty form; every run_tests said "installing dependencies failed", so the errors were
+    # buried and the step budget never saw progress.
+    line = "src/errors.ts:1:24 - error TS2339: Property 'errors' does not exist on type 'ZodError'."
+    backend, provider = make(
+        prepare_errors={"src/errors.ts": line}, ts_errors={"src/errors.ts": line}
+    )
+    first = call(backend, "run_tests").output
+    assert first.startswith("FAILED: the project does not compile (npm ci runs its build")
+    assert "TypeScript errors: 1 in 1 files" in first and "line 1: TS2339" in first
+    assert provider.install_marks == 1
+    # the install counts as done: the next run reaches the tests, which compile first
+    second = call(backend, "run_tests").output
+    assert "installing dependencies" not in second and "TypeScript errors: 1 in 1 files" in second
+    call(backend, "write_file", path="src/errors.ts", content="for (const i of err.issues) {}")
+    call(backend, "write_file", path="src/import.ts", content="p += r.error.issues.length;")
+    assert call(backend, "run_tests").output.startswith("PASSED")
+
+
+def test_an_install_that_really_fails_is_still_an_install_failure(make: Make) -> None:
+    # a dependency's own build error is not the project's compile
+    line = "node_modules/dep/index.ts:1:1 - error TS1005: ';' expected."
+    backend, provider = make(prepare_errors={"src/errors.ts": line})
+    assert call(backend, "run_tests").output.startswith("FAILED: installing dependencies failed")
+    assert provider.install_marks == 0

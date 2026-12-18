@@ -173,19 +173,24 @@ def pr_denied(policy: Policy, ctx: GateContext) -> bool:
 # and test runners report "N failed" (vitest, jest) or "N failing" (mocha).
 _TS_ERRORS = re.compile(r"TypeScript errors: (\d+)")
 _FAILED_TESTS = re.compile(r"\b(\d+) (?:failed|failing)\b")
+_PASSED_TESTS = re.compile(r"\b\d+ (?:passed|passing)\b")
 
 
 def run_progress(output: str) -> tuple[int, int] | None:
     """How far a run_tests result is from passing, comparable across the job's runs: (2, compile
     errors), then (1, failing tests), then (0, 0) for a pass, so fixing the last compile error
     counts as progress even when it lets more tests run and fail. None when the output gives no
-    count (an install failure, a timeout): that run neither grants nor resets anything."""
+    count (an install failure, a timeout): that run neither grants nor resets anything.
+    Every test passing while `npm test` still fails (a posttest lint) is (1, 0): closer than any
+    failing test, not yet a pass (held-out martian, 2026-12-18)."""
     if output.startswith("PASSED"):
         return (0, 0)
     if m := _TS_ERRORS.search(output):
         return (2, int(m.group(1)))
     if m := _FAILED_TESTS.search(output):
         return (1, int(m.group(1)))
+    if output.startswith("FAILED") and _PASSED_TESTS.search(output):
+        return (1, 0)
     return None
 
 

@@ -5,6 +5,7 @@ import re
 
 from warden.agent.loop import run_progress
 from warden.agent.revisits import EditHistory
+from warden.tools.sandbox import failure_report, own_compile_errors
 from warden.upgrade.guides import Guide, split_sections
 from warden.upgrade.imports import (
     ImportFacts,
@@ -329,3 +330,20 @@ def test_member_hint_output_is_validated_and_only_wanted_for_known_errors() -> N
     assert parse_hints("") == []
     assert wanted("line 4: TS2339 Property 'del' does not exist")
     assert not wanted("line 4: TS2345 Argument of type 'A' is not assignable")
+
+
+def test_run_progress_counts_tests_passing_with_only_a_lint_failure() -> None:
+    # held-out martian run 1: 32 tests passed, `npm test` failed on its posttest lint
+    lint_only = "FAILED (exit code 1)" + chr(10) + "Tests:       32 passed, 32 total"
+    assert run_progress(lint_only) == (1, 0)
+    assert run_progress("FAILED: installing dependencies failed") is None
+
+
+def test_failure_report_reads_tsc_pretty_output_and_spots_the_projects_own_compile() -> None:
+    pretty = "src/notion/blocks.ts:168:7 - error TS2322: Type 'A' is not assignable to type 'B'."
+    plain = "src/a.ts(3,5): error TS2339: Property 'x' does not exist on type 'Y'."
+    report = failure_report(chr(10).join([pretty, plain]))
+    assert report.startswith("TypeScript errors: 2 in 2 files")
+    assert "line 168: TS2322" in report and "line 3: TS2339" in report
+    assert own_compile_errors("> pkg prepare" + chr(10) + pretty)
+    assert not own_compile_errors("node_modules/dep/x.ts:1:1 - error TS1005: ';' expected.")

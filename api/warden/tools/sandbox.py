@@ -129,15 +129,19 @@ TEST_COMMAND = NODE_HEAP + "npm test"
 # stale lockfile; `npm install` then brings the lockfile in line, and it is pushed with the fix
 # for review in the PR. Any other install failure is reported as before.
 LOCK_UPDATED = "package.json changed: Warden ran npm install, which updated package-lock.json"
+_LOCK_HASH = "h() { cat package.json package-lock.json 2>/dev/null | sha1sum | cut -c1-40; }; "
 INSTALL_SCRIPT = (
-    "h() { cat package.json package-lock.json 2>/dev/null | sha1sum | cut -c1-40; }; "
-    """[ "$(cat node_modules/.warden-lock 2>/dev/null)" = "$(h)" ] && exit 0; """
+    _LOCK_HASH + """[ "$(cat node_modules/.warden-lock 2>/dev/null)" = "$(h)" ] && exit 0; """
     "if ! npm ci --no-audit --no-fund >/tmp/warden-install.log 2>&1; then "
     "if grep -q 'in sync' /tmp/warden-install.log; then "
     f"echo '{LOCK_UPDATED}'; npm install --no-audit --no-fund || exit 1; "
     "else cat /tmp/warden-install.log >&2; exit 1; fi; fi; "
     "h > node_modules/.warden-lock"
 )
+# npm ci installed the dependencies, then the project's own lifecycle script failed (a library's
+# `prepare` that compiles it, like martian's): record the install as done, so later runs go on to
+# the check and the tests, which show the same compile errors.
+MARK_INSTALLED = _LOCK_HASH + "h > node_modules/.warden-lock"
 CHECK_SCRIPT = NODE_HEAP + (
     """s=$(node -e 'const x=require("./package.json").scripts||{}, b=x.build||"";"""
     """const tsc=/\\btsc\\b/.test(b)&&"""
@@ -458,8 +462,18 @@ class SandboxBackend:
             try:
                 dep = self._install(h)
                 if dep.exit_code != 0:
-                    return "FAILED: installing dependencies failed\n" + output_tail(
-                        dep.stdout + "\n" + dep.stderr
+                    log_text = dep.stdout + "\n" + dep.stderr
+                    if not own_compile_errors(log_text):
+                        return "FAILED: installing dependencies failed\n" + output_tail(log_text)
+                    # The project's own compile, run by npm ci (held-out martian, 2026-12-18:
+                    # every run_tests said "installing dependencies failed", so the errors were
+                    # buried and the step budget never saw progress). Report it as what it is.
+                    h.run(MARK_INSTALLED, cwd=REPO_DIR, timeout_s=30)
+                    report = failure_report(log_text)
+                    return (
+                        f"FAILED: the project does not compile (npm ci runs its build in a "
+                        f"lifecycle script such as `prepare`, exit code {dep.exit_code}); the "
+                        "tests were not run\n" + report + self._member_hints(h, report)
                     )
                 note = ""
                 if LOCK_UPDATED in dep.stdout:
@@ -734,7 +748,12 @@ def _porcelain_paths(status: str) -> dict[str, bool]:
     return out
 
 
-_TSC = re.compile(r"^(?P<file>[^\s(]+)\((?P<line>\d+),\d+\): error (?P<code>TS\d+): (?P<msg>.*)$")
+# tsc's plain form `file(line,col): error TS…`, and its `pretty` form `file:line:col - error TS…`
+# (a tsconfig with "pretty": true, as gts sets: held-out martian, 2026-12-18).
+_TSC = re.compile(
+    r"^(?P<file>[^\s(:]+)(?:\((?P<line>\d+),\d+\):|:(?P<pline>\d+):\d+ -) "
+    r"error (?P<code>TS\d+): (?P<msg>.*)$"
+)
 _PASSING = re.compile(r"^\s*(\u2713|\u221a|ok\b)")
 
 
@@ -758,6 +777,16 @@ def closest_lines(current: str, old_text: str, radius: int = 2) -> str:
     )
 
 
+def own_compile_errors(text: str) -> bool:
+    """Whether a failed install's log holds TypeScript errors in the project's own files: the
+    dependencies installed, and the project's lifecycle script (its `prepare` build) failed."""
+    for line in _ANSI.sub("", text).splitlines():
+        m = _TSC.match(line.strip())
+        if m and not m["file"].startswith("node_modules"):
+            return True
+    return False
+
+
 def failure_report(text: str, limit: int = 3_000) -> str:
     """A failing test run, compact: TypeScript errors grouped by file, or the failing vitest lines.
     Smaller tool results leave more of the job's token budget for fixing (D-27)."""
@@ -767,7 +796,7 @@ def failure_report(text: str, limit: int = 3_000) -> str:
         m = _TSC.match(line.strip())
         if m:
             errors.setdefault(m["file"], []).append(
-                f"  line {m['line']}: {m['code']} {m['msg'][:220]}"
+                f"  line {m['line'] or m['pline']}: {m['code']} {m['msg'][:220]}"
             )
     if errors:
         total = sum(len(v) for v in errors.values())

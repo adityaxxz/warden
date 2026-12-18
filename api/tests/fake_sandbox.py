@@ -16,6 +16,7 @@ from warden.integrations.e2b_sandbox import CommandOutput, SandboxGone
 from warden.tools.sandbox import (
     CHECK_SCRIPT,
     LOCK_UPDATED,
+    MARK_INSTALLED,
     MEMBERS_SCRIPT,
     OLD_DIR,
     REPO_DIR,
@@ -37,6 +38,7 @@ class FakeSandbox:
         self.keep_alive_calls: list[int] = []
         self._installed_lock: str | None = None
         self._lock_made_for = ""  # the package.json the lockfile matches (D-48)
+        self._install_marked = False  # MARK_INSTALLED ran: npm ci counts as done
 
     @property
     def sandbox_id(self) -> str:
@@ -101,7 +103,21 @@ class FakeSandbox:
             if self._installed_lock != lock:
                 self.provider.installs += 1
                 self._installed_lock = lock
+            if not self._install_marked:  # npm ci runs the project's `prepare` build last
+                broken = [
+                    err
+                    for p, err in self.provider.prepare_errors.items()
+                    if self.provider.expectations.get(p, "")
+                    not in self.files.get(f"{REPO_DIR}/{p}", "")
+                ]
+                if broken:
+                    log = "> demo@1.0.0 prepare\n> tsc\n\n" + "\n".join(broken)
+                    return CommandOutput(1, installed, log + "\nnpm error command sh -c tsc")
             return CommandOutput(0, installed, "")
+        if cmd == MARK_INSTALLED:  # the dependencies are in; only the project's build failed
+            self._install_marked = True
+            self.provider.install_marks += 1
+            return CommandOutput(0, "", "")
         if cmd.startswith("npx "):  # an allowlisted codemod (D-27)
             self.provider.codemods.append(cmd)
             for path, content in self.provider.codemod_edits.items():
@@ -275,6 +291,9 @@ class FakeProvider:
     # typecheck/build script (this line is its output); `npm test` passes regardless, like a
     # project whose tests never load the broken module.
     build_errors: dict[str, str] = field(default_factory=dict[str, str])
+    # npm ci runs the project's own `prepare` build (a library like martian): its error lines
+    prepare_errors: dict[str, str] = field(default_factory=dict[str, str])
+    install_marks: int = 0
     checks: int = 0
     lock_updates: int = 0  # D-48: npm install runs that rewrote the lockfile
     # D-40: the old version's files (None: no old checkout, so no snapshot), and what a probe run
