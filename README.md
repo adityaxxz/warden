@@ -104,7 +104,9 @@ Warden is also an MCP server at `https://api.warden.adra.pw/mcp/` (Streamable HT
 in **Settings → API tokens for MCP clients** (shown once, stored hashed, revocable), then connect:
 
 - **Claude Code:** `claude mcp add --transport http warden https://api.warden.adra.pw/mcp/ --header "Authorization: Bearer wdn_..."`
-- **Claude (custom connector) or Cursor:** server URL as above, with the token sent as `Authorization: Bearer`.
+- **Claude Desktop or claude.ai (custom connector):** server URL as above (keep the trailing slash),
+  sign-in method **API key**, and paste the token; Claude adds the `Bearer` prefix.
+- **Cursor:** server URL as above, with the token sent as `Authorization: Bearer`.
 
 Tools: `list_jobs`, `get_job_status`, `list_pending_approvals`, `resolve_approval` and
 `start_upgrade_job`. A token sees exactly what its account sees on the dashboard, and approving
