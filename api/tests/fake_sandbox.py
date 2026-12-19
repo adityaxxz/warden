@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from warden.integrations.e2b_sandbox import CommandOutput, SandboxGone
 from warden.tools.sandbox import (
     CHECK_SCRIPT,
+    FORMAT_COMMAND,
     LOCK_UPDATED,
     MARK_INSTALLED,
     MEMBERS_SCRIPT,
@@ -51,6 +52,13 @@ class FakeSandbox:
     def run(self, cmd: str, *, cwd: str | None = None, timeout_s: float = 60) -> CommandOutput:
         self._check()
         self.commands.append(cmd)
+        if FORMAT_COMMAND in cmd:  # D-56: the project's formatters over the agent's files
+            files = shlex.split(cmd.split("; ", 1)[0])[2:]  # after `set --`
+            self.provider.format_runs.append(files)
+            for path in files if self.provider.format_tools.strip() else []:
+                if path in self.provider.formatted:
+                    self.files[f"{REPO_DIR}/{path}"] = self.provider.formatted[path]
+            return CommandOutput(0, self.provider.format_tools, "")
         if "git clone" in cmd:
             if self.provider.clone_fails:
                 return CommandOutput(128, "", "fatal: repository not found")
@@ -308,6 +316,11 @@ class FakeProvider:
     # D-53: what the member-hint script reports after a failing compile, and how often it ran
     member_hints: list[dict[str, object]] | None = None
     member_runs: int = 0
+    # D-56: what the project's formatters turn a file into, which of them the project configures
+    # (the command's output), and the file lists they ran on
+    formatted: dict[str, str] = field(default_factory=dict[str, str])
+    format_tools: str = "prettier\neslint"
+    format_runs: list[list[str]] = field(default_factory=list[list[str]])
 
     def create(self, *, timeout_s: int, metadata: dict[str, str]) -> FakeSandbox:
         self.created += 1

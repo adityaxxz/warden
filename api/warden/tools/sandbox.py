@@ -149,6 +149,21 @@ CHECK_SCRIPT = NODE_HEAP + (
     """process.stdout.write(x.typecheck?"typecheck":tsc?"build":"")') || exit 1; """
     """[ -z "$s" ] || npm run -s "$s\""""
 )
+# D-56: format the files the agent changed with the project's own formatters, before the check and
+# the tests (held-out martian run 1, 2026-12-18: compiled, 32 of 32 tests, and lost on one Prettier
+# line-wrap in `gts lint` that the model could not reflow). Only the project's installed tools and
+# only when the project configures them (Prettier's own config lookup, ESLint's), so a project that
+# does not use Prettier is never reformatted. ESLint fixes layout only (`--fix-type layout`):
+# whitespace and formatting, never a code rewrite. The file list comes before this as `set -- ...`;
+# the output names the tools that ran.
+FORMAT_COMMAND = NODE_HEAP + (
+    "p=node_modules/.bin/prettier; e=node_modules/.bin/eslint; "
+    'if [ -x "$p" ] && "$p" --find-config-path "$1" >/dev/null 2>&1; then '
+    '"$p" --write "$@" >/dev/null 2>&1; echo prettier; fi; '
+    'if [ -x "$e" ] && "$e" --print-config "$1" >/dev/null 2>&1; then '
+    '"$e" --fix --fix-type layout "$@" >/dev/null 2>&1; echo eslint; fi; true'
+)
+FORMAT_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 _GITHUB_URL = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?$")
 _REF = re.compile(r"^[\w./-]{1,255}$")
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -221,8 +236,12 @@ class SandboxBackend:
         http: httpx.Client | None = None,
         edit_checks: bool = True,
         hint_packages: tuple[str, ...] = (),
+        format_changes: bool = False,
     ) -> None:
         self.job_id = job_id
+        # D-56: format the agent's changes with the project's own tools before each run_tests
+        # (Warden-arm upgrade jobs only; the plain arm of the eval stays as it was, D-46)
+        self.format_changes = format_changes
         # D-36 checks on edits; off for the plain-agent arm of the upgrade eval (D-46)
         self.edit_checks = edit_checks
         # D-53: the upgraded packages; a failing compile then gets member and name hints. Empty
@@ -461,6 +480,7 @@ class SandboxBackend:
         def run(h: SandboxHandle) -> str:
             try:
                 dep = self._install(h)
+                formatted = self._format(h) if self.format_changes else ""
                 if dep.exit_code != 0:
                     log_text = dep.stdout + "\n" + dep.stderr
                     if not own_compile_errors(log_text):
@@ -473,16 +493,16 @@ class SandboxBackend:
                     return (
                         f"FAILED: the project does not compile (npm ci runs its build in a "
                         f"lifecycle script such as `prepare`, exit code {dep.exit_code}); the "
-                        "tests were not run\n" + report + self._member_hints(h, report)
+                        "tests were not run\n" + report + self._member_hints(h, report) + formatted
                     )
-                note = ""
+                note = formatted
                 if LOCK_UPDATED in dep.stdout:
                     # D-48: record the regenerated lockfile like an agent write, so git_push sends
                     # it with package.json and a recreated sandbox replays it.
                     lock = h.read(f"{REPO_DIR}/package-lock.json")
                     db.save_workspace_file(self.job_id, "package-lock.json", lock)
                     # Appended, never prepended: callers check that the output starts with PASSED.
-                    note = f"\n({LOCK_UPDATED}; it is pushed with your fix.)"
+                    note += f"\n({LOCK_UPDATED}; it is pushed with your fix.)"
                 check = h.run(CHECK_SCRIPT, cwd=REPO_DIR, timeout_s=s.sandbox_test_timeout_s)
                 if check.exit_code != 0:
                     report = failure_report(check.stdout + "\n" + check.stderr)
@@ -505,6 +525,43 @@ class SandboxBackend:
             )
 
         return self._call(run)
+
+    def _format(self, h: SandboxHandle) -> str:
+        """D-56: run the project's own formatters over the code files this job changed and record
+        what they rewrote like an agent write (pushed, replayed after a recreated sandbox). Returns
+        a note for the run_tests output, empty when nothing changed. Best effort: a project without
+        a configured formatter, or a formatter that fails, leaves every file as it was."""
+        mine = db.workspace_files(self.job_id)
+        files = sorted(p for p in mine if p.endswith(FORMAT_SUFFIXES))
+        if not files:
+            return ""
+        cmd = "set -- " + " ".join(shlex.quote(p) for p in files) + "; " + FORMAT_COMMAND
+        try:
+            out = h.run(cmd, cwd=REPO_DIR, timeout_s=120)
+        except CommandTimeout:
+            log.warning("formatting timed out", extra={"files": len(files)})
+            return ""
+        tools = [t for t in out.stdout.split() if t in ("prettier", "eslint")]
+        if not tools:
+            return ""
+        changed: list[str] = []
+        for path in files:
+            try:
+                now = h.read(f"{REPO_DIR}/{path}")
+            except FileNotFoundError:
+                continue
+            if now != mine[path]:
+                db.save_workspace_file(self.job_id, path, now)
+                changed.append(path)
+        if not changed:
+            return ""
+        log.info("formatted the agent's changes", extra={"tools": tools, "files": changed})
+        names = " and ".join("Prettier" if t == "prettier" else "ESLint" for t in tools)
+        # Appended, never prepended: callers check that the output starts with PASSED.
+        return (
+            f"\n(Warden formatted {len(changed)} file(s) you changed with the project's {names}: "
+            f"{', '.join(changed)}. Read a file again before you edit it: its lines may move.)"
+        )
 
     def _member_hints(self, h: SandboxHandle, report: str) -> str:
         """D-53: for missing members and names in a failing compile, the names the new types

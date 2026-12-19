@@ -221,6 +221,7 @@ def test_failing_renovate_pr_is_fixed_after_ci_passes(world: World) -> None:
     job = get_job(world.job_id)
     assert job is not None and job.kind == "upgrade" and job.status == "succeeded"
     assert not any(s.alive for s in world.sandbox.sandboxes.values())  # released at the end
+    assert ["src/errors.ts"] in world.sandbox.format_runs  # D-56: run_tests formats its changes
 
     # A late redelivery of the original failure neither restarts nor repeats anything.
     assert _post(suite, "check_suite")["job_ids"] == [world.job_id]
@@ -1289,6 +1290,7 @@ def test_the_plain_arm_fixes_pushes_and_stops_with_none_of_wardens_help(
     assert pushed is not None and gh.trees[gh.commits[pushed]["tree"]]["src/errors.ts"] == silenced
     actions = [r.action for r in list_audit(world.job_id)]
     assert "codemod" not in actions and "behaviour" not in actions
+    assert world.sandbox.format_runs == []  # D-56: no formatting on the plain arm
     writes = [r for r in list_audit(world.job_id) if r.action == "write_file"]
     assert writes and writes[0].decision == "allow" and "wrote" in (writes[0].result or "")
 

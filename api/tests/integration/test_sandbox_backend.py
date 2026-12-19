@@ -461,3 +461,45 @@ def test_an_install_that_really_fails_is_still_an_install_failure(make: Make) ->
     backend, provider = make(prepare_errors={"src/errors.ts": line})
     assert call(backend, "run_tests").output.startswith("FAILED: installing dependencies failed")
     assert provider.install_marks == 0
+
+
+def test_the_agents_changes_are_formatted_by_the_projects_tools_on_the_warden_arm_only() -> None:
+    # D-56, held-out martian run 1 (2026-12-18): it compiled and passed 32 of 32 tests, and was
+    # lost on one Prettier line-wrap in the project's lint that the model could not reflow.
+    written = "for (const issue of err.issues) {}"
+    tidy = "for (const issue of err.issues) {}\n"
+
+    def backend(on: bool) -> tuple[SandboxBackend, FakeProvider]:
+        provider = FakeProvider(dict(FILES), dict(EXPECT), formatted={"src/errors.ts": tidy})
+        job_id = f"sbx-test-{time.time_ns()}"
+        backend = SandboxBackend(job_id, REPO, provider, http=_no_policy(), format_changes=on)
+        return backend, provider
+
+    warden, provider = backend(True)
+    call(warden, "write_file", path="src/errors.ts", content=written)
+    call(warden, "write_file", path="src/import.ts", content="p += r.error.issues.length;")
+    out = call(warden, "run_tests").output
+    assert out.startswith("PASSED")  # the note is appended, never prepended
+    assert "Warden formatted 1 file(s) you changed with the project's Prettier and ESLint" in out
+    assert "src/errors.ts. Read a file again" in out
+    assert provider.format_runs == [["src/errors.ts", "src/import.ts"]]
+    # recorded like an agent write: git_push sends the formatted file, a new sandbox replays it
+    assert db.workspace_files(warden.job_id)["src/errors.ts"] == tidy
+    assert "Warden formatted" not in call(warden, "run_tests").output  # nothing left to change
+
+    plain, plain_provider = backend(False)  # D-46: the plain arm is not formatted
+    call(plain, "write_file", path="src/errors.ts", content=written)
+    assert "Warden formatted" not in call(plain, "run_tests").output
+    assert plain_provider.format_runs == []
+    assert db.workspace_files(plain.job_id)["src/errors.ts"] == written
+
+
+def test_a_project_without_a_configured_formatter_is_left_as_it_is() -> None:
+    provider = FakeProvider(
+        dict(FILES), dict(EXPECT), formatted={"src/errors.ts": "changed\n"}, format_tools=""
+    )
+    job_id = f"sbx-test-{time.time_ns()}"
+    warden = SandboxBackend(job_id, REPO, provider, http=_no_policy(), format_changes=True)
+    call(warden, "write_file", path="src/errors.ts", content="for (const i of err.issues) {}")
+    assert "Warden formatted" not in call(warden, "run_tests").output
+    assert db.workspace_files(job_id)["src/errors.ts"] == "for (const i of err.issues) {}"
