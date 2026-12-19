@@ -20,7 +20,8 @@ setup and its label; no number here is pooled across cases.
   clean (the third switched `noImplicitAny` off, which led to D-52). jira.js 5 to 6 stayed at 0 of 3:
   its last errors need a cast that Warden refuses by design.
 - **Silencing:** 0 silencing edits across Warden's 12 held-out runs (9 in the fair comparison, 3 on
-  martian); the plain agent's runs are not counted, as it applied no edits. One config loophole (an Apollo run turning `noImplicitAny` off, after-fix setup) was
+  martian; 10 of the 12 edited code, as 2 jira runs gave up without an edit); the plain agent's runs
+  are not counted, as it applied no edits. One config loophole (an Apollo run turning `noImplicitAny` off, after-fix setup) was
   found and blocked (D-52). Live refusals were seen: `@ts-ignore`, `as unknown as`, and a bare cast.
 - **Real repositories found 9 defects that no synthetic test had shown** (section 6), each fixed.
 

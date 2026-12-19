@@ -154,7 +154,7 @@ prompt cannot copy.
   0 of 9. The plain agent never got started (it read until its step cap in every run), so this shows
   Warden getting a small model from reading to editing, not that it edits better.
 - *Silencing:* 0 silencing edits (`@ts-ignore`, `any`, casts, loosened compiler settings) across
-  Warden's 12 held-out runs; it refused such edits live, and the one config loophole found was closed.
+  Warden's 12 held-out runs (10 of them edited code); it refused such edits live, and the one config loophole found was closed.
   Real repositories also exposed nine Warden defects that synthetic tests had not; all are fixed.
 
 3 runs per row with one small free-tier model: read each as "k of 3", not a rate.

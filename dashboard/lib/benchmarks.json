@@ -69,7 +69,7 @@
     }
    ],
    "runs": 3,
-   "silencing": "Warden: 0 silencing edits in its 9 runs (the plain agent applied no edits)",
+   "silencing": "Warden: 0 silencing edits in its 9 runs, 7 of which edited code (the plain agent applied no edits)",
    "note": "The plain agent (same model and tools, told to fix, run the tests and stop) never got started: it spent 90% or more of its steps reading and applied no edit in 9 runs. Warden's preparation and its reminder after idle turns got the agent editing in 7 of 9 runs. So this shows Warden getting a small model from reading to editing, not that it edits better."
   },
   "cases": [
@@ -425,5 +425,5 @@
    }
   }
  },
- "exported_at": "2026-12-18T16:46:28+00:00"
+ "exported_at": "2026-12-18T19:28:37+00:00"
 }
