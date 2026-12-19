@@ -95,6 +95,12 @@ async def list_jobs(
     ]
 
 
+def job_totals(totals: jobs.JobTotals) -> dict[str, Any]:
+    """A job's totals as MCP shows them: never the model, as users never see which model or
+    provider ran their job (the dashboard doesn't show it either)."""
+    return totals.model_dump(mode="json", exclude={"last_test_result", "model"})
+
+
 @mcp.tool()
 async def get_job_status(ctx: Context, job_id: str) -> dict[str, Any]:
     """One job: status, the upgrade, totals, whether it waits for an approval, the fix PR, and its
@@ -113,7 +119,7 @@ async def get_job_status(ctx: Context, job_id: str) -> dict[str, Any]:
         "fix_pr": job.delivered_pr_url,
         "error": job.error,
         "waiting_for_approval": pending[0].summary if pending else None,
-        "totals": job.totals.model_dump(mode="json", exclude={"last_test_result"}),
+        "totals": job_totals(job.totals),
         "latest_steps": [
             {
                 "step": a.step,
