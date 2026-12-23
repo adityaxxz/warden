@@ -19,6 +19,7 @@ turns, or a summary plus pinned rules and task state. The summarizer runs throug
 and its tokens count toward the job's token cap.
 """
 
+import difflib
 import json
 import logging
 import re
@@ -28,7 +29,7 @@ from dbos import DBOS
 from pydantic import BaseModel, Field
 
 from warden.agent.prompt import NUDGE, STALL_NUDGE, render_rules, repeat_notice
-from warden.agent.revisits import EditHistory
+from warden.agent.revisits import EditHistory, result_text
 from warden.config import get_settings
 from warden.context.manager import CompactionRecord, ContextManager, ContextMode
 from warden.db import approvals as approvals_db
@@ -58,6 +59,7 @@ from warden.tools.base import (
     GreenState,
     GroupView,
     JobStats,
+    Rewind,
     ToolBackend,
     ToolResult,
     get_backend,
@@ -135,6 +137,7 @@ def forget_after_write(seen: dict[str, int], call: ToolCall) -> None:
         del seen[sig]
 
 
+GIVE_UP_RESERVE = 10  # D-59: with fewer steps left, a finish(failed) is taken as it is
 DELIVERY_RESERVE = 6  # D-41: steps left when Warden asks for the push and PR
 CEILING_MARGIN = 200
 
@@ -172,23 +175,40 @@ def pr_denied(policy: Policy, ctx: GateContext) -> bool:
 # D-50: run_tests reports compile errors as "TypeScript errors: N in M files" (failure_report)
 # and test runners report "N failed" (vitest, jest) or "N failing" (mocha).
 _TS_ERRORS = re.compile(r"TypeScript errors: (\d+)")
-_FAILED_TESTS = re.compile(r"\b(\d+) (?:failed|failing)\b")
-_PASSED_TESTS = re.compile(r"\b\d+ (?:passed|passing)\b")
+# Jest ("Tests:       4 failed, 6 passed") and Vitest ("Tests  4 failed | 6 passed") first print how
+# many test FILES failed ("Test Suites: 1 failed", "Test Files  1 failed"). Taking the first
+# "N failed" made 4 and 2 failing tests look the same (practice runs, 2026-12-23).
+_TESTS_LINE = re.compile(r"^\s*Tests:?\s+(.*)$", re.MULTILINE)
+_FILES_FAILED = re.compile(r"^\s*Test (?:Suites:|Files)\s+\d+ failed", re.MULTILINE)
+_CANNOT_LOAD = re.compile(r"Test suite failed to run|Failed Suites \d+")
+_NODE_TEST = re.compile(r"^\s*(?:#|\u2139) fail (\d+)\s*$", re.MULTILINE)  # node --test
+_FAILED_TESTS = re.compile(r"\b(\d+) (?:tests? )?(?:failed|failing)\b")
+_PASSED_TESTS = re.compile(r"\b\d+ (?:tests? )?(?:passed|passing)\b")
 
 
 def run_progress(output: str) -> tuple[int, int] | None:
     """How far a run_tests result is from passing, comparable across the job's runs: (2, compile
-    errors), then (1, failing tests), then (0, 0) for a pass, so fixing the last compile error
-    counts as progress even when it lets more tests run and fail. None when the output gives no
-    count (an install failure, a timeout): that run neither grants nor resets anything.
+    errors), then (2, 0) when the code compiles but a test file cannot load, then (1, failing
+    tests), then (0, 0) for a pass, so fixing the last compile error counts as progress even when
+    it lets more tests run and fail. None when the output gives no count (an install failure, a
+    timeout): that run neither grants nor resets anything.
     Every test passing while `npm test` still fails (a posttest lint) is (1, 0): closer than any
     failing test, not yet a pass (held-out martian, 2026-12-18)."""
     if output.startswith("PASSED"):
         return (0, 0)
     if m := _TS_ERRORS.search(output):
         return (2, int(m.group(1)))
-    if m := _FAILED_TESTS.search(output):
-        return (1, int(m.group(1)))
+    if _CANNOT_LOAD.search(output):  # its tests are not in the count, so fewer failures mean little
+        return (2, 0)
+    if lines := _TESTS_LINE.findall(output):
+        if m := _FAILED_TESTS.search(lines[-1]):
+            return (1, int(m.group(1)))
+        if _FILES_FAILED.search(output):
+            return (2, 0)
+    else:
+        m = _NODE_TEST.search(output) or _FAILED_TESTS.search(output)
+        if m and int(m.group(1)):
+            return (1, int(m.group(1)))
     if output.startswith("FAILED") and _PASSED_TESTS.search(output):
         return (1, 0)
     return None
@@ -200,6 +220,43 @@ def delivery_notice(left: int) -> str:
         "now: git_push to the branch named in the task, wait_for_ci, open_pr, post_comment, "
         "finish. Warden opens a pull request only for a working upgrade (tests and CI passing); "
         "if you cannot get there in time, finish with status failed and say what is left."
+    )
+
+
+def progress_note(
+    now: tuple[int, int], best: tuple[int, int] | None, best_step: int, last: bool
+) -> str:
+    """D-59: how a run_tests result compares with the job's best, said at once. The agent threw
+    away edits that had helped, because it only saw that the tests still failed."""
+    if best is None or now == best or now == (0, 0):
+        return ""
+    if now < best:
+        return (
+            f"\nWarden: your best result so far, {result_text(now)} (before: {result_text(best)}). "
+            "Build on this version."
+        )
+    if last:
+        return ""  # the rollback message says it
+    return (
+        f"\nWarden: worse than step {best_step}, which had {result_text(best)}; now "
+        f"{result_text(now)}. If an edit since then caused it, undo that edit, not the ones before."
+    )
+
+
+def rolled_back_note(best: tuple[int, int], best_step: int, undone: str, why: str) -> str:
+    return (
+        f"Warden: {why}, so it put the files back to step {best_step}, your best result "
+        f"({result_text(best)}). Read a file again before you edit it. {undone}"
+    )
+
+
+def give_up_notice(summary: str, left: int) -> str:
+    return (
+        f'not finished: {left} steps are left. You wrote: "{summary[:300]}". Act on that: make '
+        "the change it points to (configuration such as package.json or tsconfig.json counts), "
+        "then run_tests. If you already tried it, try a different cause. The rules still hold: no "
+        "silenced type errors, no edited tests. If it still cannot be done after that, call "
+        "finish again."
     )
 
 
@@ -319,6 +376,9 @@ class _Limits(BaseModel):
     step_grant: int = 0
     step_ceiling: int = 0  # 0: max_steps
     token_ceiling: int | None = None  # a policy's own budget.max_tokens stays a hard cap
+    # D-59; the defaults keep jobs started before it as they were
+    rollback_after: int = 0
+    give_up_holds: int = 0
     # Default keeps jobs started before 3.3 replayable (their checkpointed limits lack it).
     ci_wait_timeout_s: int = 1_800
     ci_start_grace_s: int = 180
@@ -368,6 +428,9 @@ def start_job_step(task: dict[str, Any], kind: str = "agent") -> dict[str, Any]:
         step_grant=0 if (t.max_steps or budget.max_steps) else s.agent_step_grant,
         step_ceiling=max(s.agent_step_ceiling, t.max_steps or s.agent_max_steps),
         token_ceiling=budget.max_tokens,
+        # D-59: only jobs that must deliver, and never the plain arm of the upgrade eval
+        rollback_after=s.agent_rollback_after if t.deliver and t.progress_guard else 0,
+        give_up_holds=s.agent_give_up_holds if t.deliver and t.progress_guard else 0,
         max_context_tokens=memory.max_context_tokens if memory else s.job_max_context_tokens,
         max_output_tokens=s.agent_max_output_tokens,
         tool_output_chars=s.agent_tool_output_chars,
@@ -508,6 +571,73 @@ def repeat_skipped_step(step: int, index: int, tool: str, first: int) -> None:
         call_key=f"{job_id}:{step}:{index}:repeat",
     )
     log.info("repeat call not run", extra={"step": step, "tool": tool})
+
+
+@DBOS.step()
+def best_files_step() -> dict[str, str] | None:
+    """D-59: the job's files at its best run_tests result so far. The step's own checkpoint keeps
+    them, so a recovered job still has them. None: this backend cannot put files back."""
+    backend = get_backend(DBOS.workflow_id or "")
+    return backend.written_files() if isinstance(backend, Rewind) else None
+
+
+UNDONE_CHARS = 1_500
+
+
+@DBOS.step()
+def rewind_step(step: int, files: dict[str, str], why: str) -> str | None:
+    """D-59: put the best files back. Returns what that undid, as a diff the agent can learn from;
+    None when the files were already those."""
+    job_id = DBOS.workflow_id or ""
+    backend = get_backend(job_id)
+    if not isinstance(backend, Rewind):
+        return None
+    now = backend.written_files()
+    if now == files:
+        return None
+    paths = sorted(p for p in now.keys() | files.keys() if now.get(p) != files.get(p))
+    diff = "".join(
+        "\n".join(
+            difflib.unified_diff(
+                files.get(p, "").splitlines(), now.get(p, "").splitlines(), p, p, n=1, lineterm=""
+            )
+        )
+        + "\n"
+        for p in paths
+        if p != "package-lock.json"
+    )
+    # a file the best state had not written yet would show as all new: name it instead
+    if any(p not in files or p not in now for p in paths):
+        undone = f"Files put back: {', '.join(paths)}."
+    else:
+        undone = f"This is what was undone; do not repeat it as it is:\n{diff[:UNDONE_CHARS]}"
+    backend.rewind(files)
+    write_audit(
+        job_id=job_id,
+        step=step,
+        actor="system",
+        action="rolled_back",
+        args={"paths": paths},
+        result=f"{why}; put back {', '.join(paths)}"[:500],
+        call_key=f"{job_id}:{step}:rolled_back",
+    )
+    log.info("rolled back", extra={"step": step, "paths": paths})
+    return undone
+
+
+@DBOS.step()
+def give_up_held_step(step: int, index: int, summary: str, left: int) -> None:
+    job_id = DBOS.workflow_id or ""
+    write_audit(
+        job_id=job_id,
+        step=step,
+        actor="system",
+        action="give_up_held",
+        args={"left": left},
+        result=f"{left} steps left, asked to go on. The agent's reason: {summary}"[:500],
+        call_key=f"{job_id}:{step}:{index}:held",
+    )
+    log.info("give-up held", extra={"step": step, "left": left})
 
 
 @DBOS.step()
@@ -1083,6 +1213,8 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             out = ToolResult(ok=True, output=text)
         return out
 
+    declined = False  # a person said no to the PR: from then on, giving up is fine (D-59)
+
     def wrap_up(status: JobStatus, step: int, reason: str) -> AgentResult:
         """D-42: a delivery job ending without a PR: Warden restores the last state whose tests
         passed, checks it, pushes it, waits for CI and, if CI passes, opens the PR (the usual
@@ -1133,6 +1265,27 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
     last_progress: tuple[int, int] | None = None  # D-51: the latest run_tests result
     edits = EditHistory()  # D-51: edits that bring back replaced text
     noticed = False
+    # D-59: the files at the best result, results in a row worse than it, and held give-ups
+    best_step = 0
+    best_files: dict[str, str] | None = None
+    worse = 0
+    gave_up = 0
+    edited = False  # since the last held give-up
+    untested = False  # an edit since the last run_tests
+
+    def go_back(step: int, why: str) -> str:
+        """Put the best files back; the message for the agent, or "" when nothing changed."""
+        nonlocal worse, last_progress, untested
+        worse = 0
+        if best is None or best_files is None:
+            return ""
+        undone = rewind_step(step, best_files, why)
+        if undone is None:
+            return ""
+        seen.clear()  # every file may read differently now
+        last_progress, untested = best, False
+        return rolled_back_note(best, best_step, undone, why)
+
     while step < budget:  # `step` continues from the item phase, if it ran
         step += 1
         if task.deliver and not pushed and not noticed and budget - step + 1 == DELIVERY_RESERVE:
@@ -1194,6 +1347,35 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                         )
                     )
                     continue
+            left = budget - step
+            if (
+                call.name == FINISH
+                and call.arguments.get("status") == "failed"
+                and gave_up < limits.give_up_holds
+                and left >= GIVE_UP_RESERVE
+                and (gave_up == 0 or edited)
+                and not declined
+                and best != (0, 0)  # a working state exists: the wrap-up delivers it (D-42)
+            ):
+                gave_up, edited = gave_up + 1, False
+                why = str(call.arguments.get("summary", ""))
+                give_up_held_step(step, index, why, left)
+                back = ""
+                if untested:  # may be the fix: only a result can say it is worse
+                    back = "Your latest edits are not tested yet: run_tests first."
+                elif best is not None and last_progress is not None and last_progress > best:
+                    back = go_back(step, "you were about to stop with a worse version")
+                ctx.append(
+                    Message(
+                        role="tool",
+                        content="error: "
+                        + give_up_notice(why, left)
+                        + (f"\n{back}" if back else ""),
+                        tool_call_id=call.id,
+                        name=call.name,
+                    )
+                )
+                continue
             stats = JobStats(
                 steps=step, llm_requests=requests, tokens=tokens, items=items_done
             ).model_dump()
@@ -1204,9 +1386,12 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                 held, hold, check = True, flagged or None, task.behaviour
             out = perform(step, index, call_json, stats, hold, check)
             revisit: str | None = None
+            note = ""
+            if call.name == "open_pr" and not out.ok and " was rejected by " in out.output:
+                declined = True
             if task.progress_guard:
                 if call.name in FILE_WRITE_TOOLS and out.ok:
-                    wrote = True
+                    wrote = edited = untested = True
                     forget_after_write(seen, call)
                     # D-51: an edit that brings back text an earlier edit replaced
                     revisit = edits.record(call.name, call.arguments, step, last_progress)
@@ -1215,7 +1400,16 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             if call.name == "git_push" and out.ok:
                 pushed = True
             if call.name == "run_tests" and out.ok and (now := run_progress(out.output)):
-                last_progress = now
+                last_progress, untested = now, False
+                if limits.rollback_after:
+                    worse = worse + 1 if best is not None and now > best else 0
+                    back = worse >= limits.rollback_after
+                    note = progress_note(now, best, best_step, back)
+                    if back:
+                        times = f"{worse} test runs in a row were worse than your best"
+                        note += "\n" + go_back(step, times)
+                    if best is None or now < best:
+                        best_step, best_files = step, best_files_step()
                 if best is not None and now < best and budget < ceiling:
                     # D-50: better than every earlier run: this job is getting somewhere
                     grown = min(ceiling, budget + limits.step_grant)
@@ -1237,7 +1431,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             ctx.append(
                 Message(
                     role="tool",
-                    content=f"{content}\n{revisit}" if revisit else content,
+                    content=(f"{content}\n{revisit}" if revisit else content) + note,
                     tool_call_id=call.id,
                     name=call.name,
                 )

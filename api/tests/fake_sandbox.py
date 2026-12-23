@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 from warden.integrations.e2b_sandbox import CommandOutput, SandboxGone
 from warden.tools.sandbox import (
+    CHANGES_SCRIPT,
     CHECK_SCRIPT,
     FORMAT_COMMAND,
     LOCK_UPDATED,
@@ -231,6 +232,14 @@ class FakeSandbox:
         if MEMBERS_SCRIPT.removesuffix(".cjs") in cmd:  # D-53: member and name hints
             self.provider.member_runs += 1
             return CommandOutput(0, json.dumps(self.provider.member_hints or []), "")
+        if cmd.startswith("node -e") and "JSON.stringify(o)" in cmd:  # D-59: installed_versions
+            asked = [n for n in shlex.split(cmd)[3:] if n in self.provider.hoisted]
+            return CommandOutput(0, json.dumps({n: self.provider.hoisted[n] for n in asked}), "")
+        if CHANGES_SCRIPT.removesuffix(".cjs") in cmd:  # D-59: old and new version compared
+            self.provider.changes_requests.append(json.loads(shlex.split(cmd)[-1]))
+            if self.provider.package_changes is None:
+                return CommandOutput(1, "", "fake sandbox: no package changes")
+            return CommandOutput(0, json.dumps(self.provider.package_changes), "")
         if USAGE_SCRIPT.removesuffix(".cjs") in cmd:  # D-58: the usage map
             self.provider.usage_requests.append(json.loads(shlex.split(cmd)[-1]))
             if self.provider.usage is None:
@@ -325,6 +334,11 @@ class FakeProvider:
     # D-58: what the usage script reports (None: it fails), and the packages it was asked about
     usage: dict[str, object] | None = None
     usage_requests: list[list[str]] = field(default_factory=list[list[str]])
+    # D-59: packages in node_modules that package.json may not list, with their versions; what the
+    # old-and-new comparison reports (None: it fails) and what it was asked
+    hoisted: dict[str, str] = field(default_factory=dict[str, str])
+    package_changes: dict[str, object] | None = None
+    changes_requests: list[dict[str, object]] = field(default_factory=list[dict[str, object]])
     # D-56: what the project's formatters turn a file into, which of them the project configures
     # (the command's output), and the file lists they ran on
     formatted: dict[str, str] = field(default_factory=dict[str, str])

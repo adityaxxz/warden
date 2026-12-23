@@ -72,6 +72,15 @@ class GreenState(Protocol):
 
 
 @runtime_checkable
+class Rewind(Protocol):
+    """A backend that can show the files this job wrote and put an earlier set back (D-59)."""
+
+    def written_files(self) -> dict[str, str]: ...
+
+    def rewind(self, files: dict[str, str]) -> None: ...
+
+
+@runtime_checkable
 class Delivery(Protocol):
     """A backend whose job must end in a pull request (D-41): whether one is open, and whether the
     pushed work is proven (last tests passed, nothing changed since the push, CI passed on it),

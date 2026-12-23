@@ -18,14 +18,23 @@ MIN_CHARS = 8  # shorter texts (a bracket, a comma) come back for unrelated reas
 Progress = tuple[int, int] | None  # loop.run_progress: (2, compile errors), (1, failing tests)
 
 
+def result_text(progress: tuple[int, int]) -> str:
+    """A run_tests result in a few words, for messages to the agent and the timeline."""
+    kind, count = progress
+    if kind == 0:
+        return "all tests passing"
+    if count == 0:
+        return "a test file that cannot load" if kind == 2 else "only a later check failing"
+    what = "compile error" if kind == 2 else "failing test"
+    return f"{count} {what}{'' if count == 1 else 's'}"
+
+
 def describe(progress: Progress) -> str:
     if progress is None:
         return "no run_tests had run yet"
-    kind, count = progress
-    if kind == 0:
+    if progress[0] == 0:
         return "run_tests passed"
-    what = "compile errors" if kind == 2 else "failing tests"
-    return f"the last run_tests before it was replaced reported {count} {what}"
+    return f"the last run_tests before it was replaced reported {result_text(progress)}"
 
 
 def _key(text: str) -> str:

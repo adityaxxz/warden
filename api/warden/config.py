@@ -117,6 +117,13 @@ class Settings(BaseSettings):
     agent_step_grant: int = 10
     # 60, not 100 (developer, 2026-12-17): a grown job uses ~70 requests, a fixed 40-step job ~45.
     agent_step_ceiling: int = 60
+    # D-59: put the job's best files back after this many run_tests results in a row that are worse
+    # than the best one (0: never). Replayed over 63 past runs: 3 never undid a run that went on
+    # to improve; 2 would have undone the only chokidar run that passed.
+    agent_rollback_after: int = 3
+    # D-59: how often finish(failed) is sent back while many steps are left (0: never). The second
+    # time only if the agent edited something after the first.
+    agent_give_up_holds: int = 2
     # D-37 item phase (Warden walks the work order group by group before the loop). Off by
     # default (D-39): live runs 13, 14, 16, 17 scored below the plain loop with Flash-Lite.
     upgrade_item_phase: bool = False

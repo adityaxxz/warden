@@ -793,6 +793,141 @@ def small_budget(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
 
 
+# --- D-59: best result, rollback, held give-ups --------------------------------------------------
+
+
+def _write(call_id: str, n: int, content: str) -> LLMResponse:
+    return tool_reply("write_file", call_id, path=f"src/n{n}.ts", content=content)
+
+
+def _delivering(**kw: Any) -> AgentTask:
+    return _task(progress_guard=True, deliver=True, **kw)
+
+
+def _all_text(req: LLMRequest) -> str:
+    return "\n".join(str(m.content) for m in req.messages)
+
+
+def test_three_worse_results_in_a_row_bring_the_best_files_back(
+    use_script: Callable[[Script], FakeLLM],
+) -> None:
+    repo = _three_files()
+    fake = use_script(
+        [
+            tool_reply("run_tests", "t0"),  # 3 failing
+            _write("w1", 0, FIXED),
+            _write("w2", 1, FIXED),
+            tool_reply("run_tests", "t1"),  # 1 failing: the best
+            _write("w3", 0, "broken again"),
+            tool_reply("run_tests", "t2"),  # 2 failing: worse, once
+            _write("w4", 1, "this one too"),
+            tool_reply("run_tests", "t3"),  # 3: twice
+            _write("w5", 1, "still wrong"),
+            tool_reply("run_tests", "t4"),  # 3: three times, so back to 1 failing
+            _write("w6", 2, FIXED),
+            tool_reply("run_tests", "t5"),  # built on the best files: passes
+            tool_reply("finish", "f", status="succeeded", summary="fixed"),
+        ]
+    )
+    job_id, result = _start(_delivering(), repo)
+    assert result.status == "succeeded", result.reason
+    assert all(repo.files[f"src/n{n}.ts"] == FIXED for n in range(3))
+
+    shown = _tool_messages(fake.requests[-1])
+    assert "your best result so far, 1 failing test (before: 3 failing tests)" in shown[3]
+    assert "worse than step 4, which had 1 failing test; now 2 failing tests" in shown[5]
+    back = shown[9]
+    assert "3 test runs in a row were worse than your best" in back and "to step 4" in back
+    assert "+broken again" in back  # what was undone, so it is not tried again as it was
+    rows = [r for r in list_audit(job_id) if r.action == "rolled_back"]
+    assert len(rows) == 1 and "src/n0.ts, src/n1.ts" in (rows[0].result or "")
+
+
+def test_two_worse_results_are_left_alone(use_script: Callable[[Script], FakeLLM]) -> None:
+    # the only chokidar run that passed got worse twice first (compile errors 1, then 6)
+    fake = use_script(
+        [
+            tool_reply("run_tests", "t0"),
+            _write("w1", 0, FIXED),
+            tool_reply("run_tests", "t1"),  # 2 failing: the best
+            _write("w2", 0, "halfway"),
+            tool_reply("run_tests", "t2"),  # 3: worse
+            tool_reply("search_code", "s", query="x"),
+            _write("w3", 1, "halfway"),
+            tool_reply("run_tests", "t3"),  # 3: worse again
+            *[_write(f"w{4 + n}", n, FIXED) for n in range(3)],
+            tool_reply("run_tests", "t4"),  # passes
+            tool_reply("finish", "f", status="succeeded", summary="fixed"),
+        ]
+    )
+    job_id, result = _start(_delivering(), _three_files())
+    assert result.status == "succeeded"
+    assert not [r for r in list_audit(job_id) if r.action == "rolled_back"]
+    assert "put the files back" not in _all_text(fake.requests[-1])
+
+
+def test_an_early_give_up_is_sent_back_with_the_best_files(
+    use_script: Callable[[Script], FakeLLM],
+) -> None:
+    repo = _three_files()
+    fake = use_script(
+        [
+            tool_reply("run_tests", "t0"),
+            _write("w1", 0, FIXED),
+            tool_reply("run_tests", "t1"),  # 2 failing: the best
+            _write("w2", 0, BROKEN),  # throws the good edit away
+            tool_reply("run_tests", "t2"),  # 3 failing again
+            tool_reply("finish", "f1", status="failed", summary="the map call moved"),
+            _write("w3", 1, FIXED),  # an untested edit may be the fix: it stays
+            tool_reply("finish", "f2", status="failed", summary="still stuck"),
+            tool_reply("finish", "f3", status="failed", summary="cannot be done"),  # taken
+        ]
+    )
+    job_id, result = _start(_delivering(), repo)
+    assert result.status == "failed" and result.reason == "agent gave up: cannot be done"
+    first = _tool_messages(fake.requests[6])[-1]
+    assert first.startswith(
+        'error: not finished: 44 steps are left. You wrote: "the map call moved"'
+    )
+    assert "no silenced type errors, no edited tests" in first
+    assert "to step 3, your best result (2 failing tests)" in first
+    assert "Files put back: src/n0.ts." in first
+    assert repo.files["src/n0.ts"] == FIXED  # the good edit is back
+    second = _tool_messages(fake.requests[8])[-1]
+    assert "Your latest edits are not tested yet: run_tests first." in second
+    assert repo.files["src/n1.ts"] == FIXED
+    actions = [r.action for r in list_audit(job_id)]
+    assert actions.count("give_up_held") == 2 and actions.count("rolled_back") == 1
+    assert actions.count("finish") == 1
+
+
+def test_a_second_give_up_without_a_new_edit_is_taken(
+    use_script: Callable[[Script], FakeLLM],
+) -> None:
+    use_script(
+        [
+            tool_reply("run_tests", "t0"),
+            tool_reply("finish", "f1", status="failed", summary="no idea"),
+            tool_reply("search_code", "s", query="x"),
+            tool_reply("finish", "f2", status="failed", summary="still no idea"),
+        ]
+    )
+    job_id, result = _start(_delivering(), _three_files())
+    assert result.reason == "agent gave up: still no idea"
+    assert [r.action for r in list_audit(job_id)].count("give_up_held") == 1
+
+
+@pytest.mark.parametrize("overrides", [{"max_steps": 9}, {"deliver": False}])
+def test_a_give_up_is_taken_near_the_step_cap_and_on_other_jobs(
+    use_script: Callable[[Script], FakeLLM], overrides: dict[str, Any]
+) -> None:
+    use_script([tool_reply("finish", "f1", status="failed", summary="stop")])
+    task = _task(**({"progress_guard": True, "deliver": True} | overrides))
+    job_id, result = _start(task, _three_files())
+    assert result.reason == "agent gave up: stop"
+    assert [r.action for r in list_audit(job_id)] == ["finish"]
+
+
 def _fix_one_at_a_time() -> Script:
     script: Script = [tool_reply("run_tests", "t0")]  # step 1: 3 failed
     for i in range(3):  # steps 2-7: fix one file, run the tests (2, 1, 0 failed)

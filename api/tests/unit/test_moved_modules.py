@@ -283,6 +283,38 @@ def test_run_progress_orders_compile_errors_before_failing_tests_before_a_pass()
     assert tests_fail is not None and one_error is not None and tests_fail < one_error
 
 
+def test_run_progress_counts_failing_tests_not_failing_files() -> None:
+    """Practice runs, 2026-12-23: Jest and Vitest print the number of failing files first, so 4 and
+    2 failing tests looked the same and partial progress earned nothing."""
+
+    def jest(failed: int, passed: int) -> str:
+        return (
+            "FAILED (exit code 1)\nFAIL test/cli.e2e.test.ts (41.6 s)\n"
+            "Test Suites: 1 failed, 3 passed, 4 total\n"
+            f"Tests:       {failed} failed, 1 skipped, {passed} passed, 10 total\nTime: 42 s"
+        )
+
+    def vitest(failed: int) -> str:
+        return (
+            "FAILED (exit code 1)\n Test Files  1 failed | 3 passed (4)\n"
+            f"      Tests  {failed} failed | {10 - failed} passed (10)\n"
+        )
+
+    assert run_progress(jest(4, 5)) == (1, 4) and run_progress(jest(2, 7)) == (1, 2)
+    assert run_progress(vitest(4)) == (1, 4) and run_progress(vitest(2)) == (1, 2)
+    assert run_progress("FAILED (exit code 1)\n# tests 9\n# pass 6\n# fail 3\n") == (1, 3)
+    # a test file that cannot load hides its tests: worse than any failing test, better than a
+    # compile error, and never "fewer failures"
+    unloaded = (
+        "Test suite failed to run\nTest Suites: 1 failed, 1 passed\nTests:  1 failed, 3 passed"
+    )
+    assert run_progress("FAILED (exit code 1)\n" + unloaded) == (2, 0)
+    none_ran = "FAILED (exit code 1)\nTest Suites: 1 failed, 1 total\nTests:       0 total"
+    assert run_progress(none_ran) == (2, 0)
+    ranks = [(1, 30), (2, 0), (2, 1)]
+    assert sorted(ranks) == ranks
+
+
 def test_member_hints_render_closest_names_full_lists_and_lost_names() -> None:
     hints = [
         MemberHint(

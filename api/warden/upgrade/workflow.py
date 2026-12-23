@@ -37,6 +37,7 @@ from warden.tools.github import BRANCH_PREFIX, UpgradeBackend, UpgradeTarget
 from warden.tools.sandbox import CodemodRun, RepoSpec, SandboxBackend
 from warden.tools.specs import parse_args
 from warden.upgrade.advisor import plan_note, plan_request
+from warden.upgrade.changes import changes_summary, render_changes
 from warden.upgrade.codemods import codemod_for
 from warden.upgrade.guides import load_guides, parse_changes
 from warden.upgrade.notes import extract_dependabot_notes, extract_release_notes
@@ -51,7 +52,7 @@ from warden.upgrade.snapshot import (
     source_literals,
 )
 from warden.upgrade.trigger import bot_of, changes_of, major_targets, parse_bot_pr
-from warden.upgrade.usage import render_usage, summary
+from warden.upgrade.usage import UsageFacts, render_usage, summary, used_names
 from warden.upgrade.workorder import build_work_order
 
 log = logging.getLogger(__name__)
@@ -661,9 +662,11 @@ def knowledge_step() -> dict[str, Any]:
 
 
 def usage_map(job_id: str, backend: UpgradeBackend) -> str:
-    """D-58: the brief's list of places that use the upgraded packages. Part of knowledge_step, so
-    it is recorded once. A help, never a blocker."""
+    """D-58: the brief's list of places that use the upgraded packages, after what changed in the
+    packages themselves (D-59). Part of knowledge_step, so it is recorded once. A help, never a
+    blocker."""
     packages = list(backend.target.packages)
+    facts = UsageFacts()
     try:
         facts = backend.workspace.usage(packages)
         text, result = render_usage(facts, packages), summary(facts)
@@ -679,7 +682,22 @@ def usage_map(job_id: str, backend: UpgradeBackend) -> str:
         result=result[:500],
         call_key=f"{job_id}:0:usage",
     )
-    return text
+    try:
+        changes = backend.workspace.package_changes(packages, used_names(facts))
+        what, result = render_changes(changes), changes_summary(changes)
+    except Exception as e:
+        log.warning("package changes failed", extra={"error": f"{type(e).__name__}: {e}"[:200]})
+        what, result = "", f"skipped: {type(e).__name__}: {e}"
+    write_audit(
+        job_id=job_id,
+        step=0,
+        actor="system",
+        action="package_changes",
+        args={"packages": packages},
+        result=result[:500],
+        call_key=f"{job_id}:0:package_changes",
+    )
+    return "\n\n".join(part for part in (what, text) if part)
 
 
 ITEM_PHASE_NOTE = (

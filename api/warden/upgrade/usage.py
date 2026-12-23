@@ -37,8 +37,10 @@ const packages = JSON.parse(process.argv[2] || "[]").map((p) =>
 const CONFIG = new RegExp("^(package\\.json|tsconfig.*\\.json|\\.(babelrc|mocharc|swcrc).*|" +
   "(jest|vitest|vite|babel|webpack|rollup|tsup|esbuild)\\.(config|setup)\\..+)$");
 const configs = fs.readdirSync(".").filter((f) => CONFIG.test(f)).sort();
+const used = new Map();  // "path name" -> [import path, exported name]
 const done = (analysed, sites, code, sizes) => {
-  process.stdout.write(JSON.stringify({ analysed, sites, code, sizes, configs }));
+  const names = [...used.values()];
+  process.stdout.write(JSON.stringify({ analysed, sites, code, sizes, configs, names }));
 };
 
 if (!ts) done(false, [], {}, {}); else {
@@ -83,7 +85,9 @@ function around(node) {
 }
 
 const names = new Map();  // identifier text -> nodes, over the project's own files
-const bindings = [];  // {node, name}: names the package's imports bring in
+const bindings = [];  // names the package's imports bring in
+const whole = new Map();  // of these, the ones that stand for a whole module
+const use = (spec, name) => used.set(spec + " " + name, [spec, name]);
 const sites = [], placed = new Set();
 function add(kind, node, name, via) {
   const sf = node.getSourceFile(), file = rel(sf.fileName);
@@ -106,10 +110,19 @@ function visit(node) {
       fromPackage(node.moduleSpecifier.text)) {
     add("import", node, node.moduleSpecifier.text, "");
     const c = node.importClause;
-    if (c && c.name) bind(c.name);
+    const spec = node.moduleSpecifier.text;
+    if (c && c.name) {
+      bind(c.name);
+      whole.set(c.name, spec);
+    }
     if (c && c.namedBindings) {
-      if (ts.isNamespaceImport(c.namedBindings)) bind(c.namedBindings.name);
-      else for (const e of c.namedBindings.elements) bind(e.name);
+      if (ts.isNamespaceImport(c.namedBindings)) {
+        bind(c.namedBindings.name);
+        whole.set(c.namedBindings.name, spec);
+      } else for (const e of c.namedBindings.elements) {
+        bind(e.name);
+        use(spec, (e.propertyName || e.name).text);
+      }
     }
   } else if (ts.isImportEqualsDeclaration(node) &&
       ts.isExternalModuleReference(node.moduleReference) &&
@@ -183,6 +196,11 @@ for (const b of bindings) {
   for (const id of names.get(b.text) || []) {
     if (!isUse(id, b, symbol)) continue;
     add("use", id, b.text, "");
+    const outer = id.parent;
+    if (whole.has(b) && ts.isPropertyAccessExpression(outer) && outer.expression === id)
+      use(whole.get(b), outer.name.text);
+    if (whole.has(b) && ts.isQualifiedName(outer) && outer.left === id)
+      use(whole.get(b), outer.right.text);
     let e = id;
     while (e.parent && ts.isPropertyAccessExpression(e.parent) && e.parent.expression === e)
       e = e.parent;
@@ -253,6 +271,7 @@ class UsageFacts(BaseModel):
     code: dict[str, dict[int, str]] = {}  # file -> line number -> text
     sizes: dict[str, int] = {}  # file -> number of lines
     configs: list[str] = []  # build and test configuration files at the repo root
+    names: list[tuple[str, str]] = []  # (import path, exported name) the project uses
 
 
 @dataclass
@@ -338,6 +357,15 @@ def render_usage(facts: UsageFacts, packages: list[str], budget: int = USAGE_CHA
         more = f" and {len(places) - MAX_ALSO} more" if len(places) > MAX_ALSO else ""
         out.append("\nAlso, not shown for space: " + ", ".join(places[:MAX_ALSO]) + more)
     return "\n".join(out) + configs
+
+
+def used_names(facts: UsageFacts) -> dict[str, list[str]]:
+    """{import path: exported names the project uses from it}, for comparing how the old and the
+    new version declare them (D-59)."""
+    out: dict[str, set[str]] = {}
+    for spec, name in facts.names:
+        out.setdefault(spec, set()).add(name)
+    return {spec: sorted(names) for spec, names in sorted(out.items())}
 
 
 def summary(facts: UsageFacts) -> str:

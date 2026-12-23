@@ -151,6 +151,12 @@ export function describe(a: AuditRow): Event {
       return { title: "Built the work order from the migration guide", detail: firstLine(text), kind: "info", key: false };
     case "usage":
       return { title: "Mapped where the project uses the package", detail: firstLine(text), kind: "info", key: false };
+    case "package_changes":
+      return { title: "Compared the old and new version of the package", detail: firstLine(text), kind: "info", key: false };
+    case "rolled_back":
+      return { title: "Went back to the best version so far", detail: firstLine(text), kind: "warn", key: true };
+    case "give_up_held":
+      return { title: "Asked the agent to keep trying", detail: firstLine(text), kind: "info", key: true };
     case "repeat_skipped":
       return { title: "Skipped a repeated call", detail: firstLine(text), kind: "quiet", key: false, routine: { verb: "Skipped", noun: "repeated call" } };
     default:

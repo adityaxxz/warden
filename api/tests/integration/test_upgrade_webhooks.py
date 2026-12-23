@@ -119,6 +119,7 @@ class World:
 def world(dbos_runtime: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", SECRET)
     monkeypatch.setenv("REPO_ALLOWLIST", REPO)
+    monkeypatch.setenv("AGENT_GIVE_UP_HOLDS", "0")  # most scripts end with one finish(failed)
     get_settings.cache_clear()
     real_build = upgrade.build_task
 
@@ -898,6 +899,84 @@ def test_the_usage_map_reaches_the_brief_without_a_guide_or_a_compile_error(worl
     assert "    1| for (const issue of err.errors) {}" in brief
     row = next(r for r in list_audit(world.job_id) if r.action == "usage")
     assert row.actor == "system" and (row.result or "").startswith("1 uses in 1 files")
+
+
+# --- D-59: undeclared packages, what changed in the package --------------------------------------
+
+
+def test_a_push_waits_until_a_newly_imported_package_is_declared(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Practice run of 2026-12-23: a fix passed tests and CI and crashed for anyone who installed
+    the project, because it required a package only a development tool brought in."""
+    monkeypatch.setenv("CI_START_GRACE_S", "1")
+    get_settings.cache_clear()
+    world.sandbox.hoisted = {"globlib": "3.1.2", "zod": "4.0.0"}
+    code = "import {z} from 'zod';\nconst glob = require('globlib');\nx = err.issues\n"
+    manifest = '{"name": "demo", "dependencies": {"zod": "^4.0.0", "globlib": "^3.1.2"}}'
+    world.github.files[world.sha] = {
+        "package.json": '{"name": "demo", "dependencies": {"zod": "^4.0.0"}}'
+    }
+    fake = _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content=code),
+            tool_reply("run_tests", "t1"),
+            tool_reply("git_push", "c2", branch=BRANCH),  # refused
+            tool_reply("write_file", "c3", path="package.json", content=manifest),
+            tool_reply("run_tests", "t2"),
+            tool_reply("git_push", "c4", branch=BRANCH),
+            tool_reply("wait_for_ci", "c5", branch=BRANCH),
+            tool_reply("open_pr", "c6", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c7", status="succeeded", summary="fixed"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "succeeded"
+    refused = [str(m.content) for m in fake.requests[3].messages if m.role == "tool"][-1]
+    assert refused.startswith("error: not pushed: the code now imports packages")
+    assert 'src/errors.ts imports globlib: add "globlib": "^3.1.2"' in refused
+    assert "zod" not in refused.split("normally:")[1].split("Either")[0]  # listed already
+    pushes = [r for r in list_audit(world.job_id) if r.action == "git_push"]
+    assert [(p.result or "")[:5] for p in pushes] == ["error", "ok: p"]
+
+
+def test_what_changed_in_the_package_comes_before_the_usage_map(world: World) -> None:
+    world.sandbox.usage = {
+        "analysed": True,
+        "sites": [],
+        "configs": ["package.json"],
+        "names": [["zod", "ZodError"], ["zod/lib", "util"], ["zod", "ZodError"]],
+    }
+    world.sandbox.package_changes = {
+        "runner": "jest",
+        "packages": [
+            {
+                "package": "zod",
+                "old_version": "3.25.0",
+                "version": "4.0.0",
+                "load": "none",
+                "old_load": "commonjs",
+                "used_gone": ["ZodError"],
+                "exports_gone": ["ZodError"],
+            }
+        ],
+    }
+    fake = _script([tool_reply("finish", "c1", status="failed", summary="stopped")])
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "failed"
+    assert world.sandbox.changes_requests == [
+        {
+            "packages": ["zod"],
+            "names": {"zod": ["ZodError"], "zod/lib": ["util"]},
+            "old": "/home/user/old",
+        }
+    ]
+    brief = str(fake.requests[0].messages[1].content)
+    assert "zod 3.25.0 to 4.0.0:" in brief
+    assert "no entry point for require() (the old version did)" in brief
+    assert brief.index("What changed in the package itself") < brief.index("imports zod directly")
+    row = next(r for r in list_audit(world.job_id) if r.action == "package_changes")
+    assert (row.result or "").startswith("zod 3.25.0 -> 4.0.0: require finds none (was commonjs)")
 
 
 # --- D-36: codemod rewrites in the work order, the push hold, silencing edits ---------------------

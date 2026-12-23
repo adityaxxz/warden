@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Literal, TypeVar
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 from warden.config import Settings, get_settings
 from warden.db import sandbox as db
@@ -44,6 +44,7 @@ from warden.tools.specs import (
     SearchCodeArgs,
     WriteFileArgs,
 )
+from warden.upgrade.changes import CHANGES, ChangeFacts, parse_changes_facts
 from warden.upgrade.imports import ENSURE_TS, RESOLVER, ImportFacts, parse_facts
 from warden.upgrade.members import MEMBERS, parse_hints, render_hints, wanted
 from warden.upgrade.snapshot import OUT_FILE, PROBE_DIR, RECORDER, RUN_COMMAND, RUNNER
@@ -64,6 +65,8 @@ RESOLVE_SCRIPT = "/tmp/warden-resolve.cjs"  # noqa: S108 (a path in the sandbox)
 MEMBERS_SCRIPT = "/tmp/warden-members.cjs"  # noqa: S108
 # D-58 usage map, same place
 USAGE_SCRIPT = "/tmp/warden-usage.cjs"  # noqa: S108
+# D-59 package changes, same place
+CHANGES_SCRIPT = "/tmp/warden-changes.cjs"  # noqa: S108
 
 
 def _script_path(base: str, script: str) -> str:
@@ -94,6 +97,7 @@ def _run_script(
     return out
 
 
+_VERSIONS = TypeAdapter(dict[str, str])
 _SEP = "@@WARDEN-LINE@@"
 _IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]{0,80}")
 _PACKAGE = re.compile(r"(@[a-z0-9][\w.-]*/)?[a-z0-9][\w.-]*")
@@ -671,6 +675,20 @@ class SandboxBackend:
 
         return self._call(run)
 
+    def installed_versions(self, packages: list[str]) -> dict[str, str]:
+        """{package: version} for those of `packages` that sit in the project's node_modules."""
+        names = [p for p in packages if _PACKAGE.fullmatch(p)]
+        if not names:
+            return {}
+        script = (
+            "const o={};for(const n of process.argv.slice(1)){try{o[n]=JSON.parse(require('fs')"
+            ".readFileSync('node_modules/'+n+'/package.json','utf8')).version||''}catch(e){}}"
+            "process.stdout.write(JSON.stringify(o))"
+        )
+        cmd = f"node -e {shlex.quote(script)} {shlex.join(names)}"
+        out = self._call(lambda h: h.run(cmd, cwd=REPO_DIR, timeout_s=30))
+        return _VERSIONS.validate_json(out.stdout) if out.exit_code == 0 else {}
+
     def usage(self, packages: list[str]) -> UsageFacts:
         """D-58: where the project uses the upgraded packages, one step out included (the
         project's own TypeScript follows the names; see `warden.upgrade.usage.USAGE`)."""
@@ -684,6 +702,23 @@ class SandboxBackend:
             if out.exit_code != 0:
                 raise ToolError("the usage analysis failed: " + output_tail(out.stderr)[-300:])
             return parse_usage(out.stdout)
+
+        return self._call(run)
+
+    def package_changes(self, packages: list[str], names: dict[str, list[str]]) -> ChangeFacts:
+        """D-59: what differs between the installed old version (beside the repo since the
+        behaviour snapshot; without it only the new version is described) and the new one."""
+
+        def run(h: SandboxHandle) -> ChangeFacts:
+            dep = self._install(h)
+            if dep.exit_code != 0:
+                raise ToolError("dependencies did not install: " + output_tail(dep.stderr)[-300:])
+            h.run(ENSURE_TS, cwd=REPO_DIR, timeout_s=180)
+            arg = {"packages": packages, "names": names, "old": OLD_DIR}
+            out = _run_script(h, CHANGES_SCRIPT, CHANGES, arg, 120)
+            if out.exit_code != 0:
+                raise ToolError("the comparison failed: " + output_tail(out.stderr)[-300:])
+            return parse_changes_facts(out.stdout)
 
         return self._call(run)
 

@@ -143,6 +143,15 @@ class FakeRepo:
         except ToolError as e:
             return ToolResult(ok=False, output=str(e))
 
+    # --- D-59: put earlier files back --------------------------------------------------------
+
+    def written_files(self) -> dict[str, str]:
+        start = self.branches[self.default_branch]
+        return {p: c for p, c in self.files.items() if start.get(p) != c}
+
+    def rewind(self, files: dict[str, str]) -> None:
+        self.files = dict(self.branches[self.default_branch]) | files
+
     # --- read-only and workspace tools ------------------------------------------------------
 
     def _read_file(self, a: ReadFileArgs) -> str:

@@ -30,6 +30,7 @@ from warden.integrations.github_app import GitHubError, RepoClient
 from warden.observability.audit import list_audit
 from warden.policy.evaluator import FILE_WRITE_TOOLS
 from warden.tools.base import ToolError, ToolResult, job_stats
+from warden.tools.declared import refusal, undeclared
 from warden.tools.sandbox import SandboxBackend
 from warden.tools.specs import (
     CHECK_BEHAVIOUR,
@@ -134,6 +135,12 @@ class UpgradeBackend:
                 self.job_id, json.dumps(workspace_db.workspace_files(self.job_id))
             )
         return result
+
+    def written_files(self) -> dict[str, str]:
+        return workspace_db.workspace_files(self.job_id)
+
+    def rewind(self, files: dict[str, str]) -> None:
+        self.workspace.restore(files)
 
     def restore_green(self) -> int:
         row = upgrade_db.get_upgrade_job(self.job_id)
@@ -276,6 +283,8 @@ class UpgradeBackend:
         files = workspace_db.workspace_files(self.job_id)
         if not files:
             raise ToolError("nothing to push: no files have been written in this job")
+        if self.workspace.edit_checks and (why := self._undeclared(files)):
+            raise ToolError(why)
         gh = self.github
         tree = gh.create_tree(
             gh.commit_tree(self.target.head_sha),
@@ -308,6 +317,24 @@ class UpgradeBackend:
             output=f"pushed {len(files)} changed files to {branch} at {sha[:12]}. "
             f"Call wait_for_ci with branch {branch} to get the CI result.",
         )
+
+    def _undeclared(self, files: dict[str, str]) -> str:
+        """D-59: why the push must wait for package.json, or "". A check that cannot run (GitHub or
+        the sandbox unreachable) never blocks a push."""
+
+        def original(path: str) -> str:
+            return self.github.file_text(path, self.target.head_sha) or ""
+
+        try:
+            found = undeclared(files, original, original)
+            installed = self.workspace.installed_versions(list(found)) if found else {}
+        except Exception as e:
+            log.warning(
+                "undeclared-package check failed", extra={"error": f"{type(e).__name__}: {e}"[:200]}
+            )
+            return ""
+        hits = {n: (found[n], v) for n, v in installed.items() if v}
+        return refusal(hits) if hits else ""
 
     def _open_pr(self, a: OpenPrArgs) -> ToolResult:
         branch = _branch(a.branch)
