@@ -69,3 +69,35 @@ h3 {
     cursor: not-allowed;
   }
 }
+
+/* Landing page motion (the hero's job log only). CSS only, so it works without JavaScript; visitors who ask for reduced
+ * motion get the finished state (globals at the end of this block). */
+
+/* The hero's job log: one line more per step, held, then the loop restarts. */
+@keyframes job-log-reveal {
+  0% {
+    clip-path: inset(0 0 100% 0);
+  }
+  60%,
+  100% {
+    clip-path: inset(0 0 0 0);
+  }
+}
+.job-log-reveal {
+  animation: job-log-reveal 12s steps(9, end) infinite;
+}
+@keyframes job-log-blink {
+  50% {
+    opacity: 0;
+  }
+}
+.job-log-cursor {
+  animation: job-log-blink 1.1s steps(1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .job-log-reveal,
+  .job-log-cursor {
+    animation: none;
+  }
+}
