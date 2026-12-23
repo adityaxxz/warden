@@ -23,6 +23,7 @@ from warden.tools.sandbox import (
     REPO_DIR,
     RESOLVE_SCRIPT,
     TEST_COMMAND,
+    USAGE_SCRIPT,
 )
 from warden.upgrade.snapshot import OUT_FILE, PROBE_DIR, TSX
 
@@ -230,6 +231,11 @@ class FakeSandbox:
         if MEMBERS_SCRIPT.removesuffix(".cjs") in cmd:  # D-53: member and name hints
             self.provider.member_runs += 1
             return CommandOutput(0, json.dumps(self.provider.member_hints or []), "")
+        if USAGE_SCRIPT.removesuffix(".cjs") in cmd:  # D-58: the usage map
+            self.provider.usage_requests.append(json.loads(shlex.split(cmd)[-1]))
+            if self.provider.usage is None:
+                return CommandOutput(1, "", "fake sandbox: no usage facts")
+            return CommandOutput(0, json.dumps(self.provider.usage), "")
         if RESOLVE_SCRIPT.removesuffix(".cjs") in cmd:  # D-51: the import resolver
             requests = json.loads(shlex.split(cmd)[-1])  # the JSON argument
             self.provider.resolver_requests.append(requests)
@@ -316,6 +322,9 @@ class FakeProvider:
     # D-53: what the member-hint script reports after a failing compile, and how often it ran
     member_hints: list[dict[str, object]] | None = None
     member_runs: int = 0
+    # D-58: what the usage script reports (None: it fails), and the packages it was asked about
+    usage: dict[str, object] | None = None
+    usage_requests: list[list[str]] = field(default_factory=list[list[str]])
     # D-56: what the project's formatters turn a file into, which of them the project configures
     # (the command's output), and the file lists they ran on
     formatted: dict[str, str] = field(default_factory=dict[str, str])

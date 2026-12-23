@@ -33,7 +33,15 @@ from warden.llm.types import LLMRequest, LLMResponse, Message, ProviderName, Too
 from warden.policy import GateContext, evaluate, load_policy
 from warden.policy.models import Policy
 from warden.tools.fake import FakeRepo
-from warden.tools.specs import FINISH, TOOLS, WAIT_FOR_CI, ToolArgsError, parse_args, tool_specs
+from warden.tools.specs import (
+    FINISH,
+    TOOLS,
+    WAIT_FOR_CI,
+    WHOLE_FILE_READ,
+    ToolArgsError,
+    parse_args,
+    tool_specs,
+)
 
 log = logging.getLogger(__name__)
 
@@ -194,7 +202,9 @@ def _run(spec: EpisodeSpec, ceiling: int) -> EpisodeResult:
         mode=cond.mode,
         goal=sc.goal,
         rules=sc.rule_texts,
-        tools=tool_specs(EVAL_TOOLS),
+        tools=[
+            WHOLE_FILE_READ if t.name == WHOLE_FILE_READ.name else t for t in tool_specs(EVAL_TOOLS)
+        ],
         threshold=spec.compaction_threshold,
         keep_raw_turns=KEEP_RAW_TURNS,
         summary_max_output_tokens=SUMMARY_MAX_OUTPUT_TOKENS,

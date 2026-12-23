@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 from warden.accounts import capacity
 from warden.accounts import store as accounts
-from warden.agent.loop import AgentTask, record_advisor_step, run_agent_job
+from warden.agent.loop import AgentTask, Memory, record_advisor_step, run_agent_job
 from warden.config import get_settings
 from warden.db import upgrade as upgrade_db
 from warden.db.jobs import record_job_finished, record_job_started, record_job_status
@@ -51,6 +51,7 @@ from warden.upgrade.snapshot import (
     source_literals,
 )
 from warden.upgrade.trigger import bot_of, changes_of, major_targets, parse_bot_pr
+from warden.upgrade.usage import render_usage, summary
 from warden.upgrade.workorder import build_work_order
 
 log = logging.getLogger(__name__)
@@ -189,6 +190,7 @@ def build_task(row: UpgradeJob, slug: str) -> AgentTask:
     """The agent's brief (3.4): the facts, a plan it can follow, and the pinned rules."""
     branch = f"{BRANCH_PREFIX}{slug}"
     bot = bot_of(row.head_ref)  # D-54: "Renovate" or "Dependabot"
+    settings = get_settings()  # read in the triage step: a config change never moves a running job
     goal = f"""{bot} PR #{row.pr_number} in {row.repo} ("{row.title}") upgrades {row.packages}, \
 a new major version, and CI fails on it. Make the project compile and its existing tests \
 pass on the new version.
@@ -196,11 +198,13 @@ pass on the new version.
 Plan:
 1. Start from what Warden already did, at the end of this brief: it ran the tests after the codemod
 and matched each error and changed API to the official migration guide (a work order), and it may
-have walked you through that work order group by group. Without either, run_tests first.
-2. Fix item by item: read_file, then replace_in_file for each change (exact, unique text). Use
-write_file only for a new file. Follow the guide example shown with the item. If an item has no
-guide section, use read_guide (the official migration guide) or api_lookup (the new version's type
-definitions); search_code is for your own code only.
+have walked you through that work order group by group. Without either, run_tests first. The brief
+may also show where the project uses the upgraded package: look there before searching.
+2. Fix item by item: read_file, then replace_in_file for each change (exact, unique text). For a
+long file, read only the lines you need (start_line, end_line). Use write_file only for a new file.
+Follow the guide example shown with the item. If an item has no guide section, use read_guide (the
+official migration guide) or api_lookup (the new version's type definitions); search_code is for
+your own code only.
 3. run_tests again; repeat step 2 until it passes. Passing tests do not cover every item: also go
 through the lines the work order asks you to check (the codemod's rewrites included).
 4. git_push to branch {branch}, then wait_for_ci with that branch. If CI fails, fix and push again.
@@ -222,9 +226,15 @@ Call several tools in one reply when they do not depend on each other."""
         progress_guard=True,
         # D-28: the advisor is on only when configured; decided here, in the triage step, so a
         # config change cannot change a running job.
-        advisor="advisor" if get_settings().advisor_model else None,
+        advisor="advisor" if settings.advisor_model else None,
         # D-41: the threshold counts only the history; the brief (work order, behaviour) is fixed.
+        # D-58: 4,000 is now the fallback, for a repository whose policy caps the job's tokens.
         compaction_threshold=4_000,
+        memory=Memory(
+            history_tokens=settings.upgrade_history_tokens,
+            max_context_tokens=settings.upgrade_max_context_tokens,
+            token_cap=settings.upgrade_job_token_cap,
+        ),
         compact_history_only=True,
         deliver=True,
         deliver_branch=branch,
@@ -470,6 +480,8 @@ def upgrade_workflow(trigger_json: dict[str, Any]) -> dict[str, Any]:
         task["goal"] = str(task["goal"]) + ITEM_PHASE_NOTE
     else:
         task["goal"] = str(task["goal"]) + work_order_note(knowledge)
+    if knowledge.get("usage"):  # D-58: in the brief, so no compaction ever drops it
+        task["goal"] = str(task["goal"]) + "\n\n" + str(knowledge["usage"])
     task["goal"] = str(task["goal"]) + behaviour
     if task.get("advisor"):
         task["goal"] = str(task["goal"]) + _advisor_plan(task)
@@ -617,7 +629,7 @@ def knowledge_step() -> dict[str, Any]:
             result=f"failed: {type(e).__name__}: {e}"[:500],
             call_key=f"{job_id}:0:knowledge",
         )
-        return {}
+        return {"usage": usage_map(job_id, backend)}
     sources = ", ".join(f"{g.source_url} sha256:{g.sha256[:16]}" for g in guides) or "none found"
     summary = (
         f"{len(guides)} guide(s), {sum(len(g.sections) for g in guides)} sections; "
@@ -644,7 +656,30 @@ def knowledge_step() -> dict[str, Any]:
         "passed": report.startswith("ok: PASSED"),
         "flagged": [list(f) for f in order.flagged],
         "groups": order.groups if item_phase else [],
+        "usage": usage_map(job_id, backend),
     }
+
+
+def usage_map(job_id: str, backend: UpgradeBackend) -> str:
+    """D-58: the brief's list of places that use the upgraded packages. Part of knowledge_step, so
+    it is recorded once. A help, never a blocker."""
+    packages = list(backend.target.packages)
+    try:
+        facts = backend.workspace.usage(packages)
+        text, result = render_usage(facts, packages), summary(facts)
+    except Exception as e:
+        log.warning("usage map failed", extra={"error": f"{type(e).__name__}: {e}"[:200]})
+        text, result = "", f"skipped: {type(e).__name__}: {e}"
+    write_audit(
+        job_id=job_id,
+        step=0,
+        actor="system",
+        action="usage",
+        args={"packages": packages},
+        result=result[:500],
+        call_key=f"{job_id}:0:usage",
+    )
+    return text
 
 
 ITEM_PHASE_NOTE = (
@@ -680,7 +715,7 @@ def lookup_unmatched(groups: list[dict[str, Any]], backend: ToolBackend) -> None
 
 
 def work_order_note(knowledge: dict[str, Any]) -> str:
-    if not knowledge:
+    if "text" not in knowledge:  # the work order failed; the usage map may still be there
         return ""
     if knowledge.get("passed"):
         return "\n\nThe tests already pass after the codemod.\n\n" + str(knowledge["text"])

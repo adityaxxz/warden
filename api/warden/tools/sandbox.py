@@ -37,6 +37,7 @@ from warden.integrations.e2b_sandbox import (
 )
 from warden.tools.base import ToolError, ToolResult
 from warden.tools.edit_checks import check_edit, silencing_message
+from warden.tools.file_view import file_part
 from warden.tools.specs import (
     ReadFileArgs,
     ReplaceInFileArgs,
@@ -46,6 +47,7 @@ from warden.tools.specs import (
 from warden.upgrade.imports import ENSURE_TS, RESOLVER, ImportFacts, parse_facts
 from warden.upgrade.members import MEMBERS, parse_hints, render_hints, wanted
 from warden.upgrade.snapshot import OUT_FILE, PROBE_DIR, RECORDER, RUN_COMMAND, RUNNER
+from warden.upgrade.usage import USAGE, UsageFacts, parse_usage
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -60,6 +62,8 @@ API_LOOKUP_CHARS = 3_500
 RESOLVE_SCRIPT = "/tmp/warden-resolve.cjs"  # noqa: S108 (a path in the sandbox)
 # D-53 member hints, written outside the repo like the resolver
 MEMBERS_SCRIPT = "/tmp/warden-members.cjs"  # noqa: S108
+# D-58 usage map, same place
+USAGE_SCRIPT = "/tmp/warden-usage.cjs"  # noqa: S108
 
 
 def _script_path(base: str, script: str) -> str:
@@ -258,7 +262,7 @@ class SandboxBackend:
 
     def execute(self, name: str, args: BaseModel, idempotency_key: str | None) -> ToolResult:
         handlers: dict[str, Callable[[], str]] = {
-            "read_file": lambda: self._read_file(ReadFileArgs.model_validate(args.model_dump())),
+            "read_file": lambda: self._show_file(ReadFileArgs.model_validate(args.model_dump())),
             "write_file": lambda: self._write_file(WriteFileArgs.model_validate(args.model_dump())),
             "replace_in_file": lambda: self._replace_in_file(
                 ReplaceInFileArgs.model_validate(args.model_dump())
@@ -412,6 +416,11 @@ class SandboxBackend:
             handle.keep_alive(self._settings.sandbox_idle_timeout_s)
 
     # --- tools ------------------------------------------------------------------------------
+
+    def _show_file(self, a: ReadFileArgs) -> str:
+        """The read_file tool: a short file whole, else the lines asked for that fit one result."""
+        text = self._read_file(a)
+        return file_part(text, a, self._settings.agent_tool_output_chars)
 
     def _read_file(self, a: ReadFileArgs) -> str:
         path = safe_path(a.path)
@@ -659,6 +668,22 @@ class SandboxBackend:
             if out.exit_code != 0:
                 raise ToolError("the import resolver failed: " + output_tail(out.stderr)[-300:])
             return parse_facts(out.stdout)
+
+        return self._call(run)
+
+    def usage(self, packages: list[str]) -> UsageFacts:
+        """D-58: where the project uses the upgraded packages, one step out included (the
+        project's own TypeScript follows the names; see `warden.upgrade.usage.USAGE`)."""
+
+        def run(h: SandboxHandle) -> UsageFacts:
+            dep = self._install(h)
+            if dep.exit_code != 0:
+                raise ToolError("dependencies did not install: " + output_tail(dep.stderr)[-300:])
+            h.run(ENSURE_TS, cwd=REPO_DIR, timeout_s=180)
+            out = _run_script(h, USAGE_SCRIPT, USAGE, packages, 120)
+            if out.exit_code != 0:
+                raise ToolError("the usage analysis failed: " + output_tail(out.stderr)[-300:])
+            return parse_usage(out.stdout)
 
         return self._call(run)
 

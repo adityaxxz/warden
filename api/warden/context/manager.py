@@ -138,6 +138,14 @@ class ContextManager:
         recent turns went over the request cap (live run 23)."""
         return self._fit(self._raw_view())
 
+    def in_view(self, index: int) -> bool:
+        """Whether the message at `index` of the history still reaches the model in full (D-58):
+        not folded into the summary, and not cut to fit under the ceiling."""
+        if not self.compacted_upto <= index < len(self.history):
+            return False
+        shown = self.view()
+        return shown[index - len(self.history)].content == self.history[index].content
+
     def _fit(self, view: list[Message]) -> list[Message]:
         if self.ceiling is None:
             return view

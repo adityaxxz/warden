@@ -11,7 +11,13 @@ from fastapi import HTTPException
 
 from warden.accounts import job_routes
 from warden.accounts.tenant import ADMIN
-from warden.agent.loop import AgentResult, AgentTask, agent_workflow
+from warden.agent.loop import (
+    AgentResult,
+    AgentTask,
+    Memory,
+    _Limits,  # pyright: ignore[reportPrivateUsage]
+    agent_workflow,
+)
 from warden.agent.prompt import NUDGE
 from warden.config import get_settings
 from warden.context.manager import SUMMARY_HEADER
@@ -608,7 +614,16 @@ def test_progress_guard_skips_repeats_and_nudges_once_when_stuck(
 
     assert result.status == "succeeded"
     ran = [r.action for r in list_audit(job_id)]
-    assert ran == ["run_tests", "search_code", "read_file", "write_file", "run_tests", "finish"]
+    assert ran == [
+        "run_tests",
+        "search_code",
+        "repeat_skipped",  # D-58: a refused repeat is on the timeline too
+        "read_file",
+        "repeat_skipped",
+        "write_file",
+        "run_tests",
+        "finish",
+    ]
     step3 = _tool_messages(fake.requests[3])[-1]
     assert step3.startswith("error: not run again: you already called search_code")
     assert "at step 2" in step3
@@ -624,6 +639,82 @@ def test_progress_guard_skips_repeats_and_nudges_once_when_stuck(
     assert nudges and nudges[0] == 5  # sent after the 5th idle turn, and only once
     later = fake.requests[-1]
     assert sum("without changing any file" in str(m.content) for m in later.messages) == 1
+
+
+def test_a_file_can_be_read_again_once_its_text_was_compacted_away(
+    use_script: Callable[[Script], FakeLLM],
+) -> None:
+    """D-58, the lockout of warden-eval-inisync (2026-12-22): the history was summarised and the
+    file's text with it, then the guard refused to show the file again: no exact edit possible."""
+    agent = [
+        tool_reply("read_file", "c1", path="src/names.ts"),
+        tool_reply("read_file", "c2", path="src/names.ts"),  # still in front of it: refused
+        tool_reply("read_file", "c3", path="src/big.ts"),
+        tool_reply("search_code", "c4", query="nothing"),
+        tool_reply("read_file", "c5", path="src/names.ts"),  # its text is gone: shown again
+        tool_reply("finish", "c6", status="failed", summary="x"),
+    ]
+    turns = iter(agent)
+
+    def script(req: LLMRequest, _n: int) -> LLMResponse:
+        if not req.tools:  # the summarizer
+            return LLMResponse(
+                provider="fake",
+                model="fake-model",
+                text="The agent read src/names.ts.",
+                usage=Usage(input_tokens=100, output_tokens=10),
+            )
+        return next(turns)
+
+    fake = use_script(script)
+    task = _task(
+        progress_guard=True, compaction_threshold=1_000, compact_history_only=True, keep_raw_turns=1
+    )
+    job_id, result = _start(task, _big_repo())
+
+    assert result.compactions, "the scenario needs a compaction before the third read"
+    before_reread = [r for r in fake.requests if r.tools][4]
+    code = "export const names = (xs)"
+    assert code not in "\n".join(str(m.content) for m in before_reread.messages)
+    assert code in _tool_messages(fake.requests[-1])[-1]  # the file's text is back
+    rows = [(r.action, r.actor) for r in list_audit(job_id)]
+    assert rows.count(("repeat_skipped", "system")) == 1
+    assert rows.count(("read_file", "agent")) == 3
+
+
+# --- D-58 long memory ---------------------------------------------------------------------------
+
+LONG = Memory(history_tokens=20_000, max_context_tokens=32_000, token_cap=1_000_000)
+
+
+@pytest.mark.parametrize(
+    ("budget", "expected"),
+    [
+        ("", (20_000, 32_000, 1_000_000)),
+        ("budget:\n  max_steps: 40\n", (20_000, 32_000, 1_000_000)),
+        # a policy that allows fewer tokens than the long memory needs keeps the short one: the
+        # job would otherwise run out of tokens about halfway
+        ("budget:\n  max_tokens: 400000\n", (4_000, 12_000, 400_000)),
+    ],
+)
+def test_long_memory_unless_the_policy_caps_the_tokens(
+    use_script: Callable[[Script], FakeLLM],
+    monkeypatch: pytest.MonkeyPatch,
+    budget: str,
+    expected: tuple[int, int, int],
+) -> None:
+    use_script([tool_reply("finish", "c1", status="failed", summary="x")])
+    seen: list[_Limits] = []
+    real = _Limits.model_validate
+
+    def spy(data: Any) -> _Limits:
+        seen.append(real(data))
+        return seen[-1]
+
+    monkeypatch.setattr(_Limits, "model_validate", spy)
+    _start(_task(memory=LONG, compaction_threshold=4_000), _repo(POLICY + budget))
+    got = seen[0]
+    assert (got.compaction_threshold, got.max_context_tokens, got.token_cap) == expected
 
 
 def test_without_the_guard_repeats_still_run(use_script: Callable[[Script], FakeLLM]) -> None:

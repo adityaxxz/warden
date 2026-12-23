@@ -149,6 +149,10 @@ export function describe(a: AuditRow): Event {
       return { title: "Recorded how the old version behaves", detail: firstLine(text), kind: "info", key: false };
     case "knowledge":
       return { title: "Built the work order from the migration guide", detail: firstLine(text), kind: "info", key: false };
+    case "usage":
+      return { title: "Mapped where the project uses the package", detail: firstLine(text), kind: "info", key: false };
+    case "repeat_skipped":
+      return { title: "Skipped a repeated call", detail: firstLine(text), kind: "quiet", key: false, routine: { verb: "Skipped", noun: "repeated call" } };
     default:
       return { title: label(a.action), detail: firstLine(text), kind: "info", key: false };
   }

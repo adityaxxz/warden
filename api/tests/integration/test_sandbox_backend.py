@@ -22,7 +22,7 @@ from warden.llm.router import LLMRouter
 from warden.llm.runtime import set_router
 from warden.llm.types import LLMResponse
 from warden.observability.audit import list_audit
-from warden.tools.base import ToolResult, clear_backend, set_backend
+from warden.tools.base import ToolError, ToolResult, clear_backend, set_backend
 from warden.tools.sandbox import REPO_DIR, RepoSpec, SandboxBackend, backend_from_last_session
 from warden.tools.specs import parse_args
 
@@ -387,6 +387,34 @@ def test_an_edit_that_loosens_tsconfig_is_refused_and_the_plain_arm_is_not_check
         edit_checks=False,
     )
     assert call(plain, "write_file", path="tsconfig.json", content=loose).ok  # D-46: no edit checks
+
+
+def test_the_read_tool_shows_parts_but_edits_still_see_the_whole_file(make: Make) -> None:
+    backend, provider = make()
+    long = "\n".join(f"const value{n} = {n};" for n in range(1, 881))
+    provider.repo_files["src/long.ts"] = long
+    first = call(backend, "read_file", path="src/long.ts").output
+    assert first.startswith("[src/long.ts: lines 1-") and "of 880; read on with" in first
+    assert len(first) <= get_settings().agent_tool_output_chars  # never cut a second time
+    part = call(backend, "read_file", path="src/long.ts", start_line=870, end_line=871).output
+    assert part.endswith("const value870 = 870;\nconst value871 = 871;")
+    edit = call(
+        backend, "replace_in_file", path="src/long.ts", old_text="value871 = 871", new_text="v = 1"
+    )
+    assert edit.ok
+    saved = db.workspace_files(backend.job_id)["src/long.ts"]
+    assert saved == long.replace("value871 = 871", "v = 1")  # nothing lost around the edit
+    assert not call(backend, "read_file", path="src/long.ts", start_line=881).ok
+
+
+def test_the_usage_script_runs_with_the_upgraded_packages(make: Make) -> None:
+    backend, provider = make(usage={"analysed": True, "configs": ["package.json"]})
+    facts = backend.usage(["zod", "@scope/x"])
+    assert facts.analysed and facts.sites == [] and facts.configs == ["package.json"]
+    assert provider.usage_requests == [["zod", "@scope/x"]]
+    provider.usage = None
+    with pytest.raises(ToolError, match="usage analysis failed"):
+        backend.usage(["zod"])
 
 
 def test_a_failing_compile_gets_member_hints_on_the_warden_arm_only() -> None:

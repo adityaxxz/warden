@@ -61,7 +61,8 @@ def test_specs_are_compact() -> None:
     # Every tool spec goes into every prompt, so keep them small (context budget D-04).
     total_chars = sum(len(str(s.model_dump())) for s in tool_specs())
     # 3,600 since D-30 added read_guide and api_lookup (about 500 characters together).
-    assert total_chars < 3_600, total_chars
+    # 3,800 since D-58 lets read_file show some lines of a file (about 200).
+    assert total_chars < 3_800, total_chars
     assert "resolve_item" not in {s.name for s in tool_specs()}  # the agent loop never sees it
     assert "check_behaviour" not in {s.name for s in tool_specs()}
     assert "check_behaviour" in {s.name for s in tool_specs(behaviour=True)}

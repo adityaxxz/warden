@@ -126,6 +126,12 @@ class Settings(BaseSettings):
     # switched on run as the plain agent (no codemod, work order, probes, edit checks or delivery
     # rules); user repos never do. Switch only while no upgrade job runs; switch back afterwards.
     upgrade_plain_arm: bool = False
+    # D-58 memory of an upgrade job. A 4,000-token history dropped the file the agent was editing
+    # after about four reads. Requests stay well inside Gemini's per-minute token limit; the total
+    # is 40 steps of brief (about 7K) plus a history that swings between 5K and 20K.
+    upgrade_history_tokens: int = 20_000
+    upgrade_max_context_tokens: int = 32_000
+    upgrade_job_token_cap: int = 1_000_000
     agent_max_output_tokens: int = 1_024
     # Tool output is cut to this many characters before it goes back to the model.
     agent_tool_output_chars: int = 4_000

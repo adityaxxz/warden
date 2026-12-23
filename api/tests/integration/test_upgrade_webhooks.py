@@ -872,6 +872,32 @@ def test_no_guide_still_gives_a_work_order_and_api_lookup_reports_a_missing_name
     tool_text = [str(m.content) for m in fake.requests[2].messages if m.role == "tool"]
     assert any("no declaration of deepPartial" in t for t in tool_text)
     assert any("No official migration guide was found" in t for t in tool_text)
+    # D-58: a usage map that cannot be built is on the timeline and never stops the job
+    row = next(r for r in list_audit(world.job_id) if r.action == "usage")
+    assert row.result is not None and row.result.startswith("skipped: ToolError")
+    assert "Where this project uses" not in brief
+
+
+def test_the_usage_map_reaches_the_brief_without_a_guide_or_a_compile_error(world: World) -> None:
+    """D-58: chokidar 5 compiled and had no guide, so the agent was told of no place to look."""
+    world.sandbox.usage = {
+        "analysed": True,
+        "sites": [
+            {"file": "src/errors.ts", "line": 1, "start": 1, "end": 1, "kind": "use", "name": "z"}
+        ],
+        "code": {"src/errors.ts": {"1": "for (const issue of err.errors) {}"}},
+        "sizes": {"src/errors.ts": 1},
+        "configs": ["package.json"],
+    }
+    fake = _script([tool_reply("finish", "c1", status="failed", summary="stopped")])
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "failed"
+    assert world.sandbox.usage_requests == [["zod"]]
+    brief = str(fake.requests[0].messages[1].content)  # the brief: never summarised away
+    assert "Where this project uses zod" in brief
+    assert "    1| for (const issue of err.errors) {}" in brief
+    row = next(r for r in list_audit(world.job_id) if r.action == "usage")
+    assert row.actor == "system" and (row.result or "").startswith("1 uses in 1 files")
 
 
 # --- D-36: codemod rewrites in the work order, the push hold, silencing edits ---------------------

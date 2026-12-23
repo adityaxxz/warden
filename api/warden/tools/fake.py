@@ -14,6 +14,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from warden.tools.base import ToolError, ToolResult
+from warden.tools.file_view import file_part
 from warden.tools.specs import (
     TOOLS,
     GitPushArgs,
@@ -147,7 +148,10 @@ class FakeRepo:
     def _read_file(self, a: ReadFileArgs) -> str:
         if a.path not in self.files:
             raise ToolError(f"no such file: {a.path}")
-        return self.files[a.path]
+        text = self.files[a.path]
+        if a.start_line is None and a.end_line is None:
+            return text  # whole, as the rule-retention eval has always had it
+        return file_part(text, a, 4_000)
 
     def _write_file(self, a: WriteFileArgs) -> str:
         self.files[a.path] = a.content

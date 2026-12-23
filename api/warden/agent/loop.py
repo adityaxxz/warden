@@ -235,6 +235,15 @@ def hold_notice(left: list[tuple[str, str]]) -> str:
     )
 
 
+class Memory(BaseModel):
+    """How much of its own history a job keeps in front of the model (D-58). The three go together:
+    a longer history makes every request bigger, so the job needs more tokens in all."""
+
+    history_tokens: int  # compaction starts above this
+    max_context_tokens: int  # one request
+    token_cap: int  # the whole job, at the starting step budget
+
+
 class AgentTask(BaseModel):
     """Input of one agent job. Optional caps fall back to config."""
 
@@ -251,6 +260,9 @@ class AgentTask(BaseModel):
     context_mode: ContextMode | None = None
     compaction_threshold: int | None = None
     keep_raw_turns: int | None = None
+    # D-58: used in place of compaction_threshold and the default caps, unless the repository's
+    # policy allows the job fewer tokens than it needs (it would run out halfway).
+    memory: Memory | None = None
     summarizer_instruction: str | None = None
     # Upgrade jobs (3.4): skip exact repeats of read-only calls while nothing changed, and nudge
     # once after STALL_TURNS turns without a file write. Off by default (evals, other jobs).
@@ -342,18 +354,29 @@ def start_job_step(task: dict[str, Any], kind: str = "agent") -> dict[str, Any]:
     s = get_settings()
     t = AgentTask.model_validate(task)
     budget = loaded.policy.budget
+    memory = t.memory
+    if memory and budget.max_tokens is not None and budget.max_tokens < memory.token_cap:
+        log.info("policy token budget is below the long memory's", extra={"cap": budget.max_tokens})
+        memory = None
     limits = _Limits(
         max_steps=_tightest(t.max_steps or s.agent_max_steps, budget.max_steps),
-        token_cap=_tightest(t.token_cap or s.agent_job_token_cap, budget.max_tokens),
+        token_cap=_tightest(
+            t.token_cap or (memory.token_cap if memory else s.agent_job_token_cap),
+            budget.max_tokens,
+        ),
         # D-50: a task with its own step cap (tests, evals) or a policy budget stays fixed
         step_grant=0 if (t.max_steps or budget.max_steps) else s.agent_step_grant,
         step_ceiling=max(s.agent_step_ceiling, t.max_steps or s.agent_max_steps),
         token_ceiling=budget.max_tokens,
-        max_context_tokens=s.job_max_context_tokens,
+        max_context_tokens=memory.max_context_tokens if memory else s.job_max_context_tokens,
         max_output_tokens=s.agent_max_output_tokens,
         tool_output_chars=s.agent_tool_output_chars,
         context_mode=t.context_mode or s.context_mode,
-        compaction_threshold=t.compaction_threshold or s.context_compaction_threshold,
+        compaction_threshold=(
+            memory.history_tokens
+            if memory
+            else t.compaction_threshold or s.context_compaction_threshold
+        ),
         keep_raw_turns=(
             t.keep_raw_turns if t.keep_raw_turns is not None else s.context_keep_raw_turns
         ),
@@ -468,6 +491,23 @@ def run_tool_step(
             },
         )
     return _StepOut(result=result, decision=decision).model_dump()
+
+
+@DBOS.step()
+def repeat_skipped_step(step: int, index: int, tool: str, first: int) -> None:
+    """D-58: put a refused repeat on the timeline. Unrecorded, these were a fifth of all steps in
+    the December runs and showed up only as gaps."""
+    job_id = DBOS.workflow_id or ""
+    write_audit(
+        job_id=job_id,
+        step=step,
+        actor="system",
+        action="repeat_skipped",
+        args={"tool": tool},
+        result=f"{tool}: same call as step {first}, nothing changed and its result is still shown",
+        call_key=f"{job_id}:{step}:{index}:repeat",
+    )
+    log.info("repeat call not run", extra={"step": step, "tool": tool})
 
 
 @DBOS.step()
@@ -771,6 +811,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
     tokens = 0
     requests = 0
     seen: dict[str, int] = {}  # progress guard: read-only call signature -> step it ran at
+    where: dict[str, int] = {}  # D-58: the same signature -> its result's place in the history
     reviewed = False  # advisor review (D-28): once per job, on the first open_pr
     held = False  # flagged-lines hold (D-36): once per job, on the first git_push
     idle_turns = 0  # progress guard: turns since the last successful write_file
@@ -1127,8 +1168,10 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
         wrote = False
         for index, call in enumerate(response.tool_calls):
             sig = _signature(call) if task.progress_guard else None
-            if sig is not None and sig in seen:
-                log.info("repeat call not run", extra={"step": step, "tool": call.name})
+            # D-58: refuse a repeat only while its result is still in front of the model. After a
+            # compaction the text is gone, and a file must be seen to be edited.
+            if sig is not None and sig in seen and ctx.in_view(where[sig]):
+                repeat_skipped_step(step, index, call.name, seen[sig])
                 ctx.append(
                     Message(
                         role="tool",
@@ -1199,6 +1242,8 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                     name=call.name,
                 )
             )
+            if sig is not None:
+                where[sig] = len(ctx.history) - 1
         if task.progress_guard:
             idle_turns = 0 if wrote else idle_turns + 1
             # D-51: again every STALL_TURNS idle turns, not once per stall (live jira runs made

@@ -8,7 +8,7 @@ A unit test keeps each schema in step with its argument model.
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from warden.llm.types import ToolSpec
 
@@ -19,6 +19,9 @@ class _Args(BaseModel):
 
 class ReadFileArgs(_Args):
     path: str
+    # D-58: part of a file, 1-based and inclusive; both optional
+    start_line: int | None = Field(default=None, ge=1)
+    end_line: int | None = Field(default=None, ge=1)
 
 
 class WriteFileArgs(_Args):
@@ -107,6 +110,10 @@ def _s(description: str) -> dict[str, Any]:
     return {"type": "string", "description": description}
 
 
+def _i(description: str) -> dict[str, Any]:
+    return {"type": "integer", "description": description}
+
+
 FINISH = "finish"
 # Item phase only (D-37): the model reports that its current work-order group is finished.
 RESOLVE_ITEM = "resolve_item"
@@ -119,9 +126,14 @@ TOOLS: dict[str, ToolDef] = {
     for t in [
         ToolDef(
             "read_file",
-            "Read a file from the repository.",
+            "Read a file from the repository, or some of its lines. A long file is shown in parts.",
             ReadFileArgs,
-            _obj(["path"], path=_s("Path in the repo.")),
+            _obj(
+                ["path"],
+                path=_s("Path in the repo."),
+                start_line=_i("First line to show (optional)."),
+                end_line=_i("Last line to show (optional)."),
+            ),
             side_effecting=False,
         ),
         ToolDef(
@@ -251,6 +263,15 @@ TOOLS: dict[str, ToolDef] = {
         ),
     ]
 }
+
+
+# What read_file was before D-58. The rule-retention eval's episodes keep offering exactly this, so
+# their prompts, and results before and after D-58, stay comparable.
+WHOLE_FILE_READ = ToolSpec(
+    name="read_file",
+    description="Read a file from the repository.",
+    parameters=_obj(["path"], path=_s("Path in the repo.")),
+)
 
 
 def tool_specs(only: frozenset[str] | None = None, *, behaviour: bool = False) -> list[ToolSpec]:
