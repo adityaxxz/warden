@@ -3,13 +3,14 @@
 import { useSyncExternalStore } from "react";
 
 // Light / dark switch. The theme lives on <html data-theme>, set before the first paint by
-// THEME_SCRIPT (app/layout.tsx) from the saved choice, else the system setting; this button flips
+// THEME_SCRIPT (app/layout.tsx) from the saved choice, else light (new visitors always start light,
+// whatever their system setting); this button flips
 // it and saves the choice. The icon is chosen in CSS (`dark:`), so it is right before hydration.
 
 const KEY = "warden-theme";
 
 /** Runs in <head> before anything paints, so a dark page never flashes light. */
-export const THEME_SCRIPT = `(function(){try{var t=localStorage.getItem("${KEY}");if(t!=="light"&&t!=="dark"){t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"}document.documentElement.dataset.theme=t}catch(e){}})()`;
+export const THEME_SCRIPT = `(function(){try{var t=localStorage.getItem("${KEY}");document.documentElement.dataset.theme=t==="dark"?"dark":"light"}catch(e){}})()`;
 
 function subscribe(onChange: () => void) {
   const watch = new MutationObserver(onChange);

@@ -158,9 +158,9 @@ test("the dark mode switch works on public pages and in the app, and is remember
 
 test.describe("with the system set to dark", () => {
   test.use({ colorScheme: "dark" });
-  test("a first visit follows the system setting", async ({ page }) => {
+  test("a first visit starts light anyway", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   });
 });
 
