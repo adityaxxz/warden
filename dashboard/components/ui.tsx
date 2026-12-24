@@ -45,8 +45,8 @@ export function Notice({ tone, children }: { tone: Tone; children: ReactNode }) 
 }
 
 export const buttonPrimary =
-  "inline-flex items-center justify-center rounded-md bg-accent px-4 py-2 text-sm font-semibold text-white hover:bg-accent-dark disabled:opacity-60";
+  "inline-flex items-center justify-center rounded-md bg-accent px-4 py-2 text-sm font-semibold text-on-accent hover:bg-accent-dark disabled:opacity-60";
 export const buttonSecondary =
   "inline-flex items-center justify-center rounded-md border border-line bg-card px-4 py-2 text-sm font-semibold text-ink hover:bg-ground disabled:opacity-60";
 export const buttonDanger =
-  "inline-flex items-center justify-center rounded-md bg-red-ink px-4 py-2 text-sm font-semibold text-white hover:bg-red-800 disabled:opacity-60";
+  "inline-flex items-center justify-center rounded-md bg-red-ink px-4 py-2 text-sm font-semibold text-white hover:bg-red-800 dark:text-red-ground dark:hover:bg-red-300 disabled:opacity-60";

@@ -342,7 +342,7 @@ export function Timeline({ audit, createdAt }: { audit: AuditRow[]; createdAt: s
 
       <ol className="relative mt-5 space-y-3">
         {/* the rail: 2px wide, centred in the 24px gutter, from the first circle to the last */}
-        <span aria-hidden="true" className="absolute bottom-3 left-[11px] top-3 w-0.5 rounded-full bg-[#cbd5e1]" />
+        <span aria-hidden="true" className="absolute bottom-3 left-[11px] top-3 w-0.5 rounded-full bg-slate-300" />
         <li className={`relative ${CONTENT}`}>
           <Dot kind="info" />
           <p className="text-sm font-semibold">Job started</p>

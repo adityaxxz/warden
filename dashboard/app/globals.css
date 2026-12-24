@@ -1,7 +1,8 @@
 @import "tailwindcss";
 
-/* Section 11.2 visual language. Text colours meet 4.5:1 on their grounds. */
-@theme inline {
+/* Section 11.2 visual language. Text colours meet 4.5:1 on their grounds, in both themes.
+ * Colours are plain theme variables (not inline), so the dark theme below can redefine them. */
+@theme {
   --color-ground: #f6f7f9;
   --color-card: #ffffff;
   --color-line: #e5e7eb;
@@ -18,9 +19,47 @@
   --color-red-ground: #fee2e2;
   --color-grey-ink: #374151;
   --color-grey-ground: #eef2f6;
+  --color-on-accent: #ffffff; /* text on an accent background */
+}
+
+@theme inline {
   --font-sans: var(--font-inter);
   --font-heading: var(--font-space-grotesk);
   --font-mono: var(--font-jetbrains-mono);
+}
+
+:root {
+  color-scheme: light; /* native controls and scrollbars follow the theme */
+}
+
+/* Dark theme: set on <html data-theme="dark"> by the script in app/layout.tsx and ThemeToggle.
+ * `dark:` utilities match it too. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --color-ground: #0e1319;
+  --color-card: #151c24;
+  --color-line: #273241;
+  --color-ink: #e6ebf1;
+  --color-muted: #9ba8b7;
+  --color-side: #090d12;
+  --color-accent: #2bbfd4;
+  --color-accent-dark: #66d6e6;
+  --color-on-accent: #06262d;
+  --color-amber-ink: #f7c46c;
+  --color-amber-ground: #3a2a10;
+  --color-green-ink: #6fdcae;
+  --color-green-ground: #0f2b22;
+  --color-red-ink: #f59e9e;
+  --color-red-ground: #3a1619;
+  --color-grey-ink: #c3ccd6;
+  --color-grey-ground: #212a35;
+  /* The few palette shades used directly: teal tints, the neutral rails and chart marks. */
+  --color-cyan-50: #0f2d36;
+  --color-slate-300: #3a4757;
+  --color-slate-400: #5d6d80;
+  --color-slate-500: #8b9bb0;
 }
 
 body {

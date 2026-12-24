@@ -158,7 +158,7 @@ export function ReposTable({
                         aria-pressed={chosen}
                         className={`mt-2 inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
                           chosen
-                            ? "border-accent bg-accent text-white"
+                            ? "border-accent bg-accent text-on-accent"
                             : "border-accent/40 bg-card text-accent hover:border-accent hover:bg-cyan-50"
                         }`}
                       >
@@ -278,7 +278,7 @@ function WatchSwitch({ repo, busy, blocked, onToggle }: { repo: Repo; busy: bool
         title={blocked ? "Your account can't switch repositories on right now" : undefined}
         disabled={busy || blocked}
         onClick={onToggle}
-        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 ${on ? "bg-green-ink" : "bg-[#cbd5e1]"}`}
+        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 ${on ? "bg-green-ink" : "bg-slate-300"}`}
       >
         <span className={`absolute left-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${on ? "translate-x-5" : ""} ${busy ? "animate-pulse" : ""}`} />
       </button>

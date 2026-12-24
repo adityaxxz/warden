@@ -1,11 +1,16 @@
 import Link from "next/link";
 
+import { ThemeToggle } from "@/components/ThemeToggle";
+
 export const metadata = { title: "Terms · Warden" };
 
 export default function Terms() {
   return (
     <main className="mx-auto max-w-2xl px-4 py-12">
-      <Link href="/" className="text-sm text-accent underline">Back to Warden</Link>
+      <span className="flex items-center gap-4">
+          <Link href="/" className="text-sm text-accent underline">Back to Warden</Link>
+          <ThemeToggle />
+        </span>
       <h1 className="mt-4 text-3xl font-semibold">Terms</h1>
       <div className="mt-6 space-y-4 text-muted">
         <p>

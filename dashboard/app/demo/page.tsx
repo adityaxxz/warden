@@ -1,5 +1,7 @@
 import Link from "next/link";
 
+import { ThemeToggle } from "@/components/ThemeToggle";
+
 import { JobLive } from "@/app/(app)/jobs/[id]/JobLive";
 import { Logo } from "@/components/Logo";
 import snapshot from "@/lib/demo/job.json";
@@ -23,7 +25,10 @@ export default function Demo() {
         <Link href="/" aria-label="Warden home">
           <Logo />
         </Link>
-        <Link href="/" className="text-sm text-accent underline">Back to Warden</Link>
+        <span className="flex items-center gap-4">
+          <Link href="/" className="text-sm text-accent underline">Back to Warden</Link>
+          <ThemeToggle />
+        </span>
       </header>
       <section className="mb-8 rounded-lg border border-line bg-card p-5">
         <h1 className="text-2xl font-semibold">A recorded run</h1>

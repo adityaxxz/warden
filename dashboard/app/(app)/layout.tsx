@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
 
 import { Logo } from "@/components/Logo";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import { apiGet } from "@/lib/api";
 import { when } from "@/lib/format";
 import type { Approval, Me, Quota } from "@/lib/types";
@@ -11,7 +12,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   return (
     <div className="flex min-h-screen flex-col md:flex-row">
       {/* The dark column runs the full page height; the nav inside stays in view while the page scrolls. */}
-      <div className="bg-side md:w-60 md:shrink-0">
+      <div className="bg-side md:w-60 md:shrink-0 dark:border-r dark:border-line">
       <nav aria-label="Main" className="flex flex-col gap-6 px-4 py-5 text-white md:sticky md:top-0 md:h-screen md:overflow-y-auto">
         <Link href="/jobs" className="rounded">
           <Logo light />
@@ -43,9 +44,12 @@ export default function AppLayout({ children }: { children: ReactNode }) {
           <Suspense fallback={null}>
             <QuotaCard />
           </Suspense>
-          <Suspense fallback={<span className="text-sm text-gray-300">Loading…</span>}>
-            <Account />
-          </Suspense>
+          <div className="flex items-center justify-between gap-3">
+            <Suspense fallback={<span className="text-sm text-gray-300">Loading…</span>}>
+              <Account />
+            </Suspense>
+            <ThemeToggle onDark />
+          </div>
         </div>
       </nav>
       </div>

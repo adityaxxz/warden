@@ -135,6 +135,35 @@ test("the job summary answers did it work, is it safe, how big, how long", async
   await expect(page.getByText(/gemini|flash-lite/i)).toHaveCount(0);
 });
 
+test("the dark mode switch works on public pages and in the app, and is remembered", async ({ page }) => {
+  const html = page.locator("html");
+  await page.goto("/");
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await page.getByRole("button", { name: "Dark mode" }).click();
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await expect(page.getByRole("button", { name: "Dark mode" })).toHaveAttribute("aria-pressed", "true");
+  await page.reload();
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await page.goto("/benchmarks");
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await signIn(page);
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  const sidebarSwitch = page.getByRole("button", { name: "Dark mode" });
+  await expect(sidebarSwitch).toHaveAttribute("aria-pressed", "true"); // hydrated: set only in the browser
+  await sidebarSwitch.click();
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await page.goto("/jobs");
+  await expect(html).toHaveAttribute("data-theme", "light");
+});
+
+test.describe("with the system set to dark", () => {
+  test.use({ colorScheme: "dark" });
+  test("a first visit follows the system setting", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  });
+});
+
 test("the back button on a job page returns to the jobs list", async ({ page }) => {
   await signIn(page);
   await page.goto("/jobs/job-1");
@@ -267,7 +296,9 @@ test("benchmarks show the measured results signed out, with no API calls", async
   await page.getByRole("link", { name: "All results" }).click();
   await expect(page).toHaveURL(/\/benchmarks$/);
   await expect(page.getByRole("heading", { name: "Upgrade agent: breaking changes fixed" })).toBeVisible();
-  await expect(page.getByRole("row", { name: /lru-cache 6 to 11/ }).first()).toContainText("6, 11, 11 of 11");
+  const lru = page.getByRole("row", { name: /lru-cache 6 to 11/ }).first();
+  await expect(lru).toContainText("6, 11, 11");
+  await expect(lru).toContainText("no codemod exists");
   // 4.2: the real-world results, with the plain-agent caveat and the held-out label
   await expect(page.getByRole("heading", { name: "Upgrade agent on real projects" })).toBeVisible();
   await expect(page.getByText(/never got started/).first()).toBeVisible();

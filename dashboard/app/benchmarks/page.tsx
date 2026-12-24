@@ -121,32 +121,6 @@ function Forest({ title, better, rows, pick }: { title: string; better: "lower" 
   );
 }
 
-/** The breaks each run fixed, as dots on a 0 to total scale (equal runs stack), with the official codemod's score marked. */
-function RunStrip({ runs, total, codemod }: { runs: number[]; total: number; codemod: number | null }) {
-  const seen = new Map<number, number>();
-  return (
-    <span aria-hidden="true" className="relative mt-2 block h-10 w-full max-w-72">
-      <span className="absolute inset-x-0 bottom-2 h-px bg-line" />
-      <span className="absolute bottom-1 left-0 h-2 w-px bg-slate-300" />
-      <span className="absolute bottom-1 right-0 h-2 w-px bg-slate-300" />
-      {codemod !== null ? (
-        <span className="absolute bottom-0 h-4 w-0.5 -translate-x-1/2 rounded bg-slate-400" style={{ left: `${(codemod / total) * 100}%` }} />
-      ) : null}
-      {runs.map((n, i) => {
-        const k = seen.get(n) ?? 0;
-        seen.set(n, k + 1);
-        return (
-          <span
-            key={i}
-            className="absolute h-2.5 w-2.5 -translate-x-1/2 rounded-full bg-accent ring-2 ring-card"
-            style={{ left: `${(n / total) * 100}%`, bottom: `${3 + k * 12}px` }}
-          />
-        );
-      })}
-    </span>
-  );
-}
-
 export default function Benchmarks() {
   const ruleEval = data.rule_eval as RuleEval;
   const prod = data.production;
@@ -248,7 +222,9 @@ export default function Benchmarks() {
           <Finding
             id="upgrades"
             title="Upgrade agent: breaking changes fixed"
-            method={`${data.upgrade.setup}. Three runs per repository.`}
+            method={`Demo repositories with a known list of breaking changes, scored on hidden tests the agent never sees. Three runs each, on one frozen version of Warden${
+              /commit (\w+)/.exec(data.upgrade.setup)?.[1] ? ` (commit ${/commit (\w+)/.exec(data.upgrade.setup)?.[1]})` : ""
+            }.`}
             source={data.upgrade.source}
             claim={
               heldOut ? (
@@ -264,34 +240,29 @@ export default function Benchmarks() {
                 <thead>
                   <tr className="border-b border-line">
                     <th scope="col" className={th}>Upgrade</th>
-                    <th scope="col" className={th}>Breaks fixed in each run</th>
-                    <th scope="col" className={th}>Working PRs</th>
-                    <th scope="col" className={th}>Official codemod alone</th>
+                    <th scope="col" className={th}>Breaking changes</th>
+                    <th scope="col" className={th}>Fixed by the official codemod</th>
+                    <th scope="col" className={th}>Fixed by Warden, in each of 3 runs</th>
+                    <th scope="col" className={th}>Runs with a working PR</th>
                   </tr>
                 </thead>
                 <tbody>
                   {data.upgrade.repos.map((r) => (
                     <tr key={r.repo} className="border-b border-line last:border-0">
-                      <td className={`${td} min-w-40 font-medium`}>
+                      <td className={`${td} min-w-48 font-medium`}>
                         {r.repo}
-                        {r.held_out ? <span className="mt-0.5 block text-sm font-normal text-muted">(held out, never tuned on)</span> : null}
+                        {r.held_out ? <span className="mt-0.5 block text-sm font-normal text-muted">held out, never tuned on</span> : null}
                       </td>
-                      <td className={`${td} min-w-56`}>
-                        <span className="font-semibold">{r.runs.join(", ")} of {r.breaks}</span>
-                        <RunStrip runs={r.runs} total={r.breaks} codemod={r.codemod} />
-                      </td>
+                      <td className={td}>{r.breaks}</td>
+                      <td className={`${td} text-muted`}>{r.codemod === null ? "no codemod exists" : r.codemod}</td>
+                      <td className={`${td} font-semibold`}>{r.runs.join(", ")}</td>
                       <td className={td}>{r.working_prs} of {r.runs.length}</td>
-                      <td className={`${td} text-muted`}>{r.codemod === null ? "none exists" : `${r.codemod} of ${r.breaks}`}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-            <p className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm text-muted">
-              <span className="flex items-center gap-2"><span aria-hidden="true" className="h-2.5 w-2.5 rounded-full bg-accent" />one run</span>
-              <span className="flex items-center gap-2"><span aria-hidden="true" className="h-4 w-0.5 rounded bg-slate-400" />official codemod</span>
-              <span>Working PRs passed the tests and CI.</span>
-            </p>
+            <p className="mt-4 text-sm text-muted">A working PR passed the repository&apos;s tests and CI.</p>
           </Finding>
 
           <Finding
