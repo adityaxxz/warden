@@ -225,6 +225,19 @@ class FakeSandbox:
                         found += [f"{rel}-{k}-{lines[k - 1]}" for k in range(max(1, n - 2), n)]
                         found.append(f"{rel}:{n}:{ln}")
             return CommandOutput(0 if found else 1, "\n".join(found), "")
+        if cmd.startswith("cd node_modules && grep -rnF"):  # search_code in the types (D-62)
+            parts = shlex.split(cmd.split("&&", 1)[1].split("2>/dev/null")[0])
+            query, dirs = parts[parts.index("-e") + 1], parts[parts.index("--") + 1 :]
+            typed = [
+                f"{rel}:{n}:{ln}"
+                for full, text in sorted(self.files.items())
+                if (rel := full.removeprefix(f"{REPO_DIR}/node_modules/")) != full
+                and rel.endswith(".d.ts")
+                and any(rel.startswith(d + "/") for d in dirs)
+                for n, ln in enumerate(text.splitlines(), 1)
+                if query in ln
+            ]
+            return CommandOutput(0 if typed else 1, "\n".join(typed), "")
         if cmd.startswith("test -f "):
             return CommandOutput(0 if cmd.split()[-1] in self.files else 1, "", "")
         if "warden-ts" in cmd:  # D-53: the pinned TypeScript for analysis is "installed"

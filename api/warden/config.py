@@ -124,6 +124,12 @@ class Settings(BaseSettings):
     # D-59: how often finish(failed) is sent back while many steps are left (0: never). The second
     # time only if the agent edited something after the first.
     agent_give_up_holds: int = 2
+    # D-62: after this many run_tests results in a row without a new best (0: never), one extra
+    # request looks at the attempts and asks for an approach of a different kind. Replayed over 79
+    # past runs: 3 would have acted in 26, of which 23 never improved again, with a median of 10
+    # steps left; 4 leaves about 5 steps, too few to act on the answer.
+    agent_step_back_after: int = 3
+    agent_step_back_max: int = 3  # per job: each one is a request of the day's quota
     # D-37 item phase (Warden walks the work order group by group before the loop). Off by
     # default (D-39): live runs 13, 14, 16, 17 scored below the plain loop with Flash-Lite.
     upgrade_item_phase: bool = False

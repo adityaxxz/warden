@@ -117,6 +117,67 @@ def _type_dirs(package: str) -> list[str]:
     return [package, types]
 
 
+WHOLE_DECLARATION_CHARS = 2_200  # of API_LOOKUP_CHARS; the matched lines keep the rest
+_MATCH_AT = re.compile(r"^(.+?\.d\.ts):(\d+):(.*)$")
+
+
+def declaration_end(lines: list[str], start: int) -> int:
+    """Index of the last line of the declaration that begins at `start`: where its brackets are
+    closed again and the statement ends. Type definitions are generated and regular, so counting
+    brackets is enough; a miscount only shows too much or too little text."""
+    depth = 0
+    is_type = re.search(r"\btype\s+[\w$]+", lines[start]) is not None
+    opened = False
+    for i in range(start, len(lines)):
+        for ch in lines[i]:
+            if ch in "{([":
+                depth, opened = depth + 1, opened or ch == "{"
+            elif ch in "})]":
+                depth -= 1
+        if depth > 0:
+            continue
+        line = lines[i].rstrip()
+        # `type A = {...} | {...};` closes a bracket several times before it ends
+        if line.endswith(";") or (opened and not is_type):
+            return i
+        if i + 1 >= len(lines) or not lines[i + 1].strip():
+            return i
+    return len(lines) - 1
+
+
+def _whole_declarations(h: SandboxHandle, name: str, matches: str) -> str:
+    """D-62: the full text of the declarations of `name` that grep matched on one line. A type
+    that ends in `= {` says nothing by itself, and the agent then guessed its fields."""
+    declares = re.compile(
+        rf"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?"
+        rf"(?:function|class|interface|type|enum|namespace)\s+{re.escape(name)}(?![\w$])"
+    )
+    out, room = "", WHOLE_DECLARATION_CHARS
+    for match in matches.splitlines():
+        at = _MATCH_AT.match(match)
+        if at is None or not declares.match(at.group(3)) or room <= 0:
+            continue
+        path, start = f"node_modules/{at.group(1)}", int(at.group(2)) - 1
+        try:
+            lines = h.read(f"{REPO_DIR}/{path}").splitlines()
+        except FileNotFoundError:
+            continue
+        end = declaration_end(lines, start) if start < len(lines) else start
+        if end <= start:
+            continue  # the matched line is the whole declaration
+        last, size = start, 0
+        while last <= end and size + len(lines[last]) < room:
+            size += len(lines[last]) + 1
+            last += 1
+        room -= size
+        out += f"\n\nIn full ({path}, lines {start + 1}-{end + 1}):\n" + "\n".join(
+            lines[start:last]
+        )
+        if last <= end:
+            out += f"\n[... cut: read_file {path} from start_line {last + 1} for the rest]"
+    return out
+
+
 # Test output is cut from the front: the summary and failures are at the end.
 TEST_OUTPUT_TAIL_CHARS = 3_500
 # run_tests compiles before it tests (D-47 amendment): the repo's `typecheck` script, else its
@@ -484,10 +545,34 @@ class SandboxBackend:
         out = self._call(lambda h: h.run(cmd, cwd=REPO_DIR, timeout_s=30))
         hits = [line for line in out.stdout.splitlines() if line.strip()]
         if not hits:
-            return "no matches"
+            return self._search_types(a.query)
         shown = hits[:MAX_SEARCH_MATCHES]
         more = "\n... more matches" if len(hits) > MAX_SEARCH_MATCHES else ""
         return "\n".join(shown) + more
+
+    def _search_types(self, query: str) -> str:
+        """D-62: nothing in the project itself. A bare "no matches" read as "does not exist" when
+        the text was in the upgraded package, so look in its type definitions and say what was
+        searched. Only on jobs that know their upgraded packages (not the plain arm)."""
+        if not self.hint_packages:
+            return "no matches"
+        packages = ", ".join(self.hint_packages)
+        dirs = [d for p in self.hint_packages if _PACKAGE.fullmatch(p) for d in _type_dirs(p)]
+        cmd = (
+            f"cd node_modules && grep -rnF --include='*.d.ts' -e {shlex.quote(query)} -- "
+            f"{' '.join(shlex.quote(d) for d in dirs)} 2>/dev/null | head -n {MAX_SEARCH_MATCHES}"
+        )
+        out = self._call(lambda h: h.run(cmd, cwd=REPO_DIR, timeout_s=30))
+        hits = [f"node_modules/{ln[:220]}" for ln in out.stdout.splitlines() if ln.strip()]
+        if not hits:
+            return (
+                f"no matches in this repository's own files or in the type definitions of "
+                f"{packages}. Other files in node_modules are not searched: read_file opens them."
+            )
+        return (
+            f"no matches in this repository's own files. In the installed type definitions of "
+            f"{packages}:\n" + "\n".join(hits)
+        )
 
     def _install(self, h: SandboxHandle) -> CommandOutput:
         return h.run(
@@ -645,24 +730,27 @@ class SandboxBackend:
             f"{' '.join(shlex.quote(d) for d in dirs)} 2>/dev/null | head -n 80"
         )
 
-        def run(h: SandboxHandle) -> str:
+        def run(h: SandboxHandle) -> tuple[str, str]:
             dep = self._install(h)
             if dep.exit_code != 0:
-                return "dependencies did not install: " + output_tail(dep.stderr)
-            return h.run(cmd, cwd=REPO_DIR, timeout_s=60).stdout
+                return "dependencies did not install: " + output_tail(dep.stderr), ""
+            matches = h.run(cmd, cwd=REPO_DIR, timeout_s=60).stdout
+            return matches, _whole_declarations(h, name, matches)
 
-        found = [ln[:220] for ln in self._call(run).splitlines() if ln.strip()]
+        matches, whole = self._call(run)
+        found = [ln[:220] for ln in matches.splitlines() if ln.strip()]
         if not found:
             return (
                 f"no declaration of {name} in the type definitions of {', '.join(packages)}: it "
                 "may be removed in this version. Check read_guide, or search for the new name."
             )
         text = "\n".join(found)
-        if len(text) > API_LOOKUP_CHARS:
-            text = text[:API_LOOKUP_CHARS].rsplit("\n", 1)[0] + "\n[... more matches cut]"
+        room = API_LOOKUP_CHARS - len(whole)
+        if len(text) > room:
+            text = text[:room].rsplit("\n", 1)[0] + "\n[... more matches cut]"
         return (
             f"Declarations of {name} in the installed type definitions (node_modules; lines with "
-            f"'-' are context above a match):\n{text}"
+            f"'-' are context above a match):\n{text}{whole}"
         )
 
     def import_facts(self, requests: list[tuple[str, list[str]]]) -> ImportFacts:

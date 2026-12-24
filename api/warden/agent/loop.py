@@ -30,6 +30,13 @@ from pydantic import BaseModel, Field
 
 from warden.agent.prompt import NUDGE, STALL_NUDGE, render_rules, repeat_notice
 from warden.agent.revisits import EditHistory, result_text
+from warden.agent.stuck import (
+    FILES_CHARS,
+    STEP_BACK_RESERVE,
+    Attempts,
+    step_back_note,
+    step_back_request,
+)
 from warden.config import get_settings
 from warden.context.manager import CompactionRecord, ContextManager, ContextMode
 from warden.db import approvals as approvals_db
@@ -380,6 +387,8 @@ class _Limits(BaseModel):
     # D-59; the defaults keep jobs started before it as they were
     rollback_after: int = 0
     give_up_holds: int = 0
+    step_back_after: int = 0  # D-62
+    step_back_max: int = 0
     # Default keeps jobs started before 3.3 replayable (their checkpointed limits lack it).
     ci_wait_timeout_s: int = 1_800
     ci_start_grace_s: int = 180
@@ -432,6 +441,8 @@ def start_job_step(task: dict[str, Any], kind: str = "agent") -> dict[str, Any]:
         # D-59: only jobs that must deliver, and never the plain arm of the upgrade eval
         rollback_after=s.agent_rollback_after if t.deliver and t.progress_guard else 0,
         give_up_holds=s.agent_give_up_holds if t.deliver and t.progress_guard else 0,
+        step_back_after=s.agent_step_back_after if t.deliver and t.progress_guard else 0,
+        step_back_max=s.agent_step_back_max,
         max_context_tokens=memory.max_context_tokens if memory else s.job_max_context_tokens,
         max_output_tokens=s.agent_max_output_tokens,
         tool_output_chars=s.agent_tool_output_chars,
@@ -655,6 +666,31 @@ def give_up_held_step(step: int, index: int, summary: str, left: int) -> None:
         call_key=f"{job_id}:{step}:{index}:held",
     )
     log.info("give-up held", extra={"step": step, "left": left})
+
+
+@DBOS.step()
+def changed_files_step() -> dict[str, str]:
+    """D-62: the job's changed files as they are now, for the step-back request."""
+    backend = get_backend(DBOS.workflow_id or "")
+    return backend.written_files() if isinstance(backend, Rewind) else {}
+
+
+@DBOS.step()
+def step_back_step(step: int, flat: int, best_step: int, plan: str) -> None:
+    job_id = DBOS.workflow_id or ""
+    write_audit(
+        job_id=job_id,
+        step=step,
+        actor="system",
+        action="step_back",
+        args={"flat": flat, "best_step": best_step},
+        result=(
+            f"{flat} test runs without a better result than step {best_step}; asked for a "
+            f"different approach. {plan or 'No review: the request failed or did not fit.'}"
+        )[:500],
+        call_key=f"{job_id}:{step}:step_back",
+    )
+    log.info("stepped back", extra={"step": step, "flat": flat, "reviewed": bool(plan)})
 
 
 @DBOS.step()
@@ -1289,6 +1325,38 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
     gave_up = 0
     edited = False  # since the last held give-up
     untested = False  # an edit since the last run_tests
+    attempts = Attempts()  # D-62: what was tried since the best result
+    step_backs = 0
+
+    def step_back(step: int, report: str) -> str:
+        """D-62: one request outside the agent's history that reviews the attempts. A request that
+        fails or does not fit costs the job nothing: the agent still gets the list."""
+        files = changed_files_step()
+        room = request_ceiling(limits.max_context_tokens, limits.max_output_tokens)
+        plan = ""
+        for files_chars in (FILES_CHARS, 0):
+            request = step_back_request(
+                task.goal,
+                task.rules,
+                attempts.text(),
+                files,
+                report,
+                limits.max_output_tokens,
+                files_chars,
+            )
+            if heuristic_input_tokens(request) > room:
+                continue
+            if over_cap(request) is None:
+                try:
+                    plan = llm(request).text.strip()
+                except Exception as e:  # LLM layer errors arrive re-raised from the child workflow
+                    log.warning(
+                        "step-back request failed",
+                        extra={"error": f"{type(e).__name__}: {e}"[:200]},
+                    )
+            break
+        step_back_step(step, attempts.flat, attempts.best_step, plan)
+        return step_back_note(attempts.flat, attempts.best_step, attempts.errors(), plan)
 
     def go_back(step: int, why: str) -> str:
         """Put the best files back; the message for the agent, or "" when nothing changed."""
@@ -1301,6 +1369,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             return ""
         seen.clear()  # every file may read differently now
         last_progress, untested = best, False
+        attempts.undone()
         return rolled_back_note(best, best_step, undone, why)
 
     while step < budget:  # `step` continues from the item phase, if it ran
@@ -1336,6 +1405,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             ctx.append(Message(role="user", content=NUDGE))
             continue
         wrote = False
+        stuck_report = ""  # D-62: the test report to step back from, once this turn is done
         for index, call in enumerate(response.tool_calls):
             sig = _signature(call) if task.progress_guard else None
             # D-58: refuse a repeat only while its result is still in front of the model. After a
@@ -1412,12 +1482,25 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                     forget_after_write(seen, call)
                     # D-51: an edit that brings back text an earlier edit replaced
                     revisit = edits.record(call.name, call.arguments, step, last_progress)
+                    attempts.edit(call.name, call.arguments)
                 elif sig is not None:
                     seen[sig] = step
             if call.name == "git_push" and out.ok:
                 pushed = True
             if call.name == "run_tests" and out.ok and (now := run_progress(out.output)):
                 last_progress, untested = now, False
+                if limits.step_back_after:
+                    load_note = attempts.tested(step, out.output, now, best)
+                    if (
+                        attempts.flat
+                        and attempts.flat % limits.step_back_after == 0
+                        and step_backs < limits.step_back_max
+                        and best != (0, 0)
+                        and budget - step >= STEP_BACK_RESERVE
+                    ):
+                        stuck_report = out.output
+                else:
+                    load_note = ""
                 if limits.rollback_after:
                     worse = worse + 1 if best is not None and now > best else 0
                     back = worse >= limits.rollback_after
@@ -1427,6 +1510,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                         note += "\n" + go_back(step, times)
                     if best is None or now < best:
                         best_step, best_files = step, best_files_step()
+                note = load_note + note
                 if best is not None and now < best and budget < ceiling:
                     # D-50: better than every earlier run: this job is getting somewhere
                     grown = min(ceiling, budget + limits.step_grant)
@@ -1455,6 +1539,9 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             )
             if sig is not None:
                 where[sig] = len(ctx.history) - 1
+        if stuck_report:
+            step_backs += 1
+            ctx.append(Message(role="user", content=step_back(step, stuck_report)))
         if task.progress_guard:
             idle_turns = 0 if wrote else idle_turns + 1
             # D-51: again every STALL_TURNS idle turns, not once per stall (live jira runs made

@@ -824,6 +824,7 @@ def test_three_worse_results_in_a_row_bring_the_best_files_back(
             tool_reply("run_tests", "t3"),  # 3: twice
             _write("w5", 1, "still wrong"),
             tool_reply("run_tests", "t4"),  # 3: three times, so back to 1 failing
+            "Fix the third file as well.",  # D-62: three results without a new best, too
             _write("w6", 2, FIXED),
             tool_reply("run_tests", "t5"),  # built on the best files: passes
             tool_reply("finish", "f", status="succeeded", summary="fixed"),
@@ -926,6 +927,66 @@ def test_a_give_up_is_taken_near_the_step_cap_and_on_other_jobs(
     job_id, result = _start(task, _three_files())
     assert result.reason == "agent gave up: stop"
     assert [r.action for r in list_audit(job_id)] == ["finish"]
+
+
+# --- D-62: stepping back when nothing gets better ------------------------------------------------
+
+
+def _stuck_script(review: LLMResponse | LLMError | str) -> list[LLMResponse | LLMError | str]:
+    script: list[LLMResponse | LLMError | str] = [
+        tool_reply("run_tests", "t0"),  # step 1: 3 failing
+        _write("w0", 0, FIXED),
+        tool_reply("run_tests", "t1"),  # step 3: 2 failing, the best for a while
+    ]
+    for n in range(3):  # steps 4-9: three versions of one idea, never worse, never better
+        script += [_write(f"v{n}", 1, f"variant {n}"), tool_reply("run_tests", f"s{n}")]
+    script += [review, _write("w1", 1, FIXED), _write("w2", 2, FIXED)]
+    return [
+        *script,
+        tool_reply("run_tests", "t2"),
+        tool_reply("finish", "f", status="succeeded", summary="fixed"),
+    ]
+
+
+def test_three_results_without_a_better_one_ask_for_a_different_approach(
+    use_script: Callable[[Script], FakeLLM],
+) -> None:
+    fake = use_script(_stuck_script("All three edits replace the call. Use _.map instead."))
+    job_id, result = _start(_delivering(rules=["Never edit tests."]), _three_files())
+    assert result.status == "succeeded", result.reason
+    assert result.steps == 13  # the review is a request, not a step
+
+    review = fake.requests[9]
+    assert review.tools == []  # it answers in words
+    asked = review.messages[1].content
+    assert len(review.messages) == 2 and "Never edit tests." in asked
+    assert "[step 3] 2 failing tests" in asked and "[step 9] 2 failing tests" in asked
+    assert "-variant 1\n+variant 2" in asked and "--- src/n1.ts\nvariant 2" in asked
+
+    told = str(fake.requests[10].messages[-1].content)
+    assert "3 test runs in a row brought nothing better than step 3" in told
+    assert "Use _.map instead." in told and "Do not try another variant" in told
+    rows = [r for r in list_audit(job_id) if r.action == "step_back"]
+    assert len(rows) == 1 and "Use _.map instead." in (rows[0].result or "")
+    assert not [r for r in list_audit(job_id) if r.action == "rolled_back"]
+
+
+def test_a_failed_review_does_not_stop_the_job(use_script: Callable[[Script], FakeLLM]) -> None:
+    fake = use_script(_stuck_script(ProviderError("gemini HTTP 400: bad request")))
+    job_id, result = _start(_delivering(), _three_files())
+    assert result.status == "succeeded", result.reason
+    told = str(fake.requests[10].messages[-1].content)
+    assert "Take an approach of a different kind" in told and "step 9: 2 failing tests" in told
+    (row,) = [r for r in list_audit(job_id) if r.action == "step_back"]
+    assert "No review" in (row.result or "")
+
+
+def test_only_delivering_jobs_step_back(use_script: Callable[[Script], FakeLLM]) -> None:
+    script = [s for s in _stuck_script("unused") if s != "unused"]
+    use_script(script)
+    job_id, result = _start(_task(progress_guard=True), _three_files())
+    assert result.status == "succeeded", result.reason
+    assert not [r for r in list_audit(job_id) if r.action == "step_back"]
 
 
 def _fix_one_at_a_time() -> Script:

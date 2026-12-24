@@ -3,6 +3,7 @@
 The real E2B path is covered by tests/live/test_e2b_live.py (opt-in, spends credit).
 """
 
+import re
 import time
 from collections.abc import Callable, Iterator
 from datetime import timedelta
@@ -542,3 +543,72 @@ def test_a_project_without_a_configured_formatter_is_left_as_it_is() -> None:
     call(warden, "write_file", path="src/errors.ts", content="for (const i of err.issues) {}")
     assert "Warden formatted" not in call(warden, "run_tests").output
     assert db.workspace_files(job_id)["src/errors.ts"] == "for (const i of err.issues) {}"
+
+
+# --- D-62: lookups that show enough and say what they searched ------------------------------------
+
+TYPES = """export type IdRequest = string;
+export type BlockRequest = {
+    embed: {
+        url: string;
+    };
+    type?: "embed";
+} | {
+    table: {
+        width: number;
+    };
+    type?: "table";
+};
+export interface Other {
+    id: IdRequest;
+}
+export declare class Client {
+    call(args: {
+        id: string;
+    }): void;
+    close(): void;
+}
+"""
+
+
+def _typed(make: Make, packages: tuple[str, ...]) -> SandboxBackend:
+    _, provider = make()
+    provider.repo_files["node_modules/notion/index.d.ts"] = TYPES
+    job_id = f"sbx-types-{time.time_ns()}"
+    return SandboxBackend(job_id, REPO, provider, http=_no_policy(), hint_packages=packages)
+
+
+def test_api_lookup_shows_a_declaration_in_full(make: Make) -> None:
+    backend = _typed(make, ("notion",))
+    found = backend.api_lookup("BlockRequest", ["notion"])
+    assert "In full (node_modules/notion/index.d.ts, lines 2-12):" in found
+    assert 'type?: "table";\n};' in found and "interface Other" not in found.split("In full")[1]
+    interface = backend.api_lookup("Other", ["notion"]).split("In full")[1]
+    assert "lines 13-15" in interface and "class Client" not in interface
+    whole_class = backend.api_lookup("Client", ["notion"]).split("In full")[1]
+    assert "lines 16-21" in whole_class and "close(): void;" in whole_class
+    one_line = backend.api_lookup("IdRequest", ["notion"])
+    assert "In full" not in one_line  # the matched line already says it all
+
+
+def test_a_long_declaration_says_where_to_read_on(make: Make) -> None:
+    _, provider = make()
+    body = "".join(f"    field{n}: string;\n" for n in range(400))
+    provider.repo_files["node_modules/notion/index.d.ts"] = f"export type Big = {{\n{body}}};\n"
+    job_id = f"sbx-types-{time.time_ns()}"
+    backend = SandboxBackend(job_id, REPO, provider, http=_no_policy())
+    found = backend.api_lookup("Big", ["notion"])
+    assert "lines 1-402" in found and len(found) < 4_000
+    (at,) = re.findall(r"read_file node_modules/notion/index.d.ts from start_line (\d+)", found)
+    assert f"field{int(at) - 3}: string" in found and f"field{int(at) - 2}: string" not in found
+
+
+def test_a_search_with_no_match_looks_in_the_upgraded_types(make: Make) -> None:
+    backend = _typed(make, ("notion",))
+    hit = call(backend, "search_code", query='type?: "table"').output
+    assert hit.startswith("no matches in this repository's own files.")
+    assert 'node_modules/notion/index.d.ts:11:    type?: "table";' in hit
+    miss = call(backend, "search_code", query="nowhere-at-all").output
+    assert "or in the type definitions of notion" in miss and "are not searched" in miss
+    # a match in the project itself is all the agent needs
+    assert "node_modules" not in call(backend, "search_code", query="err.errors").output
