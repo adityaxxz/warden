@@ -42,11 +42,10 @@ function Icon({ children }: { children: ReactNode }) {
   );
 }
 
-function SectionTitle({ eyebrow, title, children }: { eyebrow: string; title: string; children?: ReactNode }) {
+function SectionTitle({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <div className="max-w-2xl">
-      <p className="font-mono text-xs font-semibold uppercase tracking-[0.18em] text-accent">{eyebrow}</p>
-      <h2 className="mt-2 text-3xl font-semibold tracking-tight">{title}</h2>
+      <h2 className="text-3xl font-semibold tracking-tight">{title}</h2>
       {children ? <p className="mt-3 text-base leading-relaxed text-muted">{children}</p> : null}
     </div>
   );
@@ -95,7 +94,7 @@ export default function Landing() {
         <section id="how" className="mx-auto max-w-6xl scroll-mt-20 px-4 py-20">
           <div className="grid gap-12 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:gap-16">
             <div>
-              <SectionTitle eyebrow="How it works" title="From a failing PR to a fix you approve">
+              <SectionTitle title="From a failing PR to a fix you approve">
                 One durable job per PR, from the webhook to the pull request. You set the rules once;
                 Warden asks you only where your policy says to.
               </SectionTitle>
@@ -110,7 +109,7 @@ export default function Landing() {
         {/* Guarantees */}
         <section className="border-y border-line bg-card">
           <div className="mx-auto max-w-6xl px-4 py-20">
-            <SectionTitle eyebrow="Guarantees" title="Built so an agent can't go off script" />
+            <SectionTitle title="Built so an agent can't go off script" />
             <ul className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               {GUARANTEES.map((g) => (
                 <li key={g.title} className="rounded-xl border border-line bg-ground/70 p-6">
@@ -125,7 +124,7 @@ export default function Landing() {
 
         {/* Results */}
         <section id="benchmarks" className="mx-auto max-w-6xl scroll-mt-20 px-4 py-20">
-          <SectionTitle eyebrow="Measured" title="Results, with their setup named">
+          <SectionTitle title="Results, with their setup named">
             Ranges over repeated runs, never best runs.
           </SectionTitle>
           <dl className="mt-10 grid gap-4 md:grid-cols-3">
@@ -139,15 +138,15 @@ export default function Landing() {
           </dl>
 
           <div className="mt-6 overflow-x-auto rounded-xl border border-line bg-card">
-            <table className="w-full text-left text-[15px]">
+            <table className="w-full text-left text-[15px] tabular-nums">
               <caption className="px-6 pt-5 text-left text-sm text-muted">
                 Breaking changes fixed on the demo repositories, scored on hidden tests the agent never sees.
               </caption>
               <thead>
-                <tr className="border-b border-line text-xs uppercase tracking-wide text-muted">
-                  <th scope="col" className="px-6 py-3 font-semibold">Upgrade</th>
-                  <th scope="col" className="px-6 py-3 font-semibold">Official codemod alone</th>
-                  <th scope="col" className="px-6 py-3 font-semibold">Warden, three runs</th>
+                <tr className="border-b border-line text-sm text-muted">
+                  <th scope="col" className="px-6 py-3 font-medium">Upgrade</th>
+                  <th scope="col" className="px-6 py-3 font-medium">Official codemod alone</th>
+                  <th scope="col" className="px-6 py-3 font-medium">Warden, three runs</th>
                 </tr>
               </thead>
               <tbody>
@@ -157,8 +156,8 @@ export default function Landing() {
                       {r.repo}
                       {r.held_out ? <span className="ml-2 rounded-full bg-cyan-50 px-2 py-0.5 text-xs font-semibold text-accent-dark">held out</span> : null}
                     </td>
-                    <td className="px-6 py-3.5 font-mono text-muted">{r.codemod === null ? "none exists" : `${r.codemod} of ${r.breaks}`}</td>
-                    <td className="px-6 py-3.5 font-mono">{r.runs.join(", ")} of {r.breaks}</td>
+                    <td className="px-6 py-3.5 text-muted">{r.codemod === null ? "none exists" : `${r.codemod} of ${r.breaks}`}</td>
+                    <td className="px-6 py-3.5 font-semibold">{r.runs.join(", ")} of {r.breaks}</td>
                   </tr>
                 ))}
               </tbody>
