@@ -1,6 +1,8 @@
 """D-27 pieces that need no sandbox: codemod allowlist, git status parsing, compact test output, and
 the policy treating replace_in_file like write_file."""
 
+import pytest
+
 from warden.policy import GateContext, evaluate
 from warden.policy.models import Policy, Rule
 from warden.tools.sandbox import _porcelain_paths, failure_report  # pyright: ignore[reportPrivateUsage]
@@ -105,3 +107,53 @@ def test_the_silencing_report_counts_what_a_whole_fix_hides() -> None:
     assert silencing_report(old, old) == []
     assert silencing_report("// @ts-ignore\nx\n", "// @ts-ignore\ny\n") == []  # already there
     assert silencing_report("", "const v = w as Bar;\n") == []  # a new file's casts are not edits
+
+
+# --- D-60: the reason TypeScript gives last ---------------------------------------------------
+
+LONG = "{ embed: { url: string; caption?: string }; type?: 'embed' }".replace("'", '"') * 5
+MISSING = f"Property 'row' is missing in type '{LONG}' but required in type '{{ row: string }}'."
+SHAPE = f"error TS2322: Type '{LONG}' is not assignable to type 'Row[]'."
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        # tsc, tsc with "pretty", and ts-jest, which indents everything
+        f"src/a.ts(168,7): {SHAPE}\n  Type '{LONG}' is not assignable to type 'Row'.\n"
+        f"    {MISSING}\n",
+        f"src/a.ts:168:7 - {SHAPE}\n  Type '{LONG}' is not assignable.\n    {MISSING}\n\n"
+        "168       children,\n          ~~~~~~~~\n",
+        f"  \u25cf Test suite failed to run\n\n    src/a.ts:168:7 - {SHAPE}\n      {MISSING}\n\n"
+        "    168       children,\n",
+    ],
+)
+def test_the_last_line_of_a_type_error_reaches_the_agent(output: str) -> None:
+    report = failure_report(output).splitlines()
+    assert report[0] == "TypeScript errors: 1 in 1 files (tests did not run):"
+    assert report[2].startswith("  line 168: TS2322 Type '{ embed:")
+    assert report[2].endswith("is not assignable to type 'Row[]'.")  # the type is cut, not the end
+    assert report[3].startswith("    because: Property 'row' is missing in type '{ embed:")
+    assert report[3].endswith("but required in type '{ row: string }'.")
+    assert len(report) == 4 and max(map(len, report)) < 450
+
+
+def test_every_error_comes_before_any_reason_when_space_is_short() -> None:
+    def error(n: int) -> str:
+        return f"src/a.ts({n},1): error TS2322: Type 'A{n}' is not assignable to type 'B'.\n"
+
+    long_reason = "  Property 'x{}' is missing in type 'A' but required in type 'B'.\n"
+    text = "".join(error(n) + long_reason.format(n) for n in range(1, 31))
+    report = failure_report(text)
+    assert len(report) <= 3_000 and "more errors cut" not in report
+    assert report.count("TS2322") == 30 and 0 < report.count("because:") < 30
+    same = "".join(error(n) + long_reason.format("") for n in range(1, 4))
+    assert failure_report(same).count("because:") == 1  # one cause, said once
+
+
+def test_short_types_and_errors_without_an_explanation_are_untouched() -> None:
+    line = "src/a.ts(3,5): error TS2339: Property 'x' does not exist on type 'Y'."
+    assert failure_report(line + "\nFound 1 error.").splitlines()[1:] == [
+        "src/a.ts",
+        "  line 3: TS2339 Property 'x' does not exist on type 'Y'.",
+    ]

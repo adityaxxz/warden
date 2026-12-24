@@ -92,6 +92,14 @@ class Delivery(Protocol):
 
 
 @runtime_checkable
+class PrReadiness(Protocol):
+    """A backend that knows whether open_pr would be refused anyway (D-60): why, or None. Asked
+    before a person is: "do the tests pass" is not a question for an approval."""
+
+    def pr_blocked(self, branch: str) -> str | None: ...
+
+
+@runtime_checkable
 class ApprovalNotifier(Protocol):
     """A backend that can tell the people who decide (3.6): one comment on the Renovate PR per
     approval, linking to the job page. Idempotent under the key; failures never block the job."""

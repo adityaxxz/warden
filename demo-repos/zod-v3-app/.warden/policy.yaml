@@ -34,5 +34,4 @@ allow:
     tools: post_comment
 
 budget:
-  max_steps: 40
-  max_tokens: 400000
+  max_tokens: 1000000

@@ -940,6 +940,58 @@ def test_a_push_waits_until_a_newly_imported_package_is_declared(
     assert [(p.result or "")[:5] for p in pushes] == ["error", "ok: p"]
 
 
+def test_a_push_waits_when_a_package_still_in_use_was_taken_out(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CI_START_GRACE_S", "1")
+    get_settings.cache_clear()
+    world.sandbox.repo_files["src/app.ts"] = "import {z} from 'zod/v4';\n"
+    before = '{"name": "demo", "dependencies": {"zod": "^4.0.0"}}'
+    world.github.files[world.sha] = {"package.json": before}
+    swapped = '{"name": "demo", "dependencies": {"zod-extra": "^1.0.0"}}'
+    added = '{"name": "demo", "dependencies": {"zod": "^4.0.0", "zod-extra": "^1.0.0"}}'
+    fake = _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("write_file", "c2", path="package.json", content=swapped),
+            tool_reply("run_tests", "t1"),
+            tool_reply("git_push", "c3", branch=BRANCH),  # refused
+            tool_reply("write_file", "c4", path="package.json", content=added),
+            tool_reply("run_tests", "t2"),
+            tool_reply("git_push", "c5", branch=BRANCH),
+            tool_reply("wait_for_ci", "c6", branch=BRANCH),
+            tool_reply("open_pr", "c7", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c8", status="succeeded", summary="fixed"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "succeeded"
+    refused = [str(m.content) for m in fake.requests[4].messages if m.role == "tool"][-1]
+    assert 'zod, still imported by src/app.ts: put back "zod": "^4.0.0"' in refused
+
+
+def test_nobody_is_asked_to_approve_work_that_does_not_pass(world: World) -> None:
+    """D-60: a run whose tests and CI had failed waited hours for a person, whose yes Warden would
+    then have refused."""
+    world.github.files["main"] = {".warden/policy.yaml": DEMO_POLICY}
+    fake = _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.errors\n"),
+            tool_reply("run_tests", "t1"),  # fails
+            tool_reply("git_push", "c2", branch=BRANCH),
+            tool_reply("open_pr", "c3", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c4", status="failed", summary="stopped"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "failed"
+    assert approvals_db.for_job(world.job_id) == []
+    told = [str(m.content) for m in fake.requests[4].messages if m.role == "tool"][-1]
+    assert "the last run_tests did not pass" in told
+    row = next(r for r in list_audit(world.job_id) if r.action == "open_pr")
+    assert row.decision is None and (row.result or "").startswith("error: not opened")
+
+
 def test_what_changed_in_the_package_comes_before_the_usage_map(world: World) -> None:
     world.sandbox.usage = {
         "analysed": True,

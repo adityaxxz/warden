@@ -59,6 +59,7 @@ from warden.tools.base import (
     GreenState,
     GroupView,
     JobStats,
+    PrReadiness,
     Rewind,
     ToolBackend,
     ToolResult,
@@ -451,6 +452,18 @@ def start_job_step(task: dict[str, Any], kind: str = "agent") -> dict[str, Any]:
     return {"limits": limits.model_dump(), "policy": loaded.policy.model_dump(mode="json")}
 
 
+def _refused_anyway(backend: object, call: ToolCall) -> str | None:
+    """Why an open_pr that needs a person would be refused after they said yes, or None. If that
+    cannot be told (GitHub unreachable), the person is asked, as before."""
+    if call.name != "open_pr" or not isinstance(backend, PrReadiness):
+        return None
+    try:
+        return backend.pr_blocked(str(call.arguments.get("branch", "")))
+    except Exception as e:
+        log.warning("PR readiness check failed", extra={"error": f"{type(e).__name__}: {e}"[:200]})
+        return None
+
+
 class _StepOut(BaseModel):
     result: ToolResult
     decision: Decision | None = None  # None when the call was malformed and never reached the gate
@@ -496,6 +509,10 @@ def run_tool_step(
                     output=f"denied by policy rule '{decision.rule_id}': {decision.reason}. "
                     "This call was not executed; choose an approach the policy allows.",
                 )
+            elif decision.outcome == "ask" and (blocked := _refused_anyway(backend, tc)):
+                # D-60: no approval is opened, so a person is only asked about work that is ready
+                decision = None
+                result = ToolResult(ok=False, output=blocked)
             elif decision.outcome == "ask":
                 result = ToolResult(
                     ok=False,

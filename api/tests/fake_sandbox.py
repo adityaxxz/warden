@@ -255,7 +255,7 @@ class FakeSandbox:
         if cmd.startswith("git grep"):
             parts = shlex.split(cmd.split(" | head")[0])  # the regex may contain |
             query = parts[parts.index("-e") + 1]
-            regex = re.compile(query) if "-E" in parts else None
+            regex = re.compile(_posix_to_python(query)) if "-E" in parts else None
             code_only = "':(exclude)test/**'" in cmd
             hits: list[str] = []
             for path, text in sorted(self.files.items()):

@@ -407,6 +407,17 @@ def test_the_read_tool_shows_parts_but_edits_still_see_the_whole_file(make: Make
     assert not call(backend, "read_file", path="src/long.ts", start_line=881).ok
 
 
+def test_a_recreated_sandbox_installs_before_it_says_a_package_file_is_missing(make: Make) -> None:
+    """D-60: after hours of waiting for a person the sandbox was new, and reading any file of an
+    installed package failed until the next run_tests."""
+    backend, provider = make()
+    assert not call(backend, "read_file", path="node_modules/zod/index.d.ts").ok
+    assert provider.installs == 1  # it looked properly, once
+    assert not call(backend, "read_file", path="node_modules/zod/index.d.ts").ok
+    assert not call(backend, "read_file", path="src/nope.ts").ok
+    assert provider.installs == 1
+
+
 def test_the_usage_script_runs_with_the_upgraded_packages(make: Make) -> None:
     backend, provider = make(usage={"analysed": True, "configs": ["package.json"]})
     facts = backend.usage(["zod", "@scope/x"])

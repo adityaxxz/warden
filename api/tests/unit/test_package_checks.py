@@ -2,13 +2,21 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from warden.tools.declared import imported_packages, manifests_for, refusal, undeclared
+from warden.tools.declared import (
+    dropped,
+    import_line,
+    imported_packages,
+    manifests_for,
+    refusal,
+    undeclared,
+)
 from warden.upgrade.changes import (
     CHANGES,
     CHANGES_CHARS,
@@ -74,6 +82,33 @@ def test_only_new_unlisted_imports_in_shipped_code_count() -> None:
     assert 'add "new-one": "^2.1.0" to "dependencies"' in refusal(
         {"new-one": ("src/a.ts", "2.1.0")}
     )
+
+
+def test_a_package_taken_out_while_the_code_still_imports_it_is_named() -> None:
+    before = '{"dependencies": {"@acme/server": "^5.5.1", "unused": "1", "moved": "2"}, '
+    before += '"devDependencies": {"@types/x": "1"}}'
+    after = '{"dependencies": {"@acme/express5": "^1.0.0"}, "devDependencies": {"moved": "2"}}'
+    users = {"@acme/server": "src/index.ts", "moved": "src/b.ts", "@types/x": "src/c.ts"}
+    found = dropped({"package.json": after, "src/a.ts": ""}, lambda _p: before, users.get)
+    assert found == {"@acme/server": ("src/index.ts", "^5.5.1")}
+    text = refusal({}, found)
+    assert text.startswith("not pushed: your change took packages out of package.json")
+    assert 'still imported by src/index.ts: put back "@acme/server": "^5.5.1"' in text
+    both = refusal({"glob": ("src/a.ts", "3.0.0")}, found)
+    assert "does not list" in both and "Also, your change took packages out" in both
+
+
+def test_the_import_pattern_finds_real_imports_only() -> None:
+    pattern = import_line("@acme/server").replace("[[:space:]]", r"\s")
+    hits = [
+        "import { A } from '@acme/server';",
+        '} from "@acme/server/plugin/drain";',
+        "const a = require('@acme/server')",
+        "import '@acme/server';",
+    ]
+    misses = ["import x from '@acme/server-extra';", "// see @acme/server", "'@acme/server'"]
+    assert all(re.search(pattern, line) for line in hits)
+    assert not any(re.search(pattern, line) for line in misses)
 
 
 # --- what changed in the package ----------------------------------------------------------------

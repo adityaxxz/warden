@@ -430,8 +430,15 @@ class SandboxBackend:
         path = safe_path(a.path)
 
         def read(h: SandboxHandle) -> str:
+            full = f"{REPO_DIR}/{path}"
             try:
-                return h.read(f"{REPO_DIR}/{path}")
+                return h.read(full)
+            except FileNotFoundError:
+                # D-60: a recreated sandbox (a long wait for a person) has no packages installed
+                if not path.startswith("node_modules/") or self._install(h).exit_code != 0:
+                    raise ToolError(f"no such file: {path}") from None
+            try:
+                return h.read(full)
             except FileNotFoundError:
                 raise ToolError(f"no such file: {path}") from None
 
@@ -904,23 +911,67 @@ def own_compile_errors(text: str) -> bool:
     return False
 
 
+_QUOTED_TYPE = re.compile(r"'([^'\n]{120,})'")
+MESSAGE_CHARS = 420
+REASON_CHARS = 420
+
+
+def shorten_types(message: str, limit: int) -> str:
+    """A compiler message with its long quoted types cut in the middle, so that what it says about
+    them stays readable; then the whole cut to `limit`."""
+    short = _QUOTED_TYPE.sub(lambda m: f"'{m[1][:70]} ... {m[1][-30:]}'", message)
+    return short if len(short) <= limit else short[: limit - 4] + " ..."
+
+
+def _explanation(lines: list[str], start: int) -> list[str]:
+    """The lines under the error at `start` that explain it: tsc indents each one deeper than the
+    error. They end at a blank line (tsc's pretty form then shows the code) or the next error."""
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    out: list[str] = []
+    for line in lines[start + 1 :]:
+        if len(line) - len(line.lstrip()) <= indent or not line.strip() or _TSC.match(line.strip()):
+            break
+        out.append(line.strip())
+    return out
+
+
 def failure_report(text: str, limit: int = 3_000) -> str:
     """A failing test run, compact: TypeScript errors grouped by file, or the failing vitest lines.
-    Smaller tool results leave more of the job's token budget for fixing (D-27)."""
+    Smaller tool results leave more of the job's token budget for fixing (D-27).
+
+    D-60: with the reason TypeScript gives last. For a type that changed shape the first line only
+    lists two long types; the line that says "Property 'table_row' is missing" comes at the end,
+    and was dropped (9 runs on one project never saw it)."""
     text = _ANSI.sub("", text)
-    errors: dict[str, list[str]] = {}
-    for line in text.splitlines():
+    lines = text.splitlines()
+    errors: dict[str, list[tuple[str, str]]] = {}  # file -> (error, its reason or "")
+    for n, line in enumerate(lines):
         m = _TSC.match(line.strip())
         if m:
+            message = shorten_types(m["msg"], MESSAGE_CHARS)
+            why = _explanation(lines, n)
             errors.setdefault(m["file"], []).append(
-                f"  line {m['line'] or m['pline']}: {m['code']} {m['msg'][:220]}"
+                (
+                    f"  line {m['line'] or m['pline']}: {m['code']} {message}",
+                    f"    because: {shorten_types(why[-1], REASON_CHARS)}" if why else "",
+                )
             )
     if errors:
         total = sum(len(v) for v in errors.values())
-        out = [f"TypeScript errors: {total} in {len(errors)} files (tests did not run):"]
+        head = f"TypeScript errors: {total} in {len(errors)} files (tests did not run):"
+        # every error first, then reasons while there is room; the same reason only once
+        room = limit - len(head) - sum(len(f) + 1 for f in errors)
+        room -= sum(len(e) + 1 for found in errors.values() for e, _ in found)
+        said: set[str] = set()
+        out = [head]
         for file in sorted(errors):
             out.append(file)
-            out.extend(errors[file])
+            for error, reason in errors[file]:
+                out.append(error)
+                if reason and reason not in said and len(reason) + 1 <= room:
+                    out.append(reason)
+                    said.add(reason)
+                    room -= len(reason) + 1
         report = "\n".join(out)
         if len(report) > limit:
             report = report[:limit].rsplit("\n", 1)[0] + "\n[... more errors cut]"

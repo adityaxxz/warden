@@ -5,13 +5,16 @@ needs. The tests then pass here and the project breaks for whoever installs it: 
 that passed tests and CI required `minimatch`, present only through a development tool, and
 crashed on a production install (practice run, 2026-12-23).
 
-Only imports the job added are looked at, and only packages that are installed without being
-listed: a name that is not installed fails the compile or the tests by itself, or is a path alias.
+Only what the job changed is looked at: imports it added, and lines it took out of package.json. A
+new import counts only when the package is installed without being listed: a name that is not
+installed fails the compile or the tests by itself, or is a path alias.
 """
 
-import json
 import re
 from collections.abc import Callable
+from typing import Any
+
+from pydantic import TypeAdapter
 
 from warden.upgrade.imports import package_of
 
@@ -71,6 +74,7 @@ _BUILTIN = frozenset(
         "zlib",
     ]
 )
+_MANIFEST = TypeAdapter(dict[str, Any])
 _GROUPS = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
 
 
@@ -89,17 +93,10 @@ def imported_packages(source: str) -> set[str]:
 def declared_packages(manifest: str) -> set[str]:
     """Everything one package.json lists, and its own name (a project may import itself)."""
     try:
-        data = json.loads(manifest)
+        name = _MANIFEST.validate_json(manifest).get("name", "")
     except ValueError:
         return set()
-    if not isinstance(data, dict):
-        return set()
-    names = {str(data.get("name", ""))}  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
-    for group in _GROUPS:
-        found = data.get(group)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-        if isinstance(found, dict):
-            names |= {str(k) for k in found}  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
-    return names
+    return {str(name), *_entries(manifest)}
 
 
 def manifests_for(path: str) -> list[str]:
@@ -131,15 +128,72 @@ def undeclared(
     return out
 
 
-def refusal(found: dict[str, tuple[str, str]]) -> str:
-    """{package: (file, installed version)} -> why the push was not made, and what to do."""
-    lines = "\n".join(
-        f'- {path} imports {name}: add "{name}": "^{version}" to "dependencies"'
-        for name, (path, version) in found.items()
-    )
-    return (
-        "not pushed: the code now imports packages that package.json does not list. They are here "
-        "only because another package needs them, so the project would crash where it is installed "
-        f"normally:\n{lines}\nEither do that in package.json, or use what the project already "
-        "has. Then run_tests and git_push again."
-    )
+def _entries(manifest: str) -> dict[str, str]:
+    """{package: version range} of everything a package.json lists."""
+    out: dict[str, str] = {}
+    try:
+        data = _MANIFEST.validate_json(manifest)
+    except ValueError:
+        return out
+    for group in _GROUPS:
+        found = data.get(group)
+        if isinstance(found, dict):
+            for name, version in found.items():  # pyright: ignore[reportUnknownVariableType]
+                out[str(name)] = str(version)  # pyright: ignore[reportUnknownArgumentType]
+    return out
+
+
+def dropped(
+    files: dict[str, str],
+    before: Callable[[str], str],
+    importer: Callable[[str], str | None],
+) -> dict[str, tuple[str, str]]:
+    """{package: (file, version range)} for packages the job took out of a package.json while the
+    code still imports them. `importer` names a source file that imports a package, or None.
+    Practice run of 2026-12-24: a new package replaced the line of the one it extends."""
+    out: dict[str, tuple[str, str]] = {}
+    for path, text in sorted(files.items()):
+        if path.rsplit("/", 1)[-1] != "package.json" or not text.strip():
+            continue
+        now = _entries(text)
+        for name, version in sorted(_entries(before(path)).items()):
+            if name in now or name.startswith("@types/"):
+                continue
+            if where := importer(name):
+                out[name] = (where, version)
+    return out
+
+
+def import_line(package: str) -> str:
+    """An extended regular expression for a line that loads `package` or a path inside it."""
+    name = re.escape(package).replace("/", "[/]")
+    return rf"""(from|import|require[(]|import[(])[[:space:]]*['"]{name}(/[^'"]*)?['"]"""
+
+
+def refusal(
+    found: dict[str, tuple[str, str]], removed: dict[str, tuple[str, str]] | None = None
+) -> str:
+    """Why the push was not made, and what to do. `found`: {package: (file, installed version)}
+    imported without being listed; `removed`: {package: (file, version range)} no longer listed."""
+    parts: list[str] = []
+    if found:
+        lines = "\n".join(
+            f'- {path} imports {name}: add "{name}": "^{version}" to "dependencies"'
+            for name, (path, version) in found.items()
+        )
+        parts.append(
+            "the code now imports packages that package.json does not list. They are here only "
+            "because another package needs them, so the project would crash where it is installed "
+            f"normally:\n{lines}\nEither do that in package.json, or use what the project already "
+            "has."
+        )
+    if removed:
+        lines = "\n".join(
+            f'- {name}, still imported by {path}: put back "{name}": "{version}"'
+            for name, (path, version) in removed.items()
+        )
+        parts.append(
+            "your change took packages out of package.json that the code still imports. Add new "
+            f"packages on their own line instead of replacing one:\n{lines}"
+        )
+    return "not pushed: " + "\nAlso, ".join(parts) + "\nThen run_tests and git_push again."

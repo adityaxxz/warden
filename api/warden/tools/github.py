@@ -30,7 +30,7 @@ from warden.integrations.github_app import GitHubError, RepoClient
 from warden.observability.audit import list_audit
 from warden.policy.evaluator import FILE_WRITE_TOOLS
 from warden.tools.base import ToolError, ToolResult, job_stats
-from warden.tools.declared import refusal, undeclared
+from warden.tools.declared import dropped, import_line, refusal, undeclared
 from warden.tools.sandbox import SandboxBackend
 from warden.tools.specs import (
     CHECK_BEHAVIOUR,
@@ -325,33 +325,51 @@ class UpgradeBackend:
         def original(path: str) -> str:
             return self.github.file_text(path, self.target.head_sha) or ""
 
+        def importer(package: str) -> str | None:
+            hits = self.workspace.grep_code(import_line(package))
+            return hits[0].split(":", 1)[0] if hits else None
+
         try:
             found = undeclared(files, original, original)
             installed = self.workspace.installed_versions(list(found)) if found else {}
+            removed = dropped(files, original, importer)
         except Exception as e:
             log.warning(
                 "undeclared-package check failed", extra={"error": f"{type(e).__name__}: {e}"[:200]}
             )
             return ""
-        hits = {n: (found[n], v) for n, v in installed.items() if v}
-        return refusal(hits) if hits else ""
+        hits = {n: (found[n], v) for n, v in installed.items() if v and n not in removed}
+        return refusal(hits, removed) if hits or removed else ""
+
+    def pr_blocked(self, branch: str) -> str | None:
+        """Why open_pr on this branch would be refused, or None (also when a PR is open already)."""
+        try:
+            branch = _branch(branch)
+        except ToolError as e:
+            return str(e)
+        if self.github.get_ref(branch) is None:
+            return f"branch {branch} has not been pushed"
+        if self.github.find_open_pull(branch) is not None:
+            return None
+        why = self._not_working()
+        if why is None:
+            return None
+        return (
+            f"not opened: Warden opens a pull request only for a working upgrade, and {why}. "
+            "Fix it, run_tests, git_push, wait_for_ci, then open_pr."
+        )
 
     def _open_pr(self, a: OpenPrArgs) -> ToolResult:
         branch = _branch(a.branch)
-        if self.github.get_ref(branch) is None:
-            raise ToolError(f"branch {branch} has not been pushed")
+        why = self.pr_blocked(branch)
+        if why is not None:
+            raise ToolError(why)
         existing = self.github.find_open_pull(branch)
         if existing is not None:
             return ToolResult(
                 ok=True,
                 output=f"PR #{existing['number']} is already open: {existing['html_url']}",
                 replayed=True,
-            )
-        why = self._not_working()
-        if why is not None:
-            raise ToolError(
-                f"not opened: Warden opens a pull request only for a working upgrade, and {why}. "
-                "Fix it, run_tests, git_push, wait_for_ci, then open_pr."
             )
         pr = self.github.create_pull(
             head=branch, base=self.target.base_branch, title=a.title, body=self._pr_body(a.body)
