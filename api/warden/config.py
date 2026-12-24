@@ -60,9 +60,17 @@ class Settings(BaseSettings):
     llm_budget_recheck_s: float = 900.0
 
     # Free-tier limits. Re-check the provider dashboards; these are the ONLY place limits live.
-    # Advisor (D-28): a stronger Gemini model for one plan and one review per upgrade job.
-    # Empty means off. Free tier for e.g. gemini-3.8-flash: 5 RPM, 250K TPM, 20 RPD.
+    # Advisor: a stronger Gemini model with its own small quota. Empty means off. When set, it
+    # reviews the attempts of a stuck upgrade job (D-63). Free tier for e.g. gemini-3.8-flash:
+    # 5 RPM, 250K TPM, 20 RPD.
     advisor_model: str = ""
+    # D-28: also let it write a plan for every job and review the first open_pr (never measured).
+    advisor_plan_review: bool = False
+    # Its answers took 6 to 341 s on 2026-12-24, and it was often overloaded (HTTP 503).
+    advisor_timeout_s: float = 400.0
+    # How long one step-back review may wait for it in all, tries included, before the main model
+    # does the review. Never the wait until tomorrow's quota that other calls accept.
+    advisor_patience_s: float = 900.0
     advisor_rpm: int = 5
     advisor_tpm: int = 250_000
     advisor_rpd: int = 20

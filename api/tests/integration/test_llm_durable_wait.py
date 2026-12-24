@@ -17,7 +17,7 @@ from warden.llm.fake import FakeLLM
 from warden.llm.ledger import InMemoryLedger
 from warden.llm.router import LLMRouter
 from warden.llm.runtime import set_router
-from warden.llm.types import LLMRequest, Message
+from warden.llm.types import LLMError, LLMRequest, LLMResponse, Message, ProviderError
 
 pytestmark = pytest.mark.integration
 
@@ -134,3 +134,79 @@ def test_a_raised_cap_applies_at_the_next_recheck_not_at_the_reset(
     assert waiting.get_result()["text"].startswith("reply")
     assert time.monotonic() - started < 30, "the raised cap should apply at the next re-check"
     get_settings.cache_clear()
+
+
+# --- D-63: a call that may only wait so long -----------------------------------------------------
+
+
+@pytest.fixture
+def quick_retries(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    from warden.config import get_settings
+
+    monkeypatch.setenv("LLM_TRANSIENT_RETRY_BASE_S", "0.01")
+    monkeypatch.setenv("LLM_TRANSIENT_RETRIES", "0")  # patience decides, not the usual count
+    get_settings.cache_clear()
+    yield
+    monkeypatch.undo()
+    get_settings.cache_clear()
+
+
+def _advisor(script: list[LLMResponse | LLMError | str], rpd: int = 20) -> InMemoryLedger:
+    limits = {"advisor": ProviderLimits(provider="advisor", rpm=1000, rpd=rpd)}
+    ledger = InMemoryLedger(limits, QuotaCalendar())
+    set_router(LLMRouter({"advisor": FakeLLM(script, name="advisor")}, ledger))
+    return ledger
+
+
+def _ask(patience_s: float) -> dict[str, object]:
+    with SetWorkflowID(f"llm-patience-{time.time_ns()}"):
+        return DBOS.start_workflow(
+            llm_queue.llm_call, _request(), "dev", "pinned_model", "advisor", None, patience_s
+        ).get_result()
+
+
+def _used_today(ledger: InMemoryLedger) -> int:
+    return ledger.report()["advisor"]["day"]["requests"]["used"]
+
+
+def test_an_overloaded_model_is_tried_again_and_refusals_cost_no_quota(
+    dbos_runtime: None, quick_retries: None
+) -> None:
+    busy = ProviderError("gemini HTTP 503: high demand", transient=True)
+    ledger = _advisor([busy, busy, "the review"])
+    try:
+        assert _ask(30.0)["text"] == "the review"
+        assert _used_today(ledger) == 1  # not 3: a refused call used none of the 20 a day
+    finally:
+        set_router(None)
+
+
+def test_a_timeout_keeps_its_booking_and_patience_runs_out(
+    dbos_runtime: None, quick_retries: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from warden.config import get_settings
+
+    monkeypatch.setenv("LLM_TRANSIENT_RETRY_BASE_S", "0.4")
+    get_settings.cache_clear()
+    slow = ProviderError("advisor: transport error: ReadTimeout", transient=True)
+    ledger = _advisor([slow] * 9)
+    try:
+        with pytest.raises(Exception, match="ReadTimeout"):
+            _ask(1.0)  # 0.4 s, then 1.2 s more would be too long
+        assert _used_today(ledger) == 2  # the provider may have counted both
+    finally:
+        set_router(None)
+
+
+def test_a_patient_call_never_waits_for_tomorrows_quota(
+    dbos_runtime: None, quick_retries: None
+) -> None:
+    _advisor(["first", "never asked"], rpd=1)
+    try:
+        assert _ask(30.0)["text"] == "first"
+        started = time.monotonic()
+        with pytest.raises(Exception, match="not within 30 s"):
+            _ask(30.0)
+        assert time.monotonic() - started < 10
+    finally:
+        set_router(None)

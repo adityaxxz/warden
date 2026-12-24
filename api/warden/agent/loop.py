@@ -31,9 +31,12 @@ from pydantic import BaseModel, Field
 from warden.agent.prompt import NUDGE, STALL_NUDGE, render_rules, repeat_notice
 from warden.agent.revisits import EditHistory, result_text
 from warden.agent.stuck import (
+    ADVISOR_OUTPUT_TOKENS,
     FILES_CHARS,
+    LOOKUPS_CHARS,
     STEP_BACK_RESERVE,
     Attempts,
+    Lookups,
     step_back_note,
     step_back_request,
 )
@@ -334,6 +337,8 @@ class AgentTask(BaseModel):
     progress_guard: bool = False
     # Advisor (D-28): provider for the review before the first open_pr; None means off.
     advisor: ProviderName | None = None
+    # D-63: provider asked first for the step-back review (D-62); None: the job's own model.
+    step_back_with: ProviderName | None = None
     # Work-order lines to check (D-36): (file, code). The first git_push is held once while any
     # of them is unchanged.
     flagged: list[tuple[str, str]] = Field(default_factory=list[tuple[str, str]])
@@ -389,6 +394,7 @@ class _Limits(BaseModel):
     give_up_holds: int = 0
     step_back_after: int = 0  # D-62
     step_back_max: int = 0
+    advisor_patience_s: float = 0  # D-63
     # Default keeps jobs started before 3.3 replayable (their checkpointed limits lack it).
     ci_wait_timeout_s: int = 1_800
     ci_start_grace_s: int = 180
@@ -443,6 +449,7 @@ def start_job_step(task: dict[str, Any], kind: str = "agent") -> dict[str, Any]:
         give_up_holds=s.agent_give_up_holds if t.deliver and t.progress_guard else 0,
         step_back_after=s.agent_step_back_after if t.deliver and t.progress_guard else 0,
         step_back_max=s.agent_step_back_max,
+        advisor_patience_s=s.advisor_patience_s,
         max_context_tokens=memory.max_context_tokens if memory else s.job_max_context_tokens,
         max_output_tokens=s.agent_max_output_tokens,
         tool_output_chars=s.agent_tool_output_chars,
@@ -676,21 +683,24 @@ def changed_files_step() -> dict[str, str]:
 
 
 @DBOS.step()
-def step_back_step(step: int, flat: int, best_step: int, plan: str) -> None:
+def step_back_step(step: int, flat: int, best_step: int, plan: str, by_advisor: bool) -> None:
     job_id = DBOS.workflow_id or ""
     write_audit(
         job_id=job_id,
         step=step,
         actor="system",
         action="step_back",
-        args={"flat": flat, "best_step": best_step},
+        args={"flat": flat, "best_step": best_step, "by_advisor": by_advisor},
         result=(
             f"{flat} test runs without a better result than step {best_step}; asked for a "
             f"different approach. {plan or 'No review: the request failed or did not fit.'}"
         )[:500],
         call_key=f"{job_id}:{step}:step_back",
     )
-    log.info("stepped back", extra={"step": step, "flat": flat, "reviewed": bool(plan)})
+    log.info(
+        "stepped back",
+        extra={"step": step, "flat": flat, "reviewed": bool(plan), "by_advisor": by_advisor},
+    )
 
 
 @DBOS.step()
@@ -1327,14 +1337,50 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
     untested = False  # an edit since the last run_tests
     attempts = Attempts()  # D-62: what was tried since the best result
     step_backs = 0
+    lookups = Lookups()
+
+    def ask_advisor(files: dict[str, str], report: str) -> str:
+        """D-63: the review by the stronger model, or "" when it is not to be had in time. Its
+        tokens are not the job's: it has its own, much smaller, daily budget of requests."""
+        nonlocal requests
+        if task.step_back_with is None:
+            return ""
+        request = step_back_request(
+            task.goal,
+            task.rules,
+            attempts.text(),
+            files,
+            report,
+            ADVISOR_OUTPUT_TOKENS,
+            2 * FILES_CHARS,
+            lookups.text(LOOKUPS_CHARS),
+        )
+        try:
+            answer = call_llm(
+                request,
+                purpose=task.purpose,
+                policy="pinned_model",
+                pinned=task.step_back_with,
+                patience_s=limits.advisor_patience_s,
+            )
+        except Exception as e:  # LLM layer errors arrive re-raised from the child workflow
+            log.warning(
+                "advisor step-back failed", extra={"error": f"{type(e).__name__}: {e}"[:200]}
+            )
+            return ""
+        requests += 1
+        return answer.text.strip()
 
     def step_back(step: int, report: str) -> str:
         """D-62: one request outside the agent's history that reviews the attempts. A request that
         fails or does not fit costs the job nothing: the agent still gets the list."""
         files = changed_files_step()
+        plan = ask_advisor(files, report)
+        by_advisor = bool(plan)
         room = request_ceiling(limits.max_context_tokens, limits.max_output_tokens)
-        plan = ""
-        for files_chars in (FILES_CHARS, 0):
+        for files_chars, lookup_chars in ((FILES_CHARS, LOOKUPS_CHARS), (0, LOOKUPS_CHARS), (0, 0)):
+            if plan:
+                break
             request = step_back_request(
                 task.goal,
                 task.rules,
@@ -1343,6 +1389,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                 report,
                 limits.max_output_tokens,
                 files_chars,
+                lookups.text(lookup_chars),
             )
             if heuristic_input_tokens(request) > room:
                 continue
@@ -1355,7 +1402,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                         extra={"error": f"{type(e).__name__}: {e}"[:200]},
                     )
             break
-        step_back_step(step, attempts.flat, attempts.best_step, plan)
+        step_back_step(step, attempts.flat, attempts.best_step, plan, by_advisor)
         return step_back_note(attempts.flat, attempts.best_step, attempts.errors(), plan)
 
     def go_back(step: int, why: str) -> str:
@@ -1474,6 +1521,8 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             out = perform(step, index, call_json, stats, hold, check)
             revisit: str | None = None
             note = ""
+            if out.ok:
+                lookups.add(call.name, call.arguments, out.output)
             if call.name == "open_pr" and not out.ok and " was rejected by " in out.output:
                 declined = True
             if task.progress_guard:

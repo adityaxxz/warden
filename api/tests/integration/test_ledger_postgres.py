@@ -77,6 +77,17 @@ def test_minute_limit_then_next_minute(ledger: PostgresLedger) -> None:
     assert isinstance(ledger.reserve(p, "eval", 10, later), Reservation)
 
 
+def test_a_released_call_is_back_in_the_days_budget(ledger: PostgresLedger) -> None:
+    p = name_of(ledger)
+    first, second = ledger.reserve(p, "user", 100), ledger.reserve(p, "user", 100)
+    assert isinstance(first, Reservation) and isinstance(second, Reservation)
+    ledger.release(second)
+    report = ledger.report()[p]
+    assert report["day"]["requests"]["used"] == 1 and report["day"]["tokens"]["used"] == 100
+    assert report["minute"]["requests"]["used"] == 2  # it was sent, so the pace still counts it
+    assert isinstance(ledger.reserve(p, "user", 100), Reservation)  # the pool of 2 has room
+
+
 def test_settle_corrects_tokens(ledger: PostgresLedger) -> None:
     p = name_of(ledger)
     res = ledger.reserve(p, "user", 1_000)

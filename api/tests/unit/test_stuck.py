@@ -1,7 +1,13 @@
 """D-62: what Warden keeps of a job's attempts, and how it reads one error out of a test report.
 The reports are shortened copies of real ones from the runs of 2026-12-24."""
 
-from warden.agent.stuck import Attempts, first_error, step_back_note, step_back_request
+from warden.agent.stuck import (
+    Attempts,
+    Lookups,
+    first_error,
+    step_back_note,
+    step_back_request,
+)
 
 JEST_PARSE = """FAILED (exit code 1)
 > jest
@@ -130,3 +136,25 @@ def test_the_request_carries_no_history_and_the_note_works_without_a_review() ->
     note = step_back_note(3, 7, "- step 9: 1 failing test", "Use an array of paths.")
     assert "nothing better than step 7" in note and "Use an array of paths." in note
     assert "approach of a different kind" in step_back_note(3, 7, "- step 9", "")
+
+
+def test_lookups_go_into_the_request_guide_first() -> None:
+    seen = Lookups()
+    seen.add("read_guide", {"section": 23}, "Regexp characters are not supported.")
+    seen.add("api_lookup", {"name": "Old"}, "Old: 1")
+    seen.add("api_lookup", {"name": "New"}, "New: 1")
+    seen.add("read_file", {"path": "src/a.ts"}, "never kept: the changed files are shown")
+    text = seen.text(9_000)
+    order = [text.index(x) for x in ("read_guide(23)", "api_lookup(New)", "api_lookup(Old)")]
+    assert order == sorted(order) and "read_file" not in text
+
+    seen.add("api_lookup", {"name": "Old"}, "Old: 2")  # asked again: the newest now
+    text = seen.text(9_000)
+    assert text.index("Old: 2") < text.index("New: 1") and "Old: 1" not in text
+    seen.add("api_lookup", {"name": "Big"}, "x" * 5_000)
+    short = seen.text(120)  # what does not fit is left out whole
+    assert "Regexp characters" in short and "xxx" not in short
+    assert seen.text(0) == ""
+
+    request = step_back_request("t", [], "a", {}, "r", 500, lookups=text)
+    assert "What the agent looked up:\n--- read_guide(23)" in request.messages[1].content

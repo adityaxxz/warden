@@ -981,6 +981,50 @@ def test_a_failed_review_does_not_stop_the_job(use_script: Callable[[Script], Fa
     assert "No review" in (row.result or "")
 
 
+def _with_advisor(
+    script: Sequence[LLMResponse | LLMError | str], review: LLMResponse | LLMError | str
+) -> tuple[FakeLLM, FakeLLM]:
+    fake, advisor = FakeLLM(list(script), name="fake"), FakeLLM([review], name="advisor")
+    limits = {
+        "fake": ProviderLimits(
+            provider="fake",
+            rpm=1000,
+            rpd=1000,
+            pool_daily_requests={"user_jobs": 1000, "eval_dev": 1000},
+        ),
+        "advisor": ProviderLimits(provider="advisor", rpm=1000, rpd=20),
+    }
+    ledger = InMemoryLedger(limits, QuotaCalendar())
+    set_router(LLMRouter({"fake": fake, "advisor": advisor}, ledger))
+    return fake, advisor
+
+
+def test_the_stronger_model_reviews_with_what_the_agent_looked_up(dbos_runtime: None) -> None:
+    script = [s for s in _stuck_script("unused") if s != "unused"]
+    fake, advisor = _with_advisor(script, "The rule is in the guide: use _.map.")
+    try:
+        job_id, result = _start(_delivering(step_back_with="advisor"), _three_files())
+    finally:
+        set_router(None)
+    assert result.status == "succeeded", result.reason
+    assert len(advisor.requests) == 1  # and the job's own model was not asked for a review
+    assert "Attempts, oldest first" in advisor.requests[0].messages[1].content
+    assert "use _.map." in str(fake.requests[9].messages[-1].content)
+    (row,) = [r for r in list_audit(job_id) if r.action == "step_back"]
+    assert "use _.map." in (row.result or "")
+
+
+def test_the_jobs_own_model_reviews_when_the_stronger_one_fails(dbos_runtime: None) -> None:
+    fake, advisor = _with_advisor(_stuck_script("Use _.map instead."), LLMError("down"))
+    try:
+        _, result = _start(_delivering(step_back_with="advisor"), _three_files())
+    finally:
+        set_router(None)
+    assert result.status == "succeeded", result.reason
+    assert len(advisor.requests) == 1
+    assert "Use _.map instead." in str(fake.requests[10].messages[-1].content)
+
+
 def test_only_delivering_jobs_step_back(use_script: Callable[[Script], FakeLLM]) -> None:
     script = [s for s in _stuck_script("unused") if s != "unused"]
     use_script(script)

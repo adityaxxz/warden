@@ -619,6 +619,7 @@ def test_codemod_runs_before_the_agent_and_its_fix_is_pushed(
 
 def _advisor_world(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ADVISOR_MODEL", "gemini-3.8-flash")
+    monkeypatch.setenv("ADVISOR_PLAN_REVIEW", "true")
     monkeypatch.setenv("CI_START_GRACE_S", "1")
     get_settings.cache_clear()
 

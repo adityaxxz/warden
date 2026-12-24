@@ -44,7 +44,12 @@ def build_router(settings: Settings) -> LLMRouter:
     if settings.advisor_model:  # D-28, off unless configured
         providers["advisor"] = AdvisorProvider(
             estimate_margin=settings.gemini_estimate_margin,
-            **{**common, "api_key": settings.gemini_api_key, "model": settings.advisor_model},
+            **{
+                **common,
+                "api_key": settings.gemini_api_key,
+                "model": settings.advisor_model,
+                "timeout_s": settings.advisor_timeout_s,
+            },
         )
     return LLMRouter(
         providers,

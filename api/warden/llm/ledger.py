@@ -50,6 +50,11 @@ class Ledger(Protocol):
 
     def settle(self, reservation: Reservation, usage: Usage | None) -> None: ...
 
+    def release(self, reservation: Reservation) -> None:
+        """Give a booked call back to the day's budget: the provider refused it with a server
+        error, so it used no quota. The minute window keeps it (it was sent)."""
+        ...
+
     def observe_rate_limited(self, err: RateLimited, now: datetime | None = None) -> None: ...
 
     def observe_snapshot(
@@ -175,6 +180,13 @@ class InMemoryLedger:
             key = (reservation.provider, reservation.purpose, window, start)
             if key in self.counters:  # pyright: ignore[reportUnnecessaryContains]
                 self.counters[key].tokens += delta  # type: ignore[index]
+
+    def release(self, reservation: Reservation) -> None:
+        key = (reservation.provider, reservation.purpose, "day", reservation.day_start)
+        c = self.counters.get(key)  # type: ignore[arg-type]
+        if c is not None:
+            c.requests = max(0, c.requests - 1)
+            c.tokens = max(0, c.tokens - reservation.est_tokens)
 
     def observe_rate_limited(self, err: RateLimited, now: datetime | None = None) -> None:
         now = now or _now()
@@ -309,6 +321,22 @@ class PostgresLedger:
                         output_tokens=LLMUsage.output_tokens + usage.output_tokens,
                     )
                 )
+
+    def release(self, reservation: Reservation) -> None:
+        with new_session() as s, s.begin():
+            s.execute(
+                update(LLMUsage)
+                .where(
+                    LLMUsage.provider == reservation.provider,
+                    LLMUsage.purpose == reservation.purpose,
+                    LLMUsage.window_kind == "day",
+                    LLMUsage.window_start == reservation.day_start,
+                )
+                .values(
+                    requests=func.greatest(LLMUsage.requests - 1, 0),
+                    tokens=func.greatest(LLMUsage.tokens - reservation.est_tokens, 0),
+                )
+            )
 
     def _set_state(
         self,

@@ -227,7 +227,8 @@ Call several tools in one reply when they do not depend on each other."""
         progress_guard=True,
         # D-28: the advisor is on only when configured; decided here, in the triage step, so a
         # config change cannot change a running job.
-        advisor="advisor" if settings.advisor_model else None,
+        advisor="advisor" if settings.advisor_model and settings.advisor_plan_review else None,
+        step_back_with="advisor" if settings.advisor_model else None,  # D-63
         # D-41: the threshold counts only the history; the brief (work order, behaviour) is fixed.
         # D-58: 4,000 is now the fallback, for a repository whose policy caps the job's tokens.
         compaction_threshold=4_000,

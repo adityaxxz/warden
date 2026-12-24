@@ -10,6 +10,8 @@
 """
 
 import logging
+import re
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -101,6 +103,7 @@ def plan_step(
 @DBOS.step()
 def generate_step(provider: ProviderName, req: dict[str, Any]) -> dict[str, Any]:
     p = get_router().providers[provider]
+    started = time.monotonic()
     try:
         resp = p.generate(LLMRequest.model_validate(req))
     except RateLimited as e:
@@ -112,7 +115,11 @@ def generate_step(provider: ProviderName, req: dict[str, Any]) -> dict[str, Any]
             }
         }
     except ProviderError as e:
-        return {"error": f"{type(e).__name__}: {e}", "transient": e.transient}
+        return {
+            "error": f"{type(e).__name__}: {e}",
+            "transient": e.transient,
+            "took_s": round(time.monotonic() - started, 1),
+        }
     except LLMError as e:
         return {"error": f"{type(e).__name__}: {e}"}
     return {"ok": resp.model_dump(mode="json")}
@@ -148,6 +155,14 @@ def settle_step(reservation: dict[str, Any], outcome: dict[str, Any]) -> None:
         log.warning("llm rate limited by provider", extra=rl)
 
 
+_REFUSED = re.compile(r"\bHTTP 5\d\d\b")  # a server error; a timeout may have used quota
+
+
+@DBOS.step()
+def release_step(reservation: dict[str, Any]) -> None:
+    get_router().ledger.release(Reservation.model_validate(reservation))
+
+
 @DBOS.workflow()
 def llm_call(
     req: dict[str, Any],
@@ -155,13 +170,21 @@ def llm_call(
     policy: Policy,
     pinned: ProviderName | None = None,
     max_context_tokens: int | None = None,
+    patience_s: float | None = None,
 ) -> dict[str, Any]:
+    """`patience_s` (D-63): a call someone can do without. It keeps trying an overloaded model for
+    at most this long, waits and tries together, and then fails instead of waiting for quota."""
     rate_limited = 0
     transient = 0
+    waited = 0.0  # from recorded durations only, so a recovered workflow decides the same
     settings = get_settings()
     while True:
         plan = plan_step(req, purpose, policy, pinned, max_context_tokens)
         if plan["kind"] == "wait":
+            if patience_s is not None:
+                if waited + plan["seconds"] > patience_s:
+                    raise LLMError(f"not within {patience_s:.0f} s: {plan['reason']}")
+                waited += plan["seconds"]
             log.info(
                 "llm budget wait",
                 extra={"until": plan["until"], "reason": plan["reason"], "purpose": purpose},
@@ -179,8 +202,15 @@ def llm_call(
             if rate_limited > MAX_RATE_LIMITED_RETRIES:
                 raise LLMError(f"gave up after {rate_limited} provider rate limits")
             continue
-        if outcome.get("transient") and transient < settings.llm_transient_retries:
-            wait_s = settings.llm_transient_retry_base_s * 3**transient
+        retry = transient < settings.llm_transient_retries
+        wait_s = settings.llm_transient_retry_base_s * 3**transient
+        if patience_s is not None and outcome.get("transient"):
+            if _REFUSED.search(outcome["error"]):
+                release_step(plan["reservation"])
+            wait_s = min(wait_s, 60.0)
+            waited += outcome.get("took_s", 0.0) + wait_s
+            retry = waited <= patience_s
+        if outcome.get("transient") and retry:
             transient += 1
             log.warning(
                 "llm transient error, retrying",
@@ -203,7 +233,10 @@ def call_llm(
     policy: Policy,
     pinned: ProviderName | None = None,
     max_context_tokens: int | None = None,
+    patience_s: float | None = None,
 ) -> LLMResponse:
     """Typed entry point. Call from inside a workflow (runs as a durable child workflow)."""
-    out = llm_call(request.model_dump(mode="json"), purpose, policy, pinned, max_context_tokens)
+    out = llm_call(
+        request.model_dump(mode="json"), purpose, policy, pinned, max_context_tokens, patience_s
+    )
     return LLMResponse.model_validate(out)
