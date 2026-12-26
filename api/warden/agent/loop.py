@@ -1284,9 +1284,6 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
         policy and approval apply). Otherwise the job ends as it would have."""
         if not task.deliver or not task.deliver_branch:
             return end(status, step, reason)
-        restored = _Restored.model_validate(restore_green_step())
-        if not restored.files:
-            return end(status, step, reason)
         n = step
         stats = JobStats(steps=step, llm_requests=requests, tokens=tokens).model_dump()
 
@@ -1297,8 +1294,14 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                 n, 0, {"id": f"warden-{n}", "name": name, "arguments": args}, stats, actor="system"
             )
 
+        # D-64: a job can run out of steps right after the edit that completes the fix (live run of
+        # 2026-12-25). Those edits get the one test run they are missing.
+        passed = untested and not declined and call("run_tests").output.startswith("PASSED")
+        restored = _Restored.model_validate(restore_green_step())
+        if not restored.files:
+            return end(status, n, reason)
         why = f"{reason}; Warden delivered the last working state"
-        if not call("run_tests").output.startswith("PASSED"):
+        if not passed and not call("run_tests").output.startswith("PASSED"):
             return end(status, n, f"{reason}; the last working state no longer passes")
         if not call("git_push", branch=task.deliver_branch).ok:
             return end(status, n, f"{reason}; pushing the last working state failed")
@@ -1338,6 +1341,16 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
     attempts = Attempts()  # D-62: what was tried since the best result
     step_backs = 0
     lookups = Lookups()
+
+    def is_stuck(step: int) -> bool:
+        """Several test runs in a row without a new best, and steps left to act on a review."""
+        return (
+            attempts.flat > 0
+            and attempts.flat % limits.step_back_after == 0
+            and step_backs < limits.step_back_max
+            and best != (0, 0)
+            and budget - step >= STEP_BACK_RESERVE
+        )
 
     def ask_advisor(files: dict[str, str], report: str) -> str:
         """D-63: the review by the stronger model, or "" when it is not to be had in time. Its
@@ -1540,13 +1553,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                 last_progress, untested = now, False
                 if limits.step_back_after:
                     load_note = attempts.tested(step, out.output, now, best)
-                    if (
-                        attempts.flat
-                        and attempts.flat % limits.step_back_after == 0
-                        and step_backs < limits.step_back_max
-                        and best != (0, 0)
-                        and budget - step >= STEP_BACK_RESERVE
-                    ):
+                    if is_stuck(step):
                         stuck_report = out.output
                 else:
                     load_note = ""
@@ -1572,6 +1579,15 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                     )
                     budget = grown
                 best = now if best is None else min(best, now)
+            elif (
+                call.name == "run_tests"
+                and limits.step_back_after
+                and out.output.startswith("FAILED (exit code")
+            ):
+                untested = False
+                attempts.crashed(step, out.output)
+                if is_stuck(step):
+                    stuck_report = out.output
             if call.name == FINISH and out.ok:
                 fin = FinishArgs.model_validate(call.arguments)
                 if fin.status != "succeeded":

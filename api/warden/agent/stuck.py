@@ -24,11 +24,12 @@ ERROR_CHARS = 260
 ATTEMPTS_CHARS = 7_000
 FILES_CHARS = 8_000
 REPORT_CHARS = 3_000
-PLAN_CHARS = 2_500
+PLAN_CHARS = 4_000
 LOOKUP_TOOLS = frozenset({"read_guide", "api_lookup"})
 LOOKUP_CHARS = 3_000  # one lookup
 LOOKUPS_CHARS = 9_000  # all of them
-ADVISOR_OUTPUT_TOKENS = 4_096  # a model that thinks first spends part of this on thinking
+# A model that thinks first spends part of this on thinking: 4,096 cut a review short (D-64).
+ADVISOR_OUTPUT_TOKENS = 8_192
 
 _TS_LINE = re.compile(r"^\s*line \d+: (TS\d+ .+)$")
 _BECAUSE = re.compile(r"^\s*because: (.+)$")
@@ -56,6 +57,9 @@ def first_error(output: str) -> str:
             return _cut(f"{places[-1]}: {m.group(1)}" if places else m.group(1))
     for i, line in enumerate(lines):
         if _HEADER.match(line):
+            if line.strip().startswith("\u25cf") and line.rstrip().endswith(":"):
+                # Jest refusing to start: the header is the error, the lines below its details
+                return _cut(" ".join(ln.strip() for ln in lines[i : i + 4]))
             rest = [ln.strip() for ln in lines[i + 1 :] if ln.strip() and not _HEADER.match(ln)]
             if rest:
                 return _cut(" ".join(rest[:2]) if rest[0].endswith(":") else rest[0])
@@ -83,8 +87,12 @@ def _changed_lines(old: str, new: str) -> str:
 class Attempt:
     step: int
     edits: list[str]
-    progress: tuple[int, int]
+    progress: tuple[int, int] | None  # None: the test command failed without a countable result
     error: str
+
+    def said(self) -> str:
+        what = result_text(self.progress) if self.progress else "the test command itself failed"
+        return f"{what}{f': {self.error}' if self.error else ''}"
 
 
 @dataclass
@@ -137,6 +145,16 @@ class Attempts:
         self._edits = []
         return note
 
+    def crashed(self, step: int, output: str) -> None:
+        """A test run that failed before giving any result (D-64). It is no better than the best,
+        so it counts towards being stuck; it cannot be called worse, because an unknown test
+        runner looks the same, so it never leads to a rollback."""
+        self.flat = self.flat + 1 if self._tried else 0
+        self._tried.append(
+            Attempt(step=step, edits=self._edits, progress=None, error=first_error(output))
+        )
+        self._edits = []
+
     def _load_note(self, step: int, error: str) -> str:
         if not error:
             return ""
@@ -163,8 +181,7 @@ class Attempts:
         blocks: list[str] = []
         for a in self._tried:
             edits = "\n".join(a.edits) or "no edit"
-            said = f"{result_text(a.progress)}{f': {a.error}' if a.error else ''}"
-            blocks.append(f"[step {a.step}] {said}\nafter these edits:\n{edits}")
+            blocks.append(f"[step {a.step}] {a.said()}\nafter these edits:\n{edits}")
         head, tail, size = blocks[:1], list[str](), len(blocks[0]) if blocks else 0
         for block in reversed(blocks[1:]):
             if size + len(block) > ATTEMPTS_CHARS:
@@ -177,10 +194,7 @@ class Attempts:
 
     def errors(self) -> str:
         """The attempts in one line each, for the agent, which made them itself."""
-        return "\n".join(
-            f"- step {a.step}: {result_text(a.progress)}{f': {a.error}' if a.error else ''}"
-            for a in self._tried[-8:]
-        )
+        return "\n".join(f"- step {a.step}: {a.said()}" for a in self._tried[-8:])
 
 
 @dataclass

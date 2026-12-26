@@ -981,6 +981,33 @@ def test_a_failed_review_does_not_stop_the_job(use_script: Callable[[Script], Fa
     assert "No review" in (row.result or "")
 
 
+class CrashingRepo(CountingRepo):
+    """A test command that sometimes fails before it runs a single test."""
+
+    def _run_tests(self, _: Any) -> str:
+        if "crash" in self.files["src/n1.ts"]:
+            return "FAILED (exit code 1)\n\u25cf Multiple configurations found:\n    * a\n    * b"
+        return super()._run_tests(_)
+
+
+def test_a_crashing_test_command_counts_as_stuck_but_not_as_worse(
+    use_script: Callable[[Script], FakeLLM],
+) -> None:
+    script = _stuck_script("Remove the second configuration.")
+    crashes = [_write(f"v{n}", 1, f"crash {n}") for n in range(3)]
+    script[3], script[5], script[7] = crashes
+    fake = use_script(script)
+    files = _three_files()
+    job_id, result = _start(
+        _delivering(), CrashingRepo(files.files, test_expectations=files.test_expectations)
+    )
+    assert result.status == "succeeded", result.reason
+    asked = fake.requests[9].messages[1].content
+    assert "[step 5] the test command itself failed: \u25cf Multiple configurations found:" in asked
+    actions = [r.action for r in list_audit(job_id)]
+    assert actions.count("step_back") == 1 and "rolled_back" not in actions
+
+
 def _with_advisor(
     script: Sequence[LLMResponse | LLMError | str], review: LLMResponse | LLMError | str
 ) -> tuple[FakeLLM, FakeLLM]:

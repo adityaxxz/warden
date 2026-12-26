@@ -1281,7 +1281,7 @@ def test_no_pr_without_a_working_upgrade_and_no_success_without_a_pr(
     get_settings.cache_clear()
     fake = _script(
         [
-            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.problems\n"),
             tool_reply("git_push", "c2", branch=BRANCH),  # pushed without a passing run_tests
             tool_reply("open_pr", "c3", branch=BRANCH, title="Fix zod v4", body="b"),
             tool_reply("finish", "c4", status="succeeded", summary="done"),  # no PR: refused
@@ -1292,6 +1292,9 @@ def test_no_pr_without_a_working_upgrade_and_no_success_without_a_pr(
     result = _result(world.job_id)
     assert result["status"] == "failed"
     assert world.github.count("pulls") == 0  # nothing unproven reached the user
+    # D-64: Warden ran the tests the agent never ran, and they fail
+    tests = [r for r in list_audit(world.job_id) if r.action == "run_tests"]
+    assert [r.actor for r in tests] == ["system"] and "FAILED" in (tests[0].result or "")
 
     audit = {r.action: r.result or "" for r in list_audit(world.job_id) if r.actor == "agent"}
     assert audit["open_pr"].startswith(
@@ -1361,6 +1364,51 @@ def test_a_working_state_the_agent_later_broke_is_restored_and_delivered(
     actions = [r.action for r in audit if r.actor == "system"]
     tail = actions[actions.index("run_tests") :] if "run_tests" in actions else []
     assert tail == ["run_tests", "git_push", "wait_for_ci", "ci_result", "open_pr", "post_comment"]
+
+
+def test_the_last_edits_get_their_test_run_when_the_steps_run_out(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # live run of 2026-12-25: the edit that completed the fix was the job's 40th and last step
+    monkeypatch.setenv("CI_START_GRACE_S", "1")
+    monkeypatch.setenv("AGENT_MAX_STEPS", "3")
+    monkeypatch.setenv("AGENT_STEP_CEILING", "3")
+    get_settings.cache_clear()
+    _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.errors\n"),
+            tool_reply("run_tests", "c2"),  # fails
+            tool_reply("write_file", "c3", path="src/errors.ts", content="x = err.issues\n"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    result = _result(world.job_id)
+    assert result["status"] == "succeeded", result
+    audit = [(r.actor, r.action) for r in list_audit(world.job_id) if r.action == "run_tests"]
+    assert audit == [("agent", "run_tests"), ("system", "run_tests")]  # one, not two
+    assert world.github.count("pulls") == 1
+
+
+def test_a_downgrade_by_another_road_is_not_pushed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the lockfile or an override can hold the old version while package.json asks for the new one
+    world.sandbox.hoisted = {"zod": "3.25.76"}
+    fake = _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "c2"),
+            tool_reply("git_push", "c3", branch=BRANCH),
+            tool_reply("finish", "c4", status="failed", summary="cannot keep the new version"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "failed"
+    refused = [str(m.content) for m in fake.requests[3].messages if m.role == "tool"][-1]
+    assert refused.startswith("error: not pushed: it undoes the upgrade this job is for")
+    assert "zod would be at 3.25.76" in refused
+    # and the wrap-up, which delivers the last passing state by itself, is refused the same way
+    assert world.github.count("commits") == 0 and world.github.count("pulls") == 0
 
 
 def test_no_working_state_means_no_pr(world: World) -> None:
@@ -1538,7 +1586,8 @@ def test_where_the_policy_denies_prs_the_wrap_up_delivers_by_pushing(
     assert tree["src/errors.ts"] == "x = err.issues\n" and gh.count("pulls") == 0
     system = [r.action for r in list_audit(world.job_id) if r.actor == "system"]
     assert system[system.index("run_tests") :] == [
-        "run_tests",
+        "run_tests",  # the last edit, which the agent had not tested (D-64): it fails
+        "run_tests",  # the last working state, put back
         "git_push",
         "wait_for_ci",
         "ci_result",

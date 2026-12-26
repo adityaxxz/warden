@@ -29,6 +29,7 @@ from warden.db.sandbox import sandbox_usage
 from warden.integrations.github_app import GitHubError, RepoClient
 from warden.observability.audit import list_audit
 from warden.policy.evaluator import FILE_WRITE_TOOLS
+from warden.tools import kept
 from warden.tools.base import ToolError, ToolResult, job_stats
 from warden.tools.declared import dropped, import_line, refusal, undeclared
 from warden.tools.sandbox import SandboxBackend
@@ -283,6 +284,8 @@ class UpgradeBackend:
         files = workspace_db.workspace_files(self.job_id)
         if not files:
             raise ToolError("nothing to push: no files have been written in this job")
+        if back := self._undone():
+            raise ToolError(kept.refusal(back, "not pushed"))
         if self.workspace.edit_checks and (why := self._undeclared(files)):
             raise ToolError(why)
         gh = self.github
@@ -317,6 +320,19 @@ class UpgradeBackend:
             output=f"pushed {len(files)} changed files to {branch} at {sha[:12]}. "
             f"Call wait_for_ci with branch {branch} to get the CI result.",
         )
+
+    def _undone(self) -> dict[str, tuple[str, str]]:
+        """D-64: upgraded packages whose installed copy is older than the upgrade, however that came
+        about (the lockfile, an override). A check that cannot run never blocks a push."""
+        keep = self.workspace.keep
+        try:
+            installed = self.workspace.installed_versions(list(keep)) if keep else {}
+        except Exception as e:
+            log.warning(
+                "kept-upgrade check failed", extra={"error": f"{type(e).__name__}: {e}"[:200]}
+            )
+            return {}
+        return {n: (v, keep[n]) for n, v in installed.items() if v and kept.below(v, keep[n])}
 
     def _undeclared(self, files: dict[str, str]) -> str:
         """D-59: why the push must wait for package.json, or "". A check that cannot run (GitHub or

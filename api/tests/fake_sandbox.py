@@ -173,6 +173,10 @@ class FakeSandbox:
                 else:
                     self.files.pop(f"{REPO_DIR}/{path}", None)
             return CommandOutput(0, "", "")
+        if cmd.startswith("git ls-files --error-unmatch -- "):  # D-64: is it in the repository?
+            return CommandOutput(
+                0 if shlex.split(cmd)[4] in self.provider.repo_files else 1, "", ""
+            )
         if cmd.startswith("rm -f -- "):
             for path in shlex.split(cmd)[3:]:
                 self.files.pop(f"{REPO_DIR}/{path}", None)

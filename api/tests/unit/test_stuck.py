@@ -57,6 +57,26 @@ def test_the_first_error_is_the_specific_one() -> None:
     assert first_error("FAILED (exit code 1)\n Tests  2 failed | 0 passed") == ""
 
 
+def test_a_test_runner_that_refuses_to_start_is_named_by_its_header() -> None:
+    report = (
+        "FAILED (exit code 1)\n> jest\n\u25cf Multiple configurations found:\n"
+        "    * /home/user/repo/jest.config.js\n    * /home/user/repo/jest.config.mjs\n"
+        "  Implicit config resolution does not allow multiple configuration files.\n"
+    )
+    assert first_error(report) == (
+        "\u25cf Multiple configurations found: * jest.config.js * jest.config.mjs Implicit config "
+        "resolution does not allow multiple configuration files."
+    )
+    a = Attempts()
+    a.crashed(1, report)
+    assert a.flat == 0  # nothing to be stuck at yet
+    a.tested(2, "TypeError: x", (1, 2), None)
+    a.crashed(3, report)
+    a.crashed(4, report)
+    assert a.flat == 2 and a.best_step == 2
+    assert "- step 4: the test command itself failed: \u25cf Multiple" in a.errors()
+
+
 def test_a_compile_error_is_given_by_its_reason() -> None:
     report = (
         "FAILED (exit code 1)\nTypeScript errors: 1 in 1 files (tests did not run):\n"

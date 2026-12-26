@@ -612,3 +612,56 @@ def test_a_search_with_no_match_looks_in_the_upgraded_types(make: Make) -> None:
     assert "or in the type definitions of notion" in miss and "are not searched" in miss
     # a match in the project itself is all the agent needs
     assert "node_modules" not in call(backend, "search_code", query="err.errors").output
+
+
+# --- D-64 ----------------------------------------------------------------------------------------
+
+
+def test_an_edit_may_not_undo_the_upgrade(make: Make) -> None:
+    _, provider = make()
+    now = '{"name": "demo", "dependencies": {"zod": "^4.0.0", "ms": "^2.0.0"}}'
+    provider.repo_files["package.json"] = now
+    job_id = f"sbx-kept-{time.time_ns()}"
+    backend = SandboxBackend(job_id, REPO, provider, http=_no_policy(), keep={"zod": "4.6.7"})
+    back = call(
+        backend, "replace_in_file", path="package.json", old_text='"^4.0.0"', new_text='"3.25.0"'
+    )
+    assert not back.ok and "edit to package.json rejected: it undoes the upgrade" in back.output
+    whole = call(backend, "write_file", path="package.json", content=now.replace("^4.0.0", "^3"))
+    assert not whole.ok and backend.changed_files() == []
+    # any other change to the file is the job's to make
+    assert call(
+        backend, "replace_in_file", path="package.json", old_text='"^2.0.0"', new_text='"^2.1.0"'
+    ).ok
+
+
+def test_writing_nothing_removes_only_what_the_job_created(make: Make) -> None:
+    backend, provider = make()
+    call(backend, "write_file", path="jest.config.mjs", content="export default {};\n")
+    out = call(backend, "write_file", path="jest.config.mjs", content="")
+    assert out.ok and out.output == "removed jest.config.mjs (this job had created it)"
+    assert backend.changed_files() == []
+    assert not call(backend, "read_file", path="jest.config.mjs").ok
+    assert not any(f.endswith("jest.config.mjs") for f in provider.only().files)
+
+    text = "module.exports = {};"
+    call(backend, "write_file", path="jest.config.ts", content=text)
+    call(backend, "replace_in_file", path="jest.config.ts", old_text=text, new_text="")
+    assert backend.changed_files() == []
+
+    # a file of the repository is emptied, not deleted; a new empty file stays
+    call(backend, "write_file", path="src/errors.ts", content="")
+    call(backend, "write_file", path=".gitkeep", content="")
+    assert backend.changed_files() == [".gitkeep", "src/errors.ts"]
+    assert call(backend, "read_file", path="src/errors.ts").output == ""
+
+
+def test_lookups_work_while_the_projects_own_build_fails(make: Make) -> None:
+    broken = {"src/errors.ts": "src/errors.ts(1,5): error TS2339: Property 'errors' is gone."}
+    _, provider = make(prepare_errors=broken)
+    provider.repo_files["node_modules/notion/index.d.ts"] = TYPES
+    backend = SandboxBackend(f"sbx-ready-{time.time_ns()}", REPO, provider, http=_no_policy())
+    # the first call of a new sandbox, as after a long wait for a review or a person
+    found = backend.api_lookup("BlockRequest", ["notion"])
+    assert "did not install" not in found and "export type BlockRequest" in found
+    assert provider.install_marks == 1

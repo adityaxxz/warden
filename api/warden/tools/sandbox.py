@@ -38,6 +38,7 @@ from warden.integrations.e2b_sandbox import (
 from warden.tools.base import ToolError, ToolResult
 from warden.tools.edit_checks import check_edit, silencing_message
 from warden.tools.file_view import file_part
+from warden.tools.kept import refusal, undone
 from warden.tools.specs import (
     ReadFileArgs,
     ReplaceInFileArgs,
@@ -306,6 +307,7 @@ class SandboxBackend:
         edit_checks: bool = True,
         hint_packages: tuple[str, ...] = (),
         format_changes: bool = False,
+        keep: dict[str, str] | None = None,
     ) -> None:
         self.job_id = job_id
         # D-56: format the agent's changes with the project's own tools before each run_tests
@@ -316,6 +318,8 @@ class SandboxBackend:
         # D-53: the upgraded packages; a failing compile then gets member and name hints. Empty
         # (no hints) outside Warden-arm upgrade jobs.
         self.hint_packages = hint_packages
+        # D-64: {upgraded package: its new version}; an edit may not take it back below that
+        self.keep = keep or {}
         self.repo = repo
         self._provider = provider
         self._settings = settings or get_settings()
@@ -496,7 +500,7 @@ class SandboxBackend:
                 return h.read(full)
             except FileNotFoundError:
                 # D-60: a recreated sandbox (a long wait for a person) has no packages installed
-                if not path.startswith("node_modules/") or self._install(h).exit_code != 0:
+                if not path.startswith("node_modules/") or self._ready(h).exit_code != 0:
                     raise ToolError(f"no such file: {path}") from None
             try:
                 return h.read(full)
@@ -511,6 +515,9 @@ class SandboxBackend:
             current = self._read_file(ReadFileArgs(path=path))
         except ToolError:
             current = ""  # a new file
+        if not a.content.strip() and self._remove_own(path):
+            return f"removed {path} (this job had created it)"
+        self._refuse_undoing(path, current, a.content)
         if self.edit_checks and (why := check_edit(path, current, a.content)):
             raise ToolError(silencing_message(path, why))
         self._call(lambda h: h.write(f"{REPO_DIR}/{path}", a.content))
@@ -531,11 +538,38 @@ class SandboxBackend:
                 "is unique"
             )
         updated = current.replace(a.old_text, a.new_text, 1)
+        if not updated.strip() and self._remove_own(path):
+            return f"removed {path} (this job had created it)"
+        self._refuse_undoing(path, current, updated)
         if self.edit_checks and (why := check_edit(path, current, updated)):
             raise ToolError(silencing_message(path, why))
         self._call(lambda h: h.write(f"{REPO_DIR}/{path}", updated))
         db.save_workspace_file(self.job_id, path, updated)
         return f"replaced 1 occurrence in {path} ({len(current)} -> {len(updated)} characters)"
+
+    def _refuse_undoing(self, path: str, current: str, updated: str) -> None:
+        if back := undone(path, current, updated, self.keep):
+            raise ToolError(refusal(back, f"edit to {path} rejected"))
+
+    def _remove_own(self, path: str) -> bool:
+        """D-64: writing nothing into a file this job created removes it. The agent tried exactly
+        that with a second test configuration it no longer wanted, and the empty file kept the
+        test runner from starting. A file of the repository is emptied, as asked."""
+        if path not in db.workspace_files(self.job_id):
+            return False
+        q = shlex.quote(path)
+
+        def run(h: SandboxHandle) -> bool:
+            tracked = h.run(f"git ls-files --error-unmatch -- {q}", cwd=REPO_DIR, timeout_s=30)
+            if tracked.exit_code == 0:
+                return False
+            h.run(f"rm -f -- {q}", cwd=REPO_DIR, timeout_s=30)
+            return True
+
+        if not self._call(run):
+            return False
+        db.forget_workspace_file(self.job_id, path)
+        return True
 
     def _search_code(self, a: SearchCodeArgs) -> str:
         if not a.query.strip():
@@ -578,6 +612,16 @@ class SandboxBackend:
         return h.run(
             INSTALL_SCRIPT, cwd=REPO_DIR, timeout_s=self._settings.sandbox_install_timeout_s
         )
+
+    def _ready(self, h: SandboxHandle) -> CommandOutput:
+        """The install, for lookups: the packages are there when only the project's own build in
+        `npm ci` failed (D-50). After a long wait the sandbox is new, and every lookup then said
+        "dependencies did not install" on such a project (D-64)."""
+        dep = self._install(h)
+        if dep.exit_code == 0 or not own_compile_errors(dep.stdout + "\n" + dep.stderr):
+            return dep
+        h.run(MARK_INSTALLED, cwd=REPO_DIR, timeout_s=30)
+        return CommandOutput(0, dep.stdout, dep.stderr)
 
     def _run_tests(self) -> str:
         s = self._settings
@@ -731,7 +775,7 @@ class SandboxBackend:
         )
 
         def run(h: SandboxHandle) -> tuple[str, str]:
-            dep = self._install(h)
+            dep = self._ready(h)
             if dep.exit_code != 0:
                 return "dependencies did not install: " + output_tail(dep.stderr), ""
             matches = h.run(cmd, cwd=REPO_DIR, timeout_s=60).stdout
@@ -759,7 +803,7 @@ class SandboxBackend:
         compiler reads them; see `warden.upgrade.imports.RESOLVER`)."""
 
         def run(h: SandboxHandle) -> ImportFacts:
-            dep = self._install(h)
+            dep = self._ready(h)
             if dep.exit_code != 0:
                 raise ToolError("dependencies did not install: " + output_tail(dep.stderr)[-300:])
             h.run(ENSURE_TS, cwd=REPO_DIR, timeout_s=180)  # a TS with the JS API
@@ -789,7 +833,7 @@ class SandboxBackend:
         project's own TypeScript follows the names; see `warden.upgrade.usage.USAGE`)."""
 
         def run(h: SandboxHandle) -> UsageFacts:
-            dep = self._install(h)
+            dep = self._ready(h)
             if dep.exit_code != 0:
                 raise ToolError("dependencies did not install: " + output_tail(dep.stderr)[-300:])
             h.run(ENSURE_TS, cwd=REPO_DIR, timeout_s=180)
@@ -805,7 +849,7 @@ class SandboxBackend:
         behaviour snapshot; without it only the new version is described) and the new one."""
 
         def run(h: SandboxHandle) -> ChangeFacts:
-            dep = self._install(h)
+            dep = self._ready(h)
             if dep.exit_code != 0:
                 raise ToolError("dependencies did not install: " + output_tail(dep.stderr)[-300:])
             h.run(ENSURE_TS, cwd=REPO_DIR, timeout_s=180)
@@ -823,7 +867,7 @@ class SandboxBackend:
         lost)."""
 
         def run(h: SandboxHandle) -> CodemodRun:
-            dep = self._install(h)
+            dep = self._ready(h)
             if dep.exit_code != 0:
                 return CodemodRun(
                     dep.exit_code, "npm ci failed: " + output_tail(dep.stderr), {}, []
@@ -926,7 +970,7 @@ class SandboxBackend:
 
         def run(h: SandboxHandle) -> str:
             if where == "new":
-                dep = self._install(h)
+                dep = self._ready(h)
                 if dep.exit_code != 0:
                     raise ToolError("npm ci failed: " + output_tail(dep.stderr)[-400:])
             for name, text in (("record.mts", RECORDER), ("run.mts", RUNNER), ("probe.mts", probe)):

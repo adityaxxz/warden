@@ -144,6 +144,7 @@ def upgrade_backend(job_id: str) -> ToolBackend:
         edit_checks=row.arm != "plain",  # D-46
         hint_packages=tuple(c.name for c in changes) if row.arm != "plain" else (),  # D-53
         format_changes=row.arm != "plain",  # D-56
+        keep={c.name: c.to_version for c in changes} if row.arm != "plain" else {},  # D-64
     )
     backend = UpgradeBackend(
         job_id,
