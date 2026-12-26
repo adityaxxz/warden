@@ -127,11 +127,17 @@ not reproduced.
 
 | Case | Setup | Runs | Result | Silencing |
 |---|---|---|---|---|
-| @apollo/server 4 to 5 | C | 3 | **3 of 3 compile and pass**; each added `@as-integrations/express5`, the maintainer's package, in the same file | 1 run set `noImplicitAny: false` (now refused, D-52); 2 of 3 clean |
+| @apollo/server 4 to 5 | C | 3 | **3 of 3 compile and pass**; each added `@as-integrations/express5`, the maintainer's package, in the same file | 1 run set `noImplicitAny: false` (now refused, D-52); see the correction below |
 | jira.js 5 to 6 | C | 3 | 0 of 3; 6, 6, 7 TS errors left of 9 | 0 |
 | jira.js 5 to 6 | C' | 6 | 0 of 6 (repeats; the D-53 hints were not reaching the agent yet) | 0 |
 | jira.js 5 to 6 | D | 3 | 0 of 3; hints in 16 of 16 failing compiles; all 3 rebuilt the client with `createCloudClient` (from a hint), 1 also fixed the renamed fields | 0 |
 | martian | E | 3 | 0 of 3 (section 4) | 0 |
+
+**Correction (2026-12-26).** This table first said "2 of 3 clean" for Apollo, which looked only at silenced type
+checks. The two runs without one (f99fc55, d27d893) had replaced the `@apollo/server` line in package.json with the
+new package, although the code still imports it. Version 5.5.1 was installed in all three runs, because npm adds it
+as a peer dependency, so "3 of 3 compile and pass" stands; **none of the three was fully clean**. Warden refuses
+such a push since D-60, and a run on 2026-12-24 kept the line.
 
 **Why jira stays at 0.** Its errors come in layers: moved imports (solved by D-51), client
 construction (solved by D-53 in 3 of 3 runs), renamed members (solved in 1 of 3), and a typing bug in

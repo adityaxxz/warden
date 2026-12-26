@@ -148,7 +148,9 @@ prompt cannot copy.
   2 of 8); lru-cache 6 to 11, held out: all 11 fixed with a working PR in 3 of 6 runs over two setups.
   Warden was tuned on zod and express.
 - *Real projects, scored on their own build and tests:* Apollo Server 4 to 5 went from 0 of 3 to
-  3 of 3 passing after fixes built from its failures (the maintainer's approach, 2 of 3 clean).
+  3 of 3 passing after fixes built from its failures, with the maintainer's package. None of the
+  three was fully clean: two dropped a package.json line the code still needs, one switched a
+  strict check off. Warden now refuses both.
   jira.js 5 to 6 stays at 0 of 3: its last errors need a cast, which Warden refuses. martian, a fresh
   case never tuned on: 0 of 3 working PRs; one run reached the maintainer's fix (32 of 32 tests) and
   missed on a lint line-wrap.

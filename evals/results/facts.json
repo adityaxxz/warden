@@ -109,8 +109,8 @@
     "label": "after fixes informed by this case",
     "runs": 3,
     "working": 3,
-    "result": "3 of 3 compile and pass, each using the maintainer's package in the same file",
-    "silencing": "1 run switched a strict check off (now refused); 2 of 3 clean"
+    "result": "3 of 3 compile and pass, each using the maintainer's package in the same file; none fully clean: 2 runs also dropped a package.json line the code still needs (now refused)",
+    "silencing": "1 run switched a strict check off (now refused)"
    },
    {
     "case": "jira.js 5 to 6",
