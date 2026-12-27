@@ -11,11 +11,13 @@ import re
 import shlex
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from warden.integrations.e2b_sandbox import CommandOutput, SandboxGone
 from warden.tools.sandbox import (
     CHANGES_SCRIPT,
     CHECK_SCRIPT,
+    ESM_SCRIPT,
     FORMAT_COMMAND,
     LOCK_UPDATED,
     MARK_INSTALLED,
@@ -181,6 +183,17 @@ class FakeSandbox:
             for path in shlex.split(cmd)[3:]:
                 self.files.pop(f"{REPO_DIR}/{path}", None)
             return CommandOutput(0, "", "")
+        if (
+            ESM_SCRIPT.removesuffix(".cjs") in cmd and "node " in cmd
+        ):  # D-65: the Jest setup it proposes
+            self.provider.esm_requests.append(json.loads(shlex.split(cmd)[-1]))
+            return CommandOutput(0, json.dumps(self.provider.esm_setup or {}), "")
+        if cmd == TEST_COMMAND and self.provider.esm_setup is not None:
+            self.provider.test_runs += 1
+            chain = self.provider.esm_setup.get("packages") or ["pkg"]
+            if not self.provider.esm_fixed or f"{REPO_DIR}/jest-esm-resolver.cjs" not in self.files:
+                said = f"FAIL a.test.ts\n    Cannot find module '{chain[0]}' from 'src/index.ts'"
+                return CommandOutput(1, "", f"{said}\nTest Suites: 1 failed, 1 total")
         if cmd == CHECK_SCRIPT:  # the typecheck/build script run_tests runs first
             broken = [
                 err
@@ -319,6 +332,12 @@ class FakeProvider:
     node_setups: int = 0
     sandboxes: dict[str, FakeSandbox] = field(default_factory=dict[str, FakeSandbox])
     installs: int = 0
+    # D-65: what the setup script proposes; until it is applied (and only if `esm_fixed`) Jest
+    # cannot load the first of its packages
+    esm_setup: dict[str, Any] | None = None
+    esm_fixed: bool = True
+    esm_requests: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    test_runs: int = 0
     created: int = 0
     create_metadata: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
     # What a codemod run changes (D-27), and the codemod commands that ran.

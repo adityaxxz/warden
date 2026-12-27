@@ -1389,6 +1389,44 @@ def test_the_last_edits_get_their_test_run_when_the_steps_run_out(
     assert world.github.count("pulls") == 1
 
 
+def test_passing_jest_tests_do_not_hide_a_node_that_cannot_load_the_package(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-65: Jest converts the ES modules; the project's own code crashes on Node 18."""
+    monkeypatch.setenv("CI_START_GRACE_S", "1")
+    get_settings.cache_clear()
+    manifest = '{"name": "demo", "engines": {"node": ">=18"}, "dependencies": {"zod": "^4.0.0"}}'
+    raised = manifest.replace(">=18", ">=20.19.0")
+    world.github.files[world.sha] = {"package.json": manifest}
+    world.sandbox.expectations.clear()
+    world.sandbox.esm_setup = {"packages": ["zod"], "files": {"jest.config.js": "x"}}
+    fake = _script(
+        [
+            tool_reply("run_tests", "c1"),  # Warden sets Jest up: passes
+            tool_reply("git_push", "c2", branch=BRANCH),  # refused
+            tool_reply("write_file", "c3", path="package.json", content=raised),
+            tool_reply("run_tests", "c4"),
+            tool_reply("git_push", "c5", branch=BRANCH),
+            tool_reply("wait_for_ci", "c6", branch=BRANCH),
+            tool_reply("open_pr", "c7", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c8", status="succeeded", summary="fixed"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    result = _result(world.job_id)
+    assert result["status"] == "succeeded", result
+    said = [str(m.content) for m in fake.requests[-1].messages if m.role == "tool"]
+    # Warden runs the tests before the agent starts, so the note is in the brief
+    brief = "\n".join(str(m.content) for m in fake.requests[0].messages)
+    assert "Warden set Jest up for them" in brief and "tests already pass" in brief
+    assert said[0].startswith("PASSED")
+    assert 'this project says it runs on Node ">=18"' in said[1] and "loads zod with" in said[1]
+    body = next(p for p in world.github.pulls.values() if p["head"]["ref"] == BRANCH)["body"]
+    top = body.split("## What changed")[0]
+    assert "Check before merging: the Node version" in top
+    assert 'from ">=18" to ">=20.19.0"' in top
+
+
 def test_a_downgrade_by_another_road_is_not_pushed(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1455,7 +1493,7 @@ def test_a_rejected_pr_is_final_and_the_wrap_up_does_not_ask_again(
         ) as c:
             return await c.post(
                 f"/jobs/{world.job_id}/reject",
-                json={"by": "dev", "note": "silent regressions"},
+                json={"by": "dev"},  # no note: a plain no (D-65)
                 headers={"Authorization": f"Bearer {'k' * 40}"},
             )
 
@@ -1463,6 +1501,105 @@ def test_a_rejected_pr_is_final_and_the_wrap_up_does_not_ask_again(
     assert _result(world.job_id)["status"] == "failed"
     assert world.github.count("pulls") == 0
     assert len(approvals_db.for_job(world.job_id)) == 1  # asked once, never again
+
+
+def _decide(job_id: str, verdict: str, **body: str) -> None:
+    async def send() -> httpx.Response:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            return await c.post(
+                f"/jobs/{job_id}/{verdict}",
+                json={"by": "dev", **body},
+                headers={"Authorization": f"Bearer {'k' * 40}"},
+            )
+
+    assert asyncio.run(send()).status_code == 200
+
+
+def _ci_passes_then_asks(world: World, asked: int) -> str:
+    """CI succeeds on the newest push; waits until a person has been asked `asked` times."""
+
+    def newest() -> str | None:
+        sha = upgrade_db.latest_push(world.job_id, BRANCH)
+        return sha if sha and world.github.count("commits") == asked else None
+
+    pushed = str(_wait_until(newest, timeout_s=90))  # a whole round of agent steps
+    _post(ci_result(pushed, BRANCH, "success", suite_id=time.time_ns()), "check_suite")
+    _wait_until(lambda: len(approvals_db.for_job(world.job_id)) == asked, timeout_s=90)
+    _wait_until(lambda: approvals_db.pending(world.job_id))
+    return pushed
+
+
+def test_a_rejection_with_a_note_is_worked_on_and_asked_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-65: live run of 2026-12-26: the agent read the review note as a rule against the PR and
+    gave up without an edit."""
+    monkeypatch.setenv("WARDEN_API_KEY", "k" * 40)
+    monkeypatch.setenv("AGENT_MAX_STEPS", "6")  # the job had used up its steps by then
+    monkeypatch.setenv("AGENT_STEP_CEILING", "6")
+    get_settings.cache_clear()
+    policy = DEMO_POLICY.split("budget:")[0]  # a step cap of the policy would stay fixed
+    world.github.files["main"] = {".warden/policy.yaml": policy}
+    fixed = "x = err.issues  // and err.path\n"
+    fake = _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "c2"),
+            tool_reply("git_push", "c3", branch=BRANCH),
+            tool_reply("wait_for_ci", "c4", branch=BRANCH),
+            tool_reply("open_pr", "c5", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c6", status="failed", summary="rejected by the rules"),
+            tool_reply("write_file", "c7", path="src/errors.ts", content=fixed),
+            tool_reply("run_tests", "c8"),
+            tool_reply("git_push", "c9", branch=BRANCH),
+            tool_reply("wait_for_ci", "c10", branch=BRANCH),
+            tool_reply("open_pr", "c11", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c12", status="succeeded", summary="fixed"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    _ci_passes_then_asks(world, 1)
+    _decide(world.job_id, "reject", note="Keep err.path in the message.")
+    _ci_passes_then_asks(world, 2)
+    _decide(world.job_id, "approve")
+    result = _result(world.job_id)
+    assert result["status"] == "succeeded", result
+    assert result["steps"] == 12  # past the cap of 6: a person asked for more work
+
+    told = [str(m.content) for m in fake.requests[5].messages if m.role == "tool"][-1]
+    assert "dev reviewed your work and asks for a change:\nKeep err.path in the message." in told
+    assert "not a rule against the pull request" in told
+    held = [str(m.content) for m in fake.requests[6].messages if m.role == "tool"][-1]
+    assert "you have not edited anything since:\nKeep err.path" in held
+    assert world.github.count("pulls") == 1
+
+
+def test_a_review_the_agent_cannot_answer_ends_the_job_at_the_second_try(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("WARDEN_API_KEY", "k" * 40)
+    get_settings.cache_clear()
+    world.github.files["main"] = {".warden/policy.yaml": DEMO_POLICY}
+    _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "c2"),
+            tool_reply("git_push", "c3", branch=BRANCH),
+            tool_reply("wait_for_ci", "c4", branch=BRANCH),
+            tool_reply("open_pr", "c5", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c6", status="failed", summary="no"),  # held once
+            tool_reply("finish", "c7", status="failed", summary="zod 4 has no such option"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    _ci_passes_then_asks(world, 1)
+    _decide(world.job_id, "reject", note="Use the strict option.")
+    result = _result(world.job_id)
+    assert result["status"] == "failed" and "no such option" in str(result["reason"])
+    assert [r.action for r in list_audit(world.job_id)].count("give_up_held") == 1
+    assert len(approvals_db.for_job(world.job_id)) == 1 and world.github.count("pulls") == 0
 
 
 def test_the_plain_arm_fixes_pushes_and_stops_with_none_of_wardens_help(

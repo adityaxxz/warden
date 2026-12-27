@@ -45,6 +45,7 @@ from warden.tools.specs import (
     SearchCodeArgs,
     WriteFileArgs,
 )
+from warden.upgrade import esm
 from warden.upgrade.changes import CHANGES, ChangeFacts, parse_changes_facts
 from warden.upgrade.imports import ENSURE_TS, RESOLVER, ImportFacts, parse_facts
 from warden.upgrade.members import MEMBERS, parse_hints, render_hints, wanted
@@ -68,6 +69,8 @@ MEMBERS_SCRIPT = "/tmp/warden-members.cjs"  # noqa: S108
 USAGE_SCRIPT = "/tmp/warden-usage.cjs"  # noqa: S108
 # D-59 package changes, same place
 CHANGES_SCRIPT = "/tmp/warden-changes.cjs"  # noqa: S108
+# D-65 Jest setup for ES-module-only packages, same place
+ESM_SCRIPT = "/tmp/warden-esm.cjs"  # noqa: S108
 
 
 def _script_path(base: str, script: str) -> str:
@@ -318,6 +321,7 @@ class SandboxBackend:
         # D-53: the upgraded packages; a failing compile then gets member and name hints. Empty
         # (no hints) outside Warden-arm upgrade jobs.
         self.hint_packages = hint_packages
+        self._esm_done = False  # D-65: the setup did not help or cannot be made: say so once
         # D-64: {upgraded package: its new version}; an edit may not take it back below that
         self.keep = keep or {}
         self.repo = repo
@@ -663,15 +667,16 @@ class SandboxBackend:
                         + note
                     )
                 test = h.run(TEST_COMMAND, cwd=REPO_DIR, timeout_s=s.sandbox_test_timeout_s)
+                if test.exit_code != 0:
+                    test, esm_note = self._load_esm(h, test)
+                    note = esm_note + note
             except CommandTimeout as e:
                 return f"FAILED: {e}"
             if test.exit_code == 0:
                 return "PASSED\n" + output_tail(test.stdout + "\n" + test.stderr) + note
-            return (
-                f"FAILED (exit code {test.exit_code})\n"
-                + failure_report(test.stdout + "\n" + test.stderr)
-                + note
-            )
+            # long instructions (D-65) must survive the cut of a tool result
+            room = 1_000 if len(note) > 1_500 else 3_000
+            return f"FAILED (exit code {test.exit_code})\n{failure_report(_both(test), room)}{note}"
 
         return self._call(run)
 
@@ -711,6 +716,61 @@ class SandboxBackend:
             f"\n(Warden formatted {len(changed)} file(s) you changed with the project's {names}: "
             f"{', '.join(changed)}. Read a file again before you edit it: its lines may move.)"
         )
+
+    def _load_esm(self, h: SandboxHandle, test: CommandOutput) -> tuple[CommandOutput, str]:
+        """D-65: when Jest fails because an upgraded package, or one behind it, is an ES module
+        only, set Jest up for the whole chain and run the tests again. Returns the run that counts
+        and a note. The change stays, recorded like an agent write, only if those packages load
+        after it; otherwise every file goes back. Best effort: a failure leaves the first run."""
+        if not self.hint_packages or self._esm_done or not esm.cannot_load(_both(test)):
+            return test, ""
+        helpers = {esm.RESOLVER_FILE: esm.RESOLVER, esm.TRANSFORM_FILE: esm.TRANSFORM}
+        if any(p in db.workspace_files(self.job_id) for p in helpers):
+            return test, ""
+        before: dict[str, str | None] = {}
+        try:
+            arg = {
+                "packages": list(self.hint_packages),
+                "resolver": esm.RESOLVER_FILE,
+                "transform": esm.TRANSFORM_FILE,
+            }
+            out = _run_script(h, ESM_SCRIPT, esm.SETUP, arg, 180)
+            if out.exit_code != 0:
+                return test, ""
+            setup = esm.parse_setup(out.stdout)
+            broken = esm.chain_errors(_both(test), setup.packages)
+            if not broken:
+                return test, ""  # something else is missing
+            if not setup.files:
+                self._esm_done = True
+                log.info("jest setup", extra={"result": esm.summary(setup, False)})
+                return test, esm.advice_note(setup) if setup.lines else ""
+            files = {safe_path(p): c for p, c in setup.files.items()} | helpers
+            for path in files:
+                try:
+                    before[path] = h.read(f"{REPO_DIR}/{path}")
+                except FileNotFoundError:
+                    before[path] = None
+            for path, content in files.items():
+                h.write(f"{REPO_DIR}/{path}", content)
+            again = h.run(
+                TEST_COMMAND, cwd=REPO_DIR, timeout_s=self._settings.sandbox_test_timeout_s
+            )
+            worked = not broken & esm.chain_errors(_both(again), setup.packages)
+            log.info("jest setup", extra={"result": esm.summary(setup, worked)})
+            if worked:
+                for path, content in files.items():
+                    db.save_workspace_file(self.job_id, path, content)
+                return again, esm.applied_note(setup)
+        except Exception:  # it helps; it never fails run_tests
+            log.warning("jest setup failed", exc_info=True)
+        self._esm_done = True
+        for path, content in before.items():
+            if content is None:
+                h.run(f"rm -f -- {shlex.quote(path)}", cwd=REPO_DIR, timeout_s=30)
+            else:
+                h.write(f"{REPO_DIR}/{path}", content)
+        return test, ""
 
     def _member_hints(self, h: SandboxHandle, report: str) -> str:
         """D-53: for missing members and names in a failing compile, the names the new types
@@ -1031,6 +1091,10 @@ def closest_lines(current: str, old_text: str, radius: int = 2) -> str:
         "The file may have changed (an earlier edit or the codemod). Its current lines closest to "
         f"your old_text are:\n{shown}\nCopy old_text from these (without the line numbers)."
     )
+
+
+def _both(out: CommandOutput) -> str:
+    return out.stdout + "\n" + out.stderr
 
 
 def own_compile_errors(text: str) -> bool:

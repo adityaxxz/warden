@@ -138,6 +138,10 @@ class Settings(BaseSettings):
     # steps left; 4 leaves about 5 steps, too few to act on the answer.
     agent_step_back_after: int = 3
     agent_step_back_max: int = 3  # per job: each one is a request of the day's quota
+    # D-65: steps a job has at least left after a person rejected its PR with a note, to make the
+    # change they asked for (0: a rejection is final, as before). They may go past the ceiling: each
+    # needs a person's answer first.
+    agent_review_steps: int = 10
     # D-37 item phase (Warden walks the work order group by group before the loop). Off by
     # default (D-39): live runs 13, 14, 16, 17 scored below the plain loop with Flash-Lite.
     upgrade_item_phase: bool = False

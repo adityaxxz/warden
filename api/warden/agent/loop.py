@@ -131,6 +131,17 @@ def _signature(call: ToolCall) -> str | None:
     return call.name + json.dumps(call.arguments, sort_keys=True, default=str)
 
 
+# run_tests says so when Warden itself rewrote files (D-56 formatting, D-65 Jest setup)
+_REWROTE = re.compile(r"Warden (?:formatted \d|set Jest up)")
+
+
+def forget_after_tests(seen: dict[str, int], output: str) -> None:
+    """Warden changed files during run_tests: what was read or found before may be out of date."""
+    if _REWROTE.search(output):
+        for sig in [s for s in seen if s.startswith(("read_file{", "search_code{"))]:
+            del seen[sig]
+
+
 def forget_after_write(seen: dict[str, int], call: ToolCall) -> None:
     """A file was written: forget the earlier reads it can change (D-36). Reading another file
     again would return the same text, so those stay remembered; tests and searches always go."""
@@ -271,6 +282,28 @@ def give_up_notice(summary: str, left: int) -> str:
     )
 
 
+REVIEW_TOKENS = 25_000  # one step at the long memory's size (D-58)
+
+
+def change_request(who: str, note: str) -> str:
+    """D-65: a rejection with a note. Without this the agent took "rejected" as the end of the job:
+    it gave up two steps later without touching the code (live run, 2026-12-26)."""
+    return (
+        f"open_pr was not executed: {who} reviewed your work and asks for a change:\n{note}\n"
+        "This is feedback on the code, not a rule against the pull request. Make that change, "
+        "check that everything they name works, then run_tests, git_push, wait_for_ci and open_pr "
+        "again. Finish with status failed only if the change cannot be made, and say why."
+    )
+
+
+def review_unanswered(note: str) -> str:
+    return (
+        "not finished: a person asked for a change and you have not edited anything since:\n"
+        f"{note}\nMake the change, then run_tests, git_push, wait_for_ci and open_pr again. If it "
+        "cannot be made, call finish again and say why."
+    )
+
+
 def push_hold(backend: object, flagged: list[tuple[str, str]], behaviour: bool) -> str:
     """Why the first git_push waits (D-36 flagged lines, D-40 behaviour), or "" to push now."""
     parts: list[str] = []
@@ -395,6 +428,7 @@ class _Limits(BaseModel):
     step_back_after: int = 0  # D-62
     step_back_max: int = 0
     advisor_patience_s: float = 0  # D-63
+    review_steps: int = 0  # D-65
     # Default keeps jobs started before 3.3 replayable (their checkpointed limits lack it).
     ci_wait_timeout_s: int = 1_800
     ci_start_grace_s: int = 180
@@ -450,6 +484,12 @@ def start_job_step(task: dict[str, Any], kind: str = "agent") -> dict[str, Any]:
         step_back_after=s.agent_step_back_after if t.deliver and t.progress_guard else 0,
         step_back_max=s.agent_step_back_max,
         advisor_patience_s=s.advisor_patience_s,
+        # a step cap of the task or the policy stays fixed, also after a review
+        review_steps=(
+            s.agent_review_steps
+            if t.deliver and t.progress_guard and not (t.max_steps or budget.max_steps)
+            else 0
+        ),
         max_context_tokens=memory.max_context_tokens if memory else s.job_max_context_tokens,
         max_output_tokens=s.agent_max_output_tokens,
         tool_output_chars=s.agent_tool_output_chars,
@@ -1192,6 +1232,8 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
         ),
     )
 
+    review = ""  # D-65: the change a person asked for, until the agent has edited something
+
     def perform(
         step: int,
         index: int,
@@ -1203,6 +1245,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
     ) -> ToolResult:
         """One tool call through the gate, a person's approval and the CI wait (the agent's
         calls and Warden's own wrap-up, D-42, take the same path)."""
+        nonlocal review
         step_out = _StepOut.model_validate(
             run_tool_step(
                 step,
@@ -1244,6 +1287,14 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                         actor,
                     )
                 )
+            elif (
+                limits.review_steps
+                and call_json["name"] == "open_pr"
+                and verdict.status == "rejected"
+                and (verdict.note or "").strip()
+            ):
+                review = str(verdict.note).strip()
+                out = ToolResult(ok=False, output=change_request(verdict.by or "a person", review))
             else:
                 who = verdict.by or "nobody (the approval timed out)"
                 why = f": {verdict.note}" if verdict.note else ""
@@ -1495,6 +1546,18 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                     )
                     continue
             left = budget - step
+            if call.name == FINISH and call.arguments.get("status") == "failed" and review:
+                note, review = review, ""  # held once: a second time is the agent's answer
+                give_up_held_step(step, index, str(call.arguments.get("summary", "")), left)
+                ctx.append(
+                    Message(
+                        role="tool",
+                        content="error: " + review_unanswered(note),
+                        tool_call_id=call.id,
+                        name=call.name,
+                    )
+                )
+                continue
             if (
                 call.name == FINISH
                 and call.arguments.get("status") == "failed"
@@ -1538,15 +1601,25 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                 lookups.add(call.name, call.arguments, out.output)
             if call.name == "open_pr" and not out.ok and " was rejected by " in out.output:
                 declined = True
+            elif call.name == "open_pr" and review:
+                # D-65: room to make the change, also for a job that used up its steps
+                budget = max(budget, step + limits.review_steps)
+                token_cap["now"] = _tightest(
+                    max(token_cap["now"], tokens + limits.review_steps * REVIEW_TOKENS),
+                    limits.token_ceiling,
+                )
             if task.progress_guard:
                 if call.name in FILE_WRITE_TOOLS and out.ok:
                     wrote = edited = untested = True
+                    review = ""
                     forget_after_write(seen, call)
                     # D-51: an edit that brings back text an earlier edit replaced
                     revisit = edits.record(call.name, call.arguments, step, last_progress)
                     attempts.edit(call.name, call.arguments)
                 elif sig is not None:
                     seen[sig] = step
+                if call.name == "run_tests":
+                    forget_after_tests(seen, out.output)
             if call.name == "git_push" and out.ok:
                 pushed = True
             if call.name == "run_tests" and out.ok and (now := run_progress(out.output)):

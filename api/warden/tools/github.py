@@ -18,7 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 from warden.accounts import store as accounts
 from warden.accounts.presets import PRESETS
@@ -44,6 +44,7 @@ from warden.tools.specs import (
     ReadReleaseNotesArgs,
     WaitForCiArgs,
 )
+from warden.upgrade import esm
 from warden.upgrade.executor import excerpt
 from warden.upgrade.guides import Guide, guide_of
 from warden.upgrade.notes import render_page
@@ -55,6 +56,7 @@ log = logging.getLogger(__name__)
 
 BRANCH_PREFIX = "warden/"
 POLICY_PATH = ".warden/policy.yaml"
+_MANIFEST = TypeAdapter(dict[str, Any])
 _BRANCH = re.compile(r"^warden/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
 
 
@@ -286,6 +288,8 @@ class UpgradeBackend:
             raise ToolError("nothing to push: no files have been written in this job")
         if back := self._undone():
             raise ToolError(kept.refusal(back, "not pushed"))
+        if (node := self._node(files)) and esm.too_old(node[1]):
+            raise ToolError(esm.node_refusal(node[1], ", ".join(self.target.packages)))
         if self.workspace.edit_checks and (why := self._undeclared(files)):
             raise ToolError(why)
         gh = self.github
@@ -320,6 +324,30 @@ class UpgradeBackend:
             output=f"pushed {len(files)} changed files to {branch} at {sha[:12]}. "
             f"Call wait_for_ci with branch {branch} to get the CI result.",
         )
+
+    def _node(self, files: dict[str, str]) -> tuple[str, str] | None:
+        """D-65: the Node versions the project says it runs on, before and after this job ("" when
+        it does not say). None when it does not matter: Jest was not set up for ES modules, or only
+        development tools were upgraded."""
+        if esm.RESOLVER_FILE not in files:
+            return None
+
+        def said(read: Callable[[str], str]) -> tuple[str, bool]:
+            try:
+                manifest = _MANIFEST.validate_json(read("package.json") or "{}")
+            except ValueError:
+                return "", True
+            engines, runs = manifest.get("engines"), manifest.get("dependencies")
+            spec = engines.get("node", "") if isinstance(engines, dict) else ""  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+            pinned = read(".nvmrc") or read(".node-version")
+            used = isinstance(runs, dict) and any(p in runs for p in self.target.packages)
+            return str(spec or pinned).strip(), used  # pyright: ignore[reportUnknownArgumentType]
+
+        def original(path: str) -> str:
+            return self.github.file_text(path, self.target.head_sha) or ""
+
+        (before, used), (after, _) = said(original), said(lambda p: files.get(p) or original(p))
+        return (before, after) if used else None
 
     def _undone(self) -> dict[str, tuple[str, str]]:
         """D-64: upgraded packages whose installed copy is older than the upgrade, however that came
@@ -454,6 +482,7 @@ class UpgradeBackend:
         tests = next((r.result for r in reversed(audit) if r.action == "run_tests"), None)
         ci = next((r.result for r in reversed(audit) if r.action == "ci_result"), None)
         usage = sandbox_usage(get_settings(), self.job_id)
+        node = self._node(workspace_db.workspace_files(self.job_id))
         facts = PrFacts(
             repo=self.github.full_name,
             renovate_pr=self.target.pr_number,
@@ -466,6 +495,7 @@ class UpgradeBackend:
             sandbox_seconds=usage.seconds,
             sandbox_usd=usage.cost_usd,
             behaviour=self._behaviour_for_pr(),
+            warning=esm.node_warning(*node) if node else "",
         )
         return render_pr_body(agent_summary, facts)
 

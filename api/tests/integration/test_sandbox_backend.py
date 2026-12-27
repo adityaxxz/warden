@@ -7,6 +7,7 @@ import re
 import time
 from collections.abc import Callable, Iterator
 from datetime import timedelta
+from typing import Any
 
 import httpx
 import pytest
@@ -665,3 +666,72 @@ def test_lookups_work_while_the_projects_own_build_fails(make: Make) -> None:
     found = backend.api_lookup("BlockRequest", ["notion"])
     assert "did not install" not in found and "export type BlockRequest" in found
     assert provider.install_marks == 1
+
+
+# --- D-65: Jest and packages that are ES modules only --------------------------------------------
+
+
+ESM_FILES = {"package.json": '{"name": "demo", "jest": {"resolver": "r"}}'}
+
+
+def _jest(make: Make, packages: tuple[str, ...] = ("acme",), **kw: object) -> Any:
+    _, provider = make(**kw)
+    provider.expectations.clear()  # every test passes once the packages load
+    job_id = f"sbx-esm-{time.time_ns()}"
+    backend = SandboxBackend(job_id, REPO, provider, http=_no_policy(), hint_packages=packages)
+    return backend, provider
+
+
+def test_jest_is_set_up_for_the_whole_chain_and_the_tests_run_again(make: Make) -> None:
+    setup = {"packages": ["acme", "acme-io"], "engines": ">=18", "files": ESM_FILES}
+    backend, provider = _jest(make, esm_setup=setup)
+    out = call(backend, "run_tests").output
+    assert out.startswith("PASSED") and "Warden set Jest up for them" in out
+    assert provider.esm_requests == [
+        {
+            "packages": ["acme"],
+            "resolver": "jest-esm-resolver.cjs",
+            "transform": "jest-esm-transform.cjs",
+        }
+    ]
+    # recorded like the agent's own files, so they are pushed and replayed
+    assert backend.changed_files() == [
+        "jest-esm-resolver.cjs",
+        "jest-esm-transform.cjs",
+        "package.json",
+    ]
+    assert "Warden set Jest up" not in call(backend, "run_tests").output  # once
+    assert len(provider.esm_requests) == 1
+
+
+def test_a_setup_that_does_not_help_is_undone(make: Make) -> None:
+    setup = {"packages": ["acme"], "files": ESM_FILES}
+    backend, provider = _jest(make, esm_setup=setup, esm_fixed=False)
+    out = call(backend, "run_tests").output
+    assert out.startswith("FAILED (exit code 1)") and "Warden" not in out
+    assert backend.changed_files() == []
+    files = provider.only().files
+    assert not any("jest-esm" in f for f in files)
+    assert files["/home/user/repo/package.json"] == FILES["package.json"]
+    assert provider.test_runs == 2
+    call(backend, "run_tests")
+    assert provider.test_runs == 3 and len(provider.esm_requests) == 1  # not tried again
+
+
+def test_a_configuration_warden_cannot_edit_is_explained_once(make: Make) -> None:
+    setup = {"packages": ["acme"], "reason": "it is a function", "lines": ["resolver: 'r'"]}
+    backend, _ = _jest(make, esm_setup=setup)
+    out = call(backend, "run_tests").output
+    assert "Warden did not change the configuration itself (it is a function)" in out
+    assert "defaultResolver" in out and "transpileModule" in out and "resolver: 'r'" in out
+    assert len(out) < 4_000 and backend.changed_files() == []
+    assert "defaultResolver" not in call(backend, "run_tests").output
+
+
+def test_other_missing_modules_and_the_plain_arm_are_left_alone(make: Make) -> None:
+    # the error names a package that is not one of the ES modules in the chain
+    backend, _ = _jest(make, esm_setup={"packages": [], "files": ESM_FILES})
+    assert "Warden" not in call(backend, "run_tests").output and backend.changed_files() == []
+    backend, provider = _jest(make, (), esm_setup={"packages": ["acme"], "files": ESM_FILES})
+    assert call(backend, "run_tests").output.startswith("FAILED")
+    assert provider.esm_requests == []

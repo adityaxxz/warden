@@ -5,6 +5,7 @@ cannot overstate them."""
 from dataclasses import dataclass
 
 from warden.tools.base import JobStats
+from warden.upgrade.esm import RESOLVER_FILE, REVIEW_NOTE
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,7 @@ class PrFacts:
     sandbox_seconds: float
     sandbox_usd: float
     behaviour: str | None = None  # D-42: what the behaviour probes still show
+    warning: str = ""  # D-65: something to check before merging, shown first
 
 
 def _behaviour(text: str | None) -> list[str]:
@@ -49,6 +51,7 @@ def render_pr_body(agent_summary: str, f: PrFacts) -> str:
             f"Fixes the breaking changes in #{f.renovate_pr} ({f.packages}). Merging this PR also "
             f"merges the dependency update from #{f.renovate_pr}.",
             "",
+            *([f.warning, ""] if f.warning else []),
             "## What changed",
             agent_summary.strip() or "(no summary given)",
             "",
@@ -59,6 +62,7 @@ def render_pr_body(agent_summary: str, f: PrFacts) -> str:
             f"- Visible tests in the sandbox: {_clean(f.tests) or 'not run'}",
             f"- CI on this branch: {_clean(f.ci) or 'no result received'}",
             "",
+            *([REVIEW_NOTE, ""] if RESOLVER_FILE in f.files else []),
             *_behaviour(f.behaviour),
             "## Job",
             f"- Warden job `{f.job_id}`: every tool call, policy decision and approval is in its "

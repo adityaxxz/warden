@@ -36,6 +36,7 @@ from warden.tools.base import ToolBackend
 from warden.tools.github import BRANCH_PREFIX, UpgradeBackend, UpgradeTarget
 from warden.tools.sandbox import CodemodRun, RepoSpec, SandboxBackend
 from warden.tools.specs import parse_args
+from warden.upgrade import esm
 from warden.upgrade.advisor import plan_note, plan_request
 from warden.upgrade.changes import changes_summary, render_changes
 from warden.upgrade.codemods import codemod_for
@@ -610,6 +611,17 @@ def knowledge_step() -> dict[str, Any]:
         except Exception:  # the codemod items are a help; the work order stands without them
             log.warning("codemod diff unavailable", exc_info=True)
             diff = ""
+        jest = esm.note_in(report)  # D-65
+        if jest:
+            write_audit(
+                job_id=job_id,
+                step=0,
+                actor="system",
+                action="jest_setup",
+                args={},
+                result=jest[:500],
+                call_key=f"{job_id}:0:jest_setup",
+            )
         order = build_work_order(
             guides,
             report.removeprefix("ok: "),
@@ -656,7 +668,8 @@ def knowledge_step() -> dict[str, Any]:
     log.info("work order built", extra={"errors": order.errors, "matched": order.matched})
     return {
         "text": order.text,
-        "passed": report.startswith("ok: PASSED"),
+        "passed": report.removeprefix("ok: ").startswith("PASSED"),
+        "jest": jest,
         "flagged": [list(f) for f in order.flagged],
         "groups": order.groups if item_phase else [],
         "usage": usage_map(job_id, backend),
@@ -737,9 +750,12 @@ def lookup_unmatched(groups: list[dict[str, Any]], backend: ToolBackend) -> None
 def work_order_note(knowledge: dict[str, Any]) -> str:
     if "text" not in knowledge:  # the work order failed; the usage map may still be there
         return ""
+    text = str(knowledge["text"])
+    if knowledge.get("jest"):
+        text = f"{knowledge['jest']}\n\n{text}"
     if knowledge.get("passed"):
-        return "\n\nThe tests already pass after the codemod.\n\n" + str(knowledge["text"])
-    return "\n\n" + str(knowledge["text"])
+        return "\n\nThe tests already pass, before any edit of yours.\n\n" + text
+    return "\n\n" + text
 
 
 @DBOS.step()

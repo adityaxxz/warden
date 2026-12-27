@@ -155,6 +155,8 @@ export function describe(a: AuditRow): Event {
       return { title: "Compared the old and new version of the package", detail: firstLine(text), kind: "info", key: false };
     case "rolled_back":
       return { title: "Went back to the best version so far", detail: firstLine(text), kind: "warn", key: true };
+    case "jest_setup":
+      return { title: "Set Jest up for ES-module packages", detail: firstLine(text), kind: "info", key: true };
     case "step_back":
       return { title: "Stepped back to look for a different approach", detail: firstLine(text), kind: "info", key: true };
     case "give_up_held":
