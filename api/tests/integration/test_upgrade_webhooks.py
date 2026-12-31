@@ -506,12 +506,17 @@ def test_demo_policy_flow_waits_for_ci_then_approval_then_opens_warden_pr(
     _wait_until(lambda: approvals_db.pending(world.job_id))
     assert approvals_db.pending(world.job_id)[0].rule_id == "approve-major-pr"
     assert world.github.count("pulls") == 0  # nothing opens before a person says yes
+
     # 3.6: one comment on the Renovate PR tells the people who decide, with the job page link.
-    waiting = [
-        str(c["body"])
-        for c in world.github.comments.get(1, [])
-        if "Warden is waiting for your approval" in str(c["body"])
-    ]
+    def asked() -> list[str]:
+        return [
+            str(c["body"])
+            for c in world.github.comments.get(1, [])
+            if "Warden is waiting for your approval" in str(c["body"])
+        ]
+
+    _wait_until(asked)  # posted just after the approval is saved
+    waiting = asked()
     assert len(waiting) == 1 and f"/jobs/{world.job_id}" in waiting[0]
     assert "open_pr warden/" in waiting[0] and "Rule approve-major-pr" in waiting[0]
 
@@ -987,10 +992,111 @@ def test_nobody_is_asked_to_approve_work_that_does_not_pass(world: World) -> Non
     _post(failing_renovate_suite(sha=world.sha), "check_suite")
     assert _result(world.job_id)["status"] == "failed"
     assert approvals_db.for_job(world.job_id) == []
-    told = [str(m.content) for m in fake.requests[4].messages if m.role == "tool"][-1]
-    assert "the last run_tests did not pass" in told
+    # D-66: it does not even leave the sandbox
+    told = [str(m.content) for m in fake.requests[3].messages if m.role == "tool"][-1]
+    assert "not pushed: Warden installed exactly these files" in told and "`npm test` fails" in told
+    assert world.github.count("commits") == 0
     row = next(r for r in list_audit(world.job_id) if r.action == "open_pr")
-    assert row.decision is None and (row.result or "").startswith("error: not opened")
+    assert row.decision is None and "has not been pushed" in (row.result or "")
+
+
+def _with_checks(world: World) -> None:
+    """D-66: a project whose old version passes lint and build here, and not its type check."""
+    scripts = '"scripts": {"lint": "eslint .", "typecheck": "vue-tsc", "build": "ncc build x"}'
+    manifest = '{"name": "demo", "main": "dist/index.js", ' + scripts + "}"
+    world.sandbox.repo_files |= {"package.json": manifest, "dist/index.js": "old build"}
+    world.sandbox.old_files = dict(world.sandbox.repo_files)
+    world.sandbox.old_failing = {"typecheck"}
+    world.sandbox.rebuilt = ["dist/index.js"]
+
+
+def test_a_build_that_worked_before_has_to_work_before_anything_is_pushed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-66: live run of 2026-12-29: 15 of 15 tests and CI passed, and the build was broken."""
+    monkeypatch.setenv("CI_START_GRACE_S", "1")
+    monkeypatch.setenv("UPGRADE_BEHAVIOUR_SNAPSHOT", "0")  # its probe is a request of its own
+    get_settings.cache_clear()
+    _with_checks(world)
+    world.sandbox.script_needs = {"build": ("src/errors.ts", "type: module")}
+    world.sandbox.command_result = (1, "TS1479")
+    half, whole = "x = err.issues\n", "x = err.issues  // type: module\n"
+    fake = _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content=half),
+            tool_reply("run_tests", "c2"),  # the tests pass, the build does not
+            tool_reply("git_push", "c3", branch=BRANCH),  # refused
+            tool_reply("run_command", "c4", command="npm run build"),
+            tool_reply("write_file", "c5", path="src/errors.ts", content=whole),
+            tool_reply("git_push", "c6", branch=BRANCH),  # tested by the push itself
+            tool_reply("wait_for_ci", "c7", branch=BRANCH),
+            tool_reply("open_pr", "c8", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c9", status="succeeded", summary="fixed"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    result = _result(world.job_id)
+    assert result["status"] == "succeeded", result
+    said = [str(m.content) for m in fake.requests[-1].messages if m.role == "tool"]
+    assert said[1].startswith("FAILED: the tests pass, but 1 check that passed before")
+    assert "--- npm run build (exit code 1)" in said[1]
+    assert "error: not pushed:" in said[2] and "`npm run build` fails" in said[2]
+    assert said[3].startswith("$ npm run build\nexit code 1")
+    assert "checked first in a clean checkout (lint, build, tests)" in said[5]
+    assert world.github.count("commits") == 1
+    body = next(p for p in world.github.pulls.values() if p["head"]["ref"] == BRANCH)["body"]
+    assert "Passed on the old version and pass now: lint, build" in body
+    assert "typecheck (exit code 1)" in body
+    assert "build output is kept in git" in body and "`dist/index.js`" in body
+    noted = next(r for r in list_audit(world.job_id) if r.action == "old_checks")
+    assert (noted.result or "").startswith("pass on the old version: lint, build; left out: typech")
+
+
+def test_a_program_that_no_longer_starts_holds_the_push_once_and_is_in_the_pull_request(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-66: two repairs of the same live case built, passed every test, and then did nothing."""
+    monkeypatch.setenv("CI_START_GRACE_S", "1")
+    monkeypatch.setenv("UPGRADE_BEHAVIOUR_SNAPSHOT", "0")  # its probe is a request of its own
+    get_settings.cache_clear()
+    _with_checks(world)
+    world.sandbox.starts = lambda which: (1, "input required") if which == "old" else (0, "")
+    fake = _script(
+        [
+            tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
+            tool_reply("run_tests", "c2"),
+            tool_reply("git_push", "c3", branch=BRANCH),  # held once
+            tool_reply("git_push", "c4", branch=BRANCH),
+            tool_reply("wait_for_ci", "c5", branch=BRANCH),
+            tool_reply("open_pr", "c6", branch=BRANCH, title="Fix zod v4", body="b"),
+            tool_reply("finish", "c7", status="succeeded", summary="fixed"),
+        ]
+    )
+    _post(failing_renovate_suite(sha=world.sha), "check_suite")
+    assert _result(world.job_id)["status"] == "succeeded"
+    said = [str(m.content) for m in fake.requests[-1].messages if m.role == "tool"]
+    assert said[2].startswith("error: not pushed yet: the project starts differently")
+    assert "now it ended with exit code 0 and printed nothing" in said[2]
+    assert said[3].startswith("pushed") and world.sandbox.clean_installs == 1  # same files
+    body = next(p for p in world.github.pulls.values() if p["head"]["ref"] == BRANCH)["body"]
+    assert "the project starts differently" in body.split("## What changed")[0]
+
+
+def test_only_an_admins_job_may_run_on_the_other_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    row = UpgradeJob(repo="o/r", repo_id=None, installation_id=1)
+    admins = {"yes": False}
+
+    def admin_repo(repo_id: int | None, installation_id: int) -> bool:
+        return admins["yes"]
+
+    monkeypatch.setattr(upgrade.capacity, "admin_repo", admin_repo)
+    assert upgrade.provider_for(row) == "gemini"
+    monkeypatch.setenv("UPGRADE_PROVIDER", "openrouter")
+    get_settings.cache_clear()
+    assert upgrade.provider_for(row) == "gemini"
+    admins["yes"] = True
+    assert upgrade.provider_for(row) == "openrouter"
+    get_settings.cache_clear()
 
 
 def test_what_changed_in_the_package_comes_before_the_usage_map(world: World) -> None:
@@ -1291,23 +1397,18 @@ def test_no_pr_without_a_working_upgrade_and_no_success_without_a_pr(
     _post(failing_renovate_suite(sha=world.sha), "check_suite")
     result = _result(world.job_id)
     assert result["status"] == "failed"
-    assert world.github.count("pulls") == 0  # nothing unproven reached the user
+    assert world.github.count("pulls") == world.github.count("commits") == 0  # nothing unproven
     # D-64: Warden ran the tests the agent never ran, and they fail
     tests = [r for r in list_audit(world.job_id) if r.action == "run_tests"]
     assert [r.actor for r in tests] == ["system"] and "FAILED" in (tests[0].result or "")
 
     audit = {r.action: r.result or "" for r in list_audit(world.job_id) if r.actor == "agent"}
-    assert audit["open_pr"].startswith(
-        "error: not opened: Warden opens a pull request only for a working upgrade, and the last "
-        "run_tests did not pass"
-    )
+    assert audit["git_push"].startswith("error: not pushed: Warden installed exactly these files")
+    assert audit["open_pr"].startswith(f"error: branch {BRANCH} has not been pushed")
     finishes = [r.result for r in list_audit(world.job_id) if r.action == "finish"]
     assert finishes[0] is not None and "has not opened a pull request yet" in finishes[0]
-    # with nothing pushed by then, the request at 6 steps left would carry the wrap-up notice;
-    # here the push came first, so no notice was sent
-    assert not any(
-        "steps left and nothing pushed" in str(m.content) for m in fake.requests[2].messages
-    )
+    # the push was refused, so the request at 6 steps left carries the wrap-up notice
+    assert any("steps left and nothing pushed" in str(m.content) for m in fake.requests[2].messages)
 
 
 def test_the_wrap_up_notice_comes_when_nothing_is_pushed_near_the_cap(

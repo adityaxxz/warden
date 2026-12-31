@@ -5,6 +5,7 @@ cannot overstate them."""
 from dataclasses import dataclass
 
 from warden.tools.base import JobStats
+from warden.tools.checks import Baseline
 from warden.upgrade.esm import RESOLVER_FILE, REVIEW_NOTE
 
 
@@ -22,6 +23,7 @@ class PrFacts:
     sandbox_usd: float
     behaviour: str | None = None  # D-42: what the behaviour probes still show
     warning: str = ""  # D-65: something to check before merging, shown first
+    checks: Baseline | None = None  # D-66
 
 
 def _behaviour(text: str | None) -> list[str]:
@@ -38,6 +40,34 @@ def _behaviour(text: str | None) -> list[str]:
     ]
 
 
+def _start_warning(b: Baseline | None) -> list[str]:
+    if b is None or not b.start_differs:
+        return []
+    return [f"**Check before merging: the project starts differently.** {b.start_differs}.", ""]
+
+
+def _checks(b: Baseline | None) -> list[str]:
+    """D-66: which of the project's own checks were compared, and which could not be."""
+    if b is None:
+        return []
+    out: list[str] = []
+    if b.unverified:
+        out.append(f"- Warden could not repeat the checks before the last push: {b.unverified}")
+    elif b.passed:
+        out.append(f"- Passed on the old version and pass now: {', '.join(b.passed)}")
+    if b.left_out:
+        why = "; ".join(f"{name} ({reason})" for name, reason in b.left_out.items())
+        out.append(f"- Not compared, because it did not pass on the old version here: {why}")
+    if b.rebuilt:
+        files = ", ".join(f"`{p}`" for p in b.rebuilt[:5])
+        more = f" and {len(b.rebuilt) - 5} more" if len(b.rebuilt) > 5 else ""
+        out.append(
+            f"- **The build output is kept in git and is not updated here** ({files}{more}): run "
+            "`npm run build` and commit it before a release"
+        )
+    return out
+
+
 def render_pr_body(agent_summary: str, f: PrFacts) -> str:
     files = "\n".join(f"- `{p}`" for p in sorted(f.files)) or "- (none recorded)"
     usage = (
@@ -51,6 +81,7 @@ def render_pr_body(agent_summary: str, f: PrFacts) -> str:
             f"Fixes the breaking changes in #{f.renovate_pr} ({f.packages}). Merging this PR also "
             f"merges the dependency update from #{f.renovate_pr}.",
             "",
+            *_start_warning(f.checks),
             *([f.warning, ""] if f.warning else []),
             "## What changed",
             agent_summary.strip() or "(no summary given)",
@@ -61,6 +92,7 @@ def render_pr_body(agent_summary: str, f: PrFacts) -> str:
             "## Evidence",
             f"- Visible tests in the sandbox: {_clean(f.tests) or 'not run'}",
             f"- CI on this branch: {_clean(f.ci) or 'no result received'}",
+            *_checks(f.checks),
             "",
             *([REVIEW_NOTE, ""] if RESOLVER_FILE in f.files else []),
             *_behaviour(f.behaviour),

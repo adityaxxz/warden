@@ -16,10 +16,13 @@ import re
 
 from pydantic import BaseModel
 
+from warden.tools.shell import Bounded
+
 RESOLVER_FILE = "jest-esm-resolver.cjs"
 TRANSFORM_FILE = "jest-esm-transform.cjs"
 
 RESOLVER = """\
+/* eslint-disable */
 // Packages that ship only an ES module have no entry for require(): use their import entry then.
 module.exports = (request, options) => {
   try {
@@ -30,14 +33,15 @@ module.exports = (request, options) => {
         ...options,
         conditions: [...(options.conditions || []), 'import'],
       });
-    } catch {
+    } catch (second) {
       throw error;
     }
   }
 };
 """
 
-TRANSFORM = r"""// Turns the ES-module packages that transformIgnorePatterns lets in into CommonJS.
+TRANSFORM = r"""/* eslint-disable */
+// Turns the ES-module packages that transformIgnorePatterns lets in into CommonJS.
 const crypto = require('crypto');
 const ts = require('typescript');
 
@@ -341,6 +345,18 @@ REVIEW_NOTE = (
     f"Warden set Jest up to load ES-module-only packages (`{RESOLVER_FILE}`, `{TRANSFORM_FILE}` "
     "and the Jest configuration). This changes how the tests load them, not how the project does."
 )
+
+
+def lint_note(failed: list[tuple[str, Bounded]]) -> str:
+    """D-66: some linters cannot even read Warden's two files (they accept only files listed in a
+    tsconfig); a comment inside the file does not help there."""
+    said = "".join(run.output for name, run in failed if name == "lint")
+    if RESOLVER_FILE not in said and TRANSFORM_FILE not in said:
+        return ""
+    return (
+        f"\nWarden: {RESOLVER_FILE} and {TRANSFORM_FILE} are Warden's own Jest helpers. Leave them "
+        "as they are and add both to the files the project's linter ignores."
+    )
 
 
 def note_in(report: str) -> str:

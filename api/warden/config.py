@@ -46,6 +46,7 @@ class Settings(BaseSettings):
         default=None, validation_alias=AliasChoices("GEMINI_API_KEY_2", "GOOGLE_API_KEY_2")
     )
     groq_api_key: str | None = None
+    openrouter_api_key: str | None = None
     gemini_model: str = "gemini-3.5-flash-lite"
     groq_model: str = "openai/gpt-oss-120b"
     # gpt-oss is a reasoning model; reasoning tokens count toward Groq's daily token budget.
@@ -74,12 +75,23 @@ class Settings(BaseSettings):
     advisor_rpm: int = 5
     advisor_tpm: int = 250_000
     advisor_rpd: int = 20
+    # D-66: OpenRouter's free models, a second model for upgrade jobs. Only names ending in ":free"
+    # are free (the same name without it is billed), so nothing else is accepted.
+    openrouter_model: str = Field(default="z-ai/glm-5.3:free", pattern=r"^[\w.~-]+/[\w.-]+:free$")
+    # GLM always reasons, and its reasoning counts against this limit, on top of the answer.
+    openrouter_max_output_tokens: int = 16_000
+    openrouter_reasoning_effort: Literal["low", "medium", "high"] = "high"
+    openrouter_timeout_s: float = 400.0
+    openrouter_rpm: int = 20
+    # One counter for all free models; 1,000 once $10 of credit has ever been bought (2026-12-31).
+    openrouter_rpd: int = 50
     gemini_rpm: int = 15
     gemini_tpm: int = 250_000
     gemini_rpd: int = 500
-    groq_rpm: int = 30
+    # Groq cut its free plan on 2026-12-14 (30 requests a minute and 1,000 a day before).
+    groq_rpm: int = 10
     groq_tpm: int = 8_000  # also the hard cap on a single request (input + max output)
-    groq_rpd: int = 1_000
+    groq_rpd: int = 100
     groq_tpd: int = 200_000
     # Stay this many requests below each RPM limit.
     rpm_headroom: int = 1
@@ -151,6 +163,9 @@ class Settings(BaseSettings):
     # switched on run as the plain agent (no codemod, work order, probes, edit checks or delivery
     # rules); user repos never do. Switch only while no upgrade job runs; switch back afterwards.
     upgrade_plain_arm: bool = False
+    # D-66: the model NEW upgrade jobs of an admin run on. Warden's model is Gemini; the other one
+    # is only for comparing the two on the same upgrade. User jobs always run on Gemini.
+    upgrade_provider: Literal["gemini", "openrouter"] = "gemini"
     # D-58 memory of an upgrade job. A 4,000-token history dropped the file the agent was editing
     # after about four reads. Requests stay well inside Gemini's per-minute token limit; the total
     # is 40 steps of brief (about 7K) plus a history that swings between 5K and 20K.

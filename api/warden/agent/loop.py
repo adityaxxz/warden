@@ -79,6 +79,7 @@ from warden.tools.base import (
 from warden.tools.specs import (
     FINISH,
     RESOLVE_ITEM,
+    RUN_COMMAND,
     TOOLS,
     FinishArgs,
     ResolveItemArgs,
@@ -114,7 +115,15 @@ JobStatus = Literal["succeeded", "failed", "blocked", "budget_exhausted"]
 
 STALL_TURNS = 5
 _REPEATABLE = frozenset(
-    {"read_file", "search_code", "run_tests", "read_release_notes", "read_guide", "api_lookup"}
+    {
+        "read_file",
+        "search_code",
+        "run_tests",
+        "read_release_notes",
+        "read_guide",
+        "api_lookup",
+        RUN_COMMAND,
+    }
 )
 
 
@@ -140,6 +149,13 @@ def forget_after_tests(seen: dict[str, int], output: str) -> None:
     if _REWROTE.search(output):
         for sig in [s for s in seen if s.startswith(("read_file{", "search_code{"))]:
             del seen[sig]
+
+
+def forget_after_command(seen: dict[str, int]) -> None:
+    """D-66: a command may have changed the scratch folder another command reads, so only the very
+    same command straight after itself is a repeat."""
+    for sig in [s for s in seen if s.startswith(RUN_COMMAND + "{")]:
+        del seen[sig]
 
 
 def forget_after_write(seen: dict[str, int], call: ToolCall) -> None:
@@ -204,6 +220,8 @@ _TESTS_LINE = re.compile(r"^\s*Tests:?\s+(.*)$", re.MULTILINE)
 _FILES_FAILED = re.compile(r"^\s*Test (?:Suites:|Files)\s+\d+ failed", re.MULTILINE)
 _CANNOT_LOAD = re.compile(r"Test suite failed to run|Failed Suites \d+")
 _NODE_TEST = re.compile(r"^\s*(?:#|\u2139) fail (\d+)\s*$", re.MULTILINE)  # node --test
+# D-66: the tests pass and N checks that passed on the old version fail (checks.failures)
+_LATER_CHECKS = re.compile(r"^FAILED: the tests pass, but (\d+) checks? that passed before")
 _FAILED_TESTS = re.compile(r"\b(\d+) (?:tests? )?(?:failed|failing)\b")
 _PASSED_TESTS = re.compile(r"\b\d+ (?:tests? )?(?:passed|passing)\b")
 
@@ -218,6 +236,8 @@ def run_progress(output: str) -> tuple[int, int] | None:
     failing test, not yet a pass (held-out martian, 2026-12-18)."""
     if output.startswith("PASSED"):
         return (0, 0)
+    if m := _LATER_CHECKS.match(output):
+        return (0, int(m.group(1)))
     if m := _TS_ERRORS.search(output):
         return (2, int(m.group(1)))
     if _CANNOT_LOAD.search(output):  # its tests are not in the count, so fewer failures mean little
@@ -381,6 +401,8 @@ class AgentTask(BaseModel):
     # Behaviour snapshot (D-40): the job has one, so check_behaviour is offered and the first
     # git_push is held once while a probe still behaves differently from the old version.
     behaviour: bool = False
+    # D-66: offer run_command (Warden's arm of the upgrade jobs).
+    commands: bool = False
     # D-41: compaction counts only the history (the brief is fixed), under a ceiling.
     compact_history_only: bool = False
     # D-41: a job that must end in a working pull request. Near the step cap, if nothing is
@@ -614,7 +636,9 @@ def run_tool_step(
             args=tc.arguments,
             decision=decision.outcome if decision else None,
             rule_id=decision.rule_id if decision else None,
-            result=("ok: " if result.ok else "error: ") + result.output[:200],
+            # D-66: a command is worth reading on the job page, so more of it is kept
+            result=("ok: " if result.ok else "error: ")
+            + result.output[: 600 if tc.name == RUN_COMMAND else 200],
             call_key=key,
         )
         log.info(
@@ -1219,7 +1243,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
         mode=limits.context_mode,
         goal=task.goal + outcome_summary(outcomes, groups),
         rules=task.rules,
-        tools=tool_specs(behaviour=task.behaviour),
+        tools=tool_specs(behaviour=task.behaviour, commands=task.commands),
         threshold=limits.compaction_threshold,
         keep_raw_turns=limits.keep_raw_turns,
         summary_max_output_tokens=limits.summary_max_output_tokens,
@@ -1354,7 +1378,10 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
         why = f"{reason}; Warden delivered the last working state"
         if not passed and not call("run_tests").output.startswith("PASSED"):
             return end(status, n, f"{reason}; the last working state no longer passes")
-        if not call("git_push", branch=task.deliver_branch).ok:
+        push = call("git_push", branch=task.deliver_branch)
+        if not push.ok and push.output.startswith("not pushed yet:"):  # D-66: held once, to be read
+            push = call("git_push", branch=task.deliver_branch)
+        if not push.ok:
             return end(status, n, f"{reason}; pushing the last working state failed")
         ci = call("wait_for_ci", branch=task.deliver_branch).output
         if not (ci.startswith("CI success") or "runs CI on pull requests only" in ci):
@@ -1617,6 +1644,8 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                     revisit = edits.record(call.name, call.arguments, step, last_progress)
                     attempts.edit(call.name, call.arguments)
                 elif sig is not None:
+                    if call.name == RUN_COMMAND:
+                        forget_after_command(seen)
                     seen[sig] = step
                 if call.name == "run_tests":
                     forget_after_tests(seen, out.output)

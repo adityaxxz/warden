@@ -178,6 +178,13 @@ def limits_from_settings(s: Settings) -> dict[str, ProviderLimits]:
             reset_tz=s.groq_reset_tz,
             rpm_headroom=s.rpm_headroom,
         ),
+        # D-66: one daily counter for all of OpenRouter's free models, reset at midnight UTC.
+        "openrouter": ProviderLimits(
+            provider="openrouter",
+            rpm=s.openrouter_rpm,
+            rpd=s.openrouter_rpd,
+            rpm_headroom=s.rpm_headroom,
+        ),
         # Advisor (D-28): its own model, so its own free-tier quota, separate from "gemini".
         "advisor": ProviderLimits(
             provider="advisor",

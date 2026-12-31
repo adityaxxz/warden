@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from warden.integrations.e2b_sandbox import CommandOutput, SandboxGone
+from warden.tools.checks import CHECK_DIR
 from warden.tools.sandbox import (
     CHANGES_SCRIPT,
     CHECK_SCRIPT,
@@ -22,12 +23,14 @@ from warden.tools.sandbox import (
     LOCK_UPDATED,
     MARK_INSTALLED,
     MEMBERS_SCRIPT,
+    NODE_HEAP,
     OLD_DIR,
     REPO_DIR,
     RESOLVE_SCRIPT,
     TEST_COMMAND,
     USAGE_SCRIPT,
 )
+from warden.tools.shell import RESTORE, SNAPSHOT
 from warden.upgrade.snapshot import OUT_FILE, PROBE_DIR, TSX
 
 LOCKFILE = f"{REPO_DIR}/package-lock.json"
@@ -44,6 +47,8 @@ class FakeSandbox:
         self._installed_lock: str | None = None
         self._lock_made_for = ""  # the package.json the lockfile matches (D-48)
         self._install_marked = False  # MARK_INSTALLED ran: npm ci counts as done
+        self._kept: dict[str, str] | None = None  # D-66: the repository before a command
+        self._built: set[str] = set()  # where the build script has run
 
     @property
     def sandbox_id(self) -> str:
@@ -56,6 +61,38 @@ class FakeSandbox:
     def run(self, cmd: str, *, cwd: str | None = None, timeout_s: float = 60) -> CommandOutput:
         self._check()
         self.commands.append(cmd)
+        if " bash -c " in cmd and cmd.startswith("export PATH="):  # D-66: run_bounded
+            words = shlex.split(cmd.split(" bash -c ", 1)[1].split(' > "$o"', 1)[0])
+            code, said = self._bounded(words[0].removeprefix(NODE_HEAP), cwd or "")
+            return CommandOutput(0, f"{code}\n{said}", "")
+        if cmd == SNAPSHOT:
+            self._kept = {p: c for p, c in self.files.items() if p.startswith(REPO_DIR + "/")}
+            return CommandOutput(0, "warden-snapshot", "")
+        if cmd == RESTORE:
+            if self._kept is None or self.provider.restore_fails:
+                return CommandOutput(1, "", "fatal: not a git repository")
+            now = {p: c for p, c in self.files.items() if p.startswith(REPO_DIR + "/")}
+            touched = sorted(
+                p for p in now.keys() | self._kept.keys() if now.get(p) != self._kept.get(p)
+            )
+            self.files = {p: c for p, c in self.files.items() if p not in now} | self._kept
+            lines = [f"changed {p.removeprefix(REPO_DIR + '/')}" for p in touched]
+            return CommandOutput(0, "\n".join([*lines, "warden-restored"]), "")
+        if CHECK_DIR in cmd and cmd.startswith("rm -rf"):  # D-66: the clean checkout
+            self.files = {p: c for p, c in self.files.items() if not p.startswith(CHECK_DIR + "/")}
+            self._built.discard(CHECK_DIR)
+            if "git worktree add" in cmd:
+                for path, content in self.provider.repo_files.items():
+                    self.files[f"{CHECK_DIR}/{path}"] = content
+            return CommandOutput(0, "", "")
+        if cmd == f"test -d {OLD_DIR}/node_modules":
+            there = any(p.startswith(OLD_DIR + "/") for p in self.files)
+            return CommandOutput(0 if there else 1, "", "")
+        if cmd.startswith("git status --porcelain --untracked-files=no"):
+            rebuilt = self.provider.rebuilt if cwd in self._built else []
+            return CommandOutput(0, "\n".join(f" M {p}" for p in rebuilt), "")
+        if cmd.startswith("test -f ") and cwd:
+            return CommandOutput(0 if f"{cwd}/{cmd.split()[-1]}" in self.files else 1, "", "")
         if FORMAT_COMMAND in cmd:  # D-56: the project's formatters over the agent's files
             files = shlex.split(cmd.split("; ", 1)[0])[2:]  # after `set --`
             self.provider.format_runs.append(files)
@@ -188,12 +225,8 @@ class FakeSandbox:
         ):  # D-65: the Jest setup it proposes
             self.provider.esm_requests.append(json.loads(shlex.split(cmd)[-1]))
             return CommandOutput(0, json.dumps(self.provider.esm_setup or {}), "")
-        if cmd == TEST_COMMAND and self.provider.esm_setup is not None:
-            self.provider.test_runs += 1
-            chain = self.provider.esm_setup.get("packages") or ["pkg"]
-            if not self.provider.esm_fixed or f"{REPO_DIR}/jest-esm-resolver.cjs" not in self.files:
-                said = f"FAIL a.test.ts\n    Cannot find module '{chain[0]}' from 'src/index.ts'"
-                return CommandOutput(1, "", f"{said}\nTest Suites: 1 failed, 1 total")
+        if cmd == TEST_COMMAND:
+            return self._tests(REPO_DIR)
         if cmd == CHECK_SCRIPT:  # the typecheck/build script run_tests runs first
             broken = [
                 err
@@ -203,20 +236,6 @@ class FakeSandbox:
             ]
             self.provider.checks += 1
             return CommandOutput(2 if broken else 0, "\n".join(broken), "")
-        if cmd == TEST_COMMAND:
-            failing = [
-                p
-                for p, needle in self.provider.expectations.items()
-                if needle not in self.files.get(f"{REPO_DIR}/{p}", "")
-                and p not in self.provider.build_errors  # only the build catches these
-            ]
-            ts = self.provider.ts_errors
-            compile_errors = [ts[p] for p in failing if p in ts]
-            if compile_errors:  # like tsc: the tests do not run while the code does not compile
-                return CommandOutput(2, "\n".join(compile_errors), "")
-            if failing:
-                return CommandOutput(1, "noise\n" * 2000 + f"FAIL {', '.join(failing)}", "")
-            return CommandOutput(0, "Tests  3 passed (3)", "")
         if "@@WARDEN-LINE@@" in cmd or cmd.startswith("{ sed"):  # source_lines (D-30)
             out: list[str] = []
             for line_no, path in re.findall(r"sed -n '(\d+)p' (\S+?);", cmd + ";"):
@@ -302,6 +321,55 @@ class FakeSandbox:
             return CommandOutput(0 if hits else 1, "\n".join(hits), "")
         return CommandOutput(127, "", f"fake sandbox: unknown command {cmd!r}")
 
+    def _tests(self, base: str) -> CommandOutput:
+        """`npm test` over the files in one checkout."""
+        if self.provider.esm_setup is not None:
+            self.provider.test_runs += 1
+            chain = self.provider.esm_setup.get("packages") or ["pkg"]
+            if not self.provider.esm_fixed or f"{base}/jest-esm-resolver.cjs" not in self.files:
+                said = f"FAIL a.test.ts\n    Cannot find module '{chain[0]}' from 'src/index.ts'"
+                return CommandOutput(1, "", f"{said}\nTest Suites: 1 failed, 1 total")
+        failing = [
+            p
+            for p, needle in self.provider.expectations.items()
+            if needle not in self.files.get(f"{base}/{p}", "")
+            and p not in self.provider.build_errors  # only the build catches these
+        ]
+        ts = self.provider.ts_errors
+        compile_errors = [ts[p] for p in failing if p in ts]
+        if compile_errors:  # like tsc: the tests do not run while the code does not compile
+            return CommandOutput(2, "\n".join(compile_errors), "")
+        if failing:
+            return CommandOutput(1, "noise\n" * 2000 + f"FAIL {', '.join(failing)}", "")
+        return CommandOutput(0, "Tests  3 passed (3)", "")
+
+    def _bounded(self, command: str, cwd: str) -> tuple[int, str]:
+        """D-66: a command with its own time limit: the project's scripts, or one of the agent."""
+        p = self.provider
+        if command.startswith("npm ci") and cwd == CHECK_DIR:
+            p.clean_installs += 1
+            return (1, p.clean_install_error) if p.clean_install_error else (0, "added 40 packages")
+        if command == "npm test":
+            out = self._tests(cwd)
+            return out.exit_code, (out.stdout + out.stderr)[-3_000:]
+        if command.startswith("npm run -s "):
+            name = command.split()[-1]
+            p.script_runs.append((name, cwd))
+            if name == "build":
+                self._built.add(cwd)
+            if cwd == OLD_DIR:
+                return (1, f"{name} needs a secret") if name in p.old_failing else (0, "ok")
+            path, needle = p.script_needs.get(name, ("", ""))
+            if needle and needle not in self.files.get(f"{cwd}/{path}", ""):
+                return 1, f"Error: {name} failed in {path}\n    at run (/x/y.js:1:2)"
+            return 0, "ok"
+        if command.startswith("node ") and cwd in (OLD_DIR, CHECK_DIR) and p.starts:
+            return p.starts("old" if cwd == OLD_DIR else "new")
+        p.agent_commands.append(command)
+        if p.on_command:
+            p.on_command(self, command)
+        return p.command_result
+
     def read(self, path: str) -> str:
         self._check()
         if path not in self.files:
@@ -380,6 +448,21 @@ class FakeProvider:
     formatted: dict[str, str] = field(default_factory=dict[str, str])
     format_tools: str = "prettier\neslint"
     format_runs: list[list[str]] = field(default_factory=list[list[str]])
+
+    # D-66: which of the old version's scripts fail there; what a script needs in a file to pass on
+    # the new one; tracked files the build rewrites; how the entry file starts ("old"/"new"); the
+    # agent's own commands, what they answer, and what they do to the sandbox
+    old_failing: set[str] = field(default_factory=set[str])
+    script_needs: dict[str, tuple[str, str]] = field(default_factory=dict[str, tuple[str, str]])
+    script_runs: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
+    rebuilt: list[str] = field(default_factory=list[str])
+    starts: Callable[[str], tuple[int, str]] | None = None
+    clean_installs: int = 0
+    clean_install_error: str = ""
+    agent_commands: list[str] = field(default_factory=list[str])
+    command_result: tuple[int, str] = (0, "done")
+    on_command: Callable[["FakeSandbox", str], None] | None = None
+    restore_fails: bool = False
 
     def create(self, *, timeout_s: int, metadata: dict[str, str]) -> FakeSandbox:
         self.created += 1

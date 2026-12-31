@@ -22,6 +22,8 @@ def result_text(progress: tuple[int, int]) -> str:
     """A run_tests result in a few words, for messages to the agent and the timeline."""
     kind, count = progress
     if kind == 0:
+        if count:
+            return f"all tests passing, {count} other check{'' if count == 1 else 's'} failing"
         return "all tests passing"
     if count == 0:
         return "a test file that cannot load" if kind == 2 else "only a later check failing"
@@ -32,7 +34,7 @@ def result_text(progress: tuple[int, int]) -> str:
 def describe(progress: Progress) -> str:
     if progress is None:
         return "no run_tests had run yet"
-    if progress[0] == 0:
+    if progress == (0, 0):
         return "run_tests passed"
     return f"the last run_tests before it was replaced reported {result_text(progress)}"
 

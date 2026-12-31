@@ -13,6 +13,7 @@ from warden.llm.gemini import AdvisorProvider, GeminiProvider
 from warden.llm.groq import GroqProvider
 from warden.llm.http_base import HttpProviderOptions
 from warden.llm.ledger import PostgresLedger
+from warden.llm.openrouter import OpenRouterProvider
 from warden.llm.router import LLMRouter
 from warden.llm.types import LLMProvider
 
@@ -41,6 +42,18 @@ def build_router(settings: Settings) -> LLMRouter:
             **{**common, "api_key": settings.groq_api_key, "model": settings.groq_model},
         ),
     }
+    if settings.openrouter_api_key:  # D-66
+        providers["openrouter"] = OpenRouterProvider(
+            estimate_margin=settings.gemini_estimate_margin,
+            max_output_tokens=settings.openrouter_max_output_tokens,
+            reasoning_effort=settings.openrouter_reasoning_effort,
+            **{
+                **common,
+                "api_key": settings.openrouter_api_key,
+                "model": settings.openrouter_model,
+                "timeout_s": settings.openrouter_timeout_s,
+            },
+        )
     if settings.advisor_model:  # D-28, off unless configured
         providers["advisor"] = AdvisorProvider(
             estimate_margin=settings.gemini_estimate_margin,

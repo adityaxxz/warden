@@ -33,6 +33,10 @@ class SearchCodeArgs(_Args):
     query: str
 
 
+class RunCommandArgs(_Args):
+    command: str
+
+
 class RunTestsArgs(_Args):
     pass
 
@@ -117,6 +121,7 @@ def _i(description: str) -> dict[str, Any]:
 FINISH = "finish"
 # Item phase only (D-37): the model reports that its current work-order group is finished.
 RESOLVE_ITEM = "resolve_item"
+RUN_COMMAND = "run_command"  # D-66: only for jobs with `AgentTask.commands`
 CHECK_BEHAVIOUR = "check_behaviour"  # D-40: only for jobs with a behaviour snapshot
 # Handled by the workflow itself: a durable wait for the check_suite webhook (3.3).
 WAIT_FOR_CI = "wait_for_ci"
@@ -171,6 +176,16 @@ TOOLS: dict[str, ToolDef] = {
             "Run the test suite (typecheck plus tests).",
             RunTestsArgs,
             _obj([]),
+            side_effecting=False,
+        ),
+        ToolDef(
+            RUN_COMMAND,
+            "Run one shell command in the repository's root (bash, no input, 2 minutes) and read "
+            "its output: a build, a script of the project, or a small experiment with node. File "
+            "changes are put back afterwards, except in .warden-scratch/, so join steps that need "
+            "each other with &&. Edit files with write_file and replace_in_file.",
+            RunCommandArgs,
+            _obj(["command"], command=_s("The command, e.g. npm run build && node dist/cli.js.")),
             side_effecting=False,
         ),
         ToolDef(
@@ -274,12 +289,18 @@ WHOLE_FILE_READ = ToolSpec(
 )
 
 
-def tool_specs(only: frozenset[str] | None = None, *, behaviour: bool = False) -> list[ToolSpec]:
-    """Specs for the agent loop (every tool except `resolve_item`, and `check_behaviour` only with
-    a behaviour snapshot), or for `only` these tools."""
+def tool_specs(
+    only: frozenset[str] | None = None, *, behaviour: bool = False, commands: bool = False
+) -> list[ToolSpec]:
+    """Specs for the agent loop (every tool except `resolve_item`; `check_behaviour` only with a
+    behaviour snapshot, `run_command` only with `commands`), or for `only` these tools."""
     if only is not None:
         return [t.spec() for t in TOOLS.values() if t.name in only]
-    hidden = {RESOLVE_ITEM} if behaviour else {RESOLVE_ITEM, CHECK_BEHAVIOUR}
+    hidden = {RESOLVE_ITEM}
+    if not behaviour:
+        hidden.add(CHECK_BEHAVIOUR)
+    if not commands:
+        hidden.add(RUN_COMMAND)
     return [t.spec() for t in TOOLS.values() if t.name not in hidden]
 
 

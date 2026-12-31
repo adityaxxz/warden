@@ -55,52 +55,14 @@ class GroqProvider(HttpLLMProvider):
         return super().generate(request)
 
     def build_body(self, request: LLMRequest) -> dict[str, Any]:
-        messages: list[dict[str, Any]] = []
-        for m in request.messages:
-            if m.role == "tool":
-                messages.append(
-                    {"role": "tool", "tool_call_id": m.tool_call_id or "", "content": m.content}
-                )
-            elif m.role == "assistant" and m.tool_calls:
-                messages.append(
-                    {
-                        "role": "assistant",
-                        "content": m.content or None,
-                        "tool_calls": [
-                            {
-                                "id": tc.id,
-                                "type": "function",
-                                "function": {
-                                    "name": tc.name,
-                                    "arguments": json.dumps(tc.arguments, sort_keys=True),
-                                },
-                            }
-                            for tc in m.tool_calls
-                        ],
-                    }
-                )
-            else:
-                messages.append({"role": m.role, "content": m.content})
-        body: dict[str, Any] = {
+        return {
             "model": self.model,
-            "messages": messages,
+            "messages": chat_messages(request),
             "max_completion_tokens": request.max_output_tokens,
             "temperature": request.temperature,
             "reasoning_effort": self._reasoning_effort,
+            **chat_tools(request),
         }
-        if request.tools:
-            body["tools"] = [
-                {
-                    "type": "function",
-                    "function": {
-                        "name": t.name,
-                        "description": t.description,
-                        "parameters": t.parameters,
-                    },
-                }
-                for t in request.tools
-            ]
-        return body
 
     def parse(self, status: int, body: dict[str, Any], headers: dict[str, str]) -> LLMResponse:
         message = text(obj(body.get("error")).get("message"))
@@ -124,33 +86,90 @@ class GroqProvider(HttpLLMProvider):
         if not choices:
             raise ProviderError("groq returned no choices")
         msg = obj(choices[0].get("message"))
-        calls: list[ToolCall] = []
-        for tc in objs(msg.get("tool_calls")):
-            fn = obj(tc.get("function"))
-            raw = text(fn.get("arguments")) or "{}"
-            try:
-                parsed: object = json.loads(raw)
-            except json.JSONDecodeError:
-                parsed = {"_raw": raw}
-            args: dict[str, Any] = obj(parsed) or (
-                {} if isinstance(parsed, dict) else {"_value": parsed}
-            )
-            calls.append(ToolCall(id=text(tc.get("id")), name=text(fn.get("name")), arguments=args))
-        u = obj(body.get("usage"))
         return LLMResponse(
             provider="groq",
             model=self.model,
             text=text(msg.get("content")),
-            tool_calls=calls,
+            tool_calls=chat_calls(msg),
             finish_reason=text(choices[0].get("finish_reason")) or None,
-            usage=Usage(
-                input_tokens=num(u.get("prompt_tokens")),
-                output_tokens=num(u.get("completion_tokens")),
-                cached_tokens=num(obj(u.get("prompt_tokens_details")).get("cached_tokens")),
-                total_tokens=num(u.get("total_tokens")),
-            ),
+            usage=chat_usage(body),
             rate_limits=snapshot_from_headers(headers),
         )
+
+
+def chat_messages(request: LLMRequest) -> list[dict[str, Any]]:
+    """The conversation in the OpenAI chat format (Groq and OpenRouter)."""
+    messages: list[dict[str, Any]] = []
+    for m in request.messages:
+        if m.role == "tool":
+            messages.append(
+                {"role": "tool", "tool_call_id": m.tool_call_id or "", "content": m.content}
+            )
+        elif m.role == "assistant" and m.tool_calls:
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": m.content or None,
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.name,
+                                "arguments": json.dumps(tc.arguments, sort_keys=True),
+                            },
+                        }
+                        for tc in m.tool_calls
+                    ],
+                }
+            )
+        else:
+            messages.append({"role": m.role, "content": m.content})
+    return messages
+
+
+def chat_tools(request: LLMRequest) -> dict[str, Any]:
+    if not request.tools:
+        return {}
+    return {
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.parameters,
+                },
+            }
+            for t in request.tools
+        ]
+    }
+
+
+def chat_calls(message: dict[str, Any]) -> list[ToolCall]:
+    calls: list[ToolCall] = []
+    for tc in objs(message.get("tool_calls")):
+        fn = obj(tc.get("function"))
+        raw = text(fn.get("arguments")) or "{}"
+        try:
+            parsed: object = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = {"_raw": raw}
+        args: dict[str, Any] = obj(parsed) or (
+            {} if isinstance(parsed, dict) else {"_value": parsed}
+        )
+        calls.append(ToolCall(id=text(tc.get("id")), name=text(fn.get("name")), arguments=args))
+    return calls
+
+
+def chat_usage(body: dict[str, Any]) -> Usage:
+    u = obj(body.get("usage"))
+    return Usage(
+        input_tokens=num(u.get("prompt_tokens")),
+        output_tokens=num(u.get("completion_tokens")),
+        cached_tokens=num(obj(u.get("prompt_tokens_details")).get("cached_tokens")),
+        total_tokens=num(u.get("total_tokens")),
+    )
 
 
 def _int(v: str | None) -> int | None:

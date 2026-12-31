@@ -29,7 +29,7 @@ from warden.db.sandbox import sandbox_usage
 from warden.integrations.github_app import GitHubError, RepoClient
 from warden.observability.audit import list_audit
 from warden.policy.evaluator import FILE_WRITE_TOOLS
-from warden.tools import kept
+from warden.tools import checks, kept
 from warden.tools.base import ToolError, ToolResult, job_stats
 from warden.tools.declared import dropped, import_line, refusal, undeclared
 from warden.tools.sandbox import SandboxBackend
@@ -292,6 +292,7 @@ class UpgradeBackend:
             raise ToolError(esm.node_refusal(node[1], ", ".join(self.target.packages)))
         if self.workspace.edit_checks and (why := self._undeclared(files)):
             raise ToolError(why)
+        checked = self._check_done()
         gh = self.github
         tree = gh.create_tree(
             gh.commit_tree(self.target.head_sha),
@@ -304,7 +305,7 @@ class UpgradeBackend:
             )
             return ToolResult(
                 ok=True,
-                output=f"{branch} already has these {len(files)} files at {existing[:12]}",
+                output=f"{branch} already has these {len(files)} files at {existing[:12]}{checked}",
                 replayed=True,
             )
         sha = gh.create_commit(
@@ -321,9 +322,56 @@ class UpgradeBackend:
         log.info("pushed", extra={"branch": branch, "sha": sha, "files": len(files)})
         return ToolResult(
             ok=True,
-            output=f"pushed {len(files)} changed files to {branch} at {sha[:12]}. "
+            output=f"pushed {len(files)} changed files to {branch} at {sha[:12]}{checked}. "
             f"Call wait_for_ci with branch {branch} to get the CI result.",
         )
+
+    def baseline(self) -> checks.Baseline | None:
+        """D-66: what the old version's own checks said; None for jobs without the done check."""
+        row = upgrade_db.get_upgrade_job(self.job_id)
+        if row is None or not row.done_checks:
+            return None
+        return checks.Baseline.model_validate_json(row.done_checks)
+
+    def _check_done(self) -> str:
+        """D-66: what passed on the old version, and the tests, on exactly the files to be pushed.
+        Raises when something fails, so nothing broken or untested leaves the sandbox. A check that
+        cannot run at all does not block the push: CI still has to pass, and the pull request says
+        that it was not repeated."""
+        base = self.baseline()
+        if base is None:
+            return ""
+
+        def save(**now: object) -> None:
+            changed = base.model_copy(update=now)
+            upgrade_db.save_done_checks(self.job_id, checks.dump(changed))
+
+        try:
+            final = self.workspace.final_check(base)
+        except Exception as e:
+            log.warning("done check failed", extra={"error": f"{type(e).__name__}: {e}"[:300]})
+            save(unverified=f"{type(e).__name__}: {e}"[:200])
+            return ""
+        if final.failed:
+            raise ToolError(
+                "not pushed: Warden installed exactly these files in a clean checkout, and "
+                f"{final.failed}\nFix it, run_tests, then git_push again."
+            )
+        hold = bool(final.start_differs) and not base.told
+        save(
+            start_differs=final.start_differs,
+            told=base.told or hold,
+            rebuilt=list(final.rebuilt),
+            unverified="",
+        )
+        if hold:
+            raise ToolError(
+                f"not pushed yet: the project starts differently. {final.start_differs}. A program "
+                "that no longer does anything passes its tests too, so look at how the entry file "
+                "starts the program and try it with run_command. If the new behaviour is intended, "
+                "call git_push again: Warden holds the push only once."
+            )
+        return f", checked first in a clean checkout ({', '.join([*base.passed, 'tests'])})"
 
     def _node(self, files: dict[str, str]) -> tuple[str, str] | None:
         """D-65: the Node versions the project says it runs on, before and after this job ("" when
@@ -425,11 +473,13 @@ class UpgradeBackend:
         test run passed, nothing was edited after the last push, and CI on that push succeeded (or
         the repository runs CI on pull requests only)."""
         audit = list_audit(self.job_id)
-        tests = next((r for r in reversed(audit) if r.action == "run_tests"), None)
-        if tests is None or not (tests.result or "").startswith("ok: PASSED"):
-            return "the last run_tests did not pass"
         last = {r.action: i for i, r in enumerate(audit) if (r.result or "").startswith("ok")}
         push = last.get("git_push")
+        ran = max((i for i, r in enumerate(audit) if r.action == "run_tests"), default=-1)
+        # D-66: a push after the last test run was tested by the push itself
+        tested = push is not None and push > ran and "clean checkout" in (audit[push].result or "")
+        if not tested and (ran < 0 or not (audit[ran].result or "").startswith("ok: PASSED")):
+            return "the last run_tests did not pass"
         if push is None:
             return "nothing has been pushed"
         if any(last.get(t, -1) > push for t in FILE_WRITE_TOOLS):
@@ -496,6 +546,7 @@ class UpgradeBackend:
             sandbox_usd=usage.cost_usd,
             behaviour=self._behaviour_for_pr(),
             warning=esm.node_warning(*node) if node else "",
+            checks=self.baseline(),
         )
         return render_pr_body(agent_summary, facts)
 

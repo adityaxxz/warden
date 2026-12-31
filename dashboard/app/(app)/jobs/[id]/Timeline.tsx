@@ -113,6 +113,18 @@ export function describe(a: AuditRow): Event {
     }
     case "api_lookup":
       return { title: "Looked up an API in the type definitions", detail: firstLine(text), kind: "quiet", key: false, routine: { verb: "Looked up", noun: "API" } };
+    case "run_command": {
+      const lines = text.split("\n");
+      const code = /^exit code (\d+)/.exec(lines[1] ?? "")?.[1];
+      return {
+        title: `Ran ${clip((lines[0] ?? "").replace(/^\$ /, ""), 100)}`,
+        outcome: code === "0" ? undefined : { label: code ? `exit code ${code}` : "stopped", tone: "amber" },
+        kind: "info",
+        key: false,
+      };
+    }
+    case "old_checks":
+      return { title: "Noted which checks pass on the old version", detail: firstLine(text), kind: "info", key: false };
     case "search_code":
       return { title: "Searched the code", kind: "quiet", key: false, routine: { verb: "Searched", noun: "time" } };
     case "read_release_notes":
@@ -176,6 +188,7 @@ function label(action: string): string {
     replace_in_file: "edit a file",
     post_comment: "comment",
     run_tests: "run the tests",
+    run_command: "run a command",
   };
   return names[action] ?? action.replaceAll("_", " ");
 }

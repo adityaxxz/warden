@@ -182,6 +182,8 @@ class UpgradeJob(Base):
     behaviour_baseline: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     # D-42: {path: content} of the job's files when run_tests last passed.
     green_files: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    # D-66: what the old version's own checks said, and the last push's findings (checks.Baseline).
+    done_checks: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # D-32: when admission let the job start (counts toward the day's cap), and while it waits, why
     # and until when (the next check).

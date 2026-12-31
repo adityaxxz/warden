@@ -38,6 +38,7 @@ def test_the_planned_tools_exist_plus_finish() -> None:
         "api_lookup",  # D-30: the new version's type definitions
         "resolve_item",  # D-37: item phase only
         "check_behaviour",  # D-40: only for jobs with a behaviour snapshot
+        "run_command",  # D-66: only for jobs that may run commands
         "finish",
     }
     assert {n for n, t in TOOLS.items() if t.side_effecting} == {

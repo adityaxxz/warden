@@ -38,6 +38,7 @@ MAX_RATE_LIMITED_RETRIES = 5
 QUEUE_NAMES: dict[str, str] = {
     "gemini": "llm_gemini",
     "groq": "llm_groq",
+    "openrouter": "llm_openrouter",
     "advisor": "llm_advisor",
     "fake": "llm_fake",
 }
@@ -55,6 +56,10 @@ def register_llm_queues(settings: Settings) -> None:
     DBOS.register_queue(
         QUEUE_NAMES["groq"],
         limiter={"limit": settings.groq_rpm - settings.rpm_headroom, "period": 60},
+    )
+    DBOS.register_queue(
+        QUEUE_NAMES["openrouter"],
+        limiter={"limit": settings.openrouter_rpm - settings.rpm_headroom, "period": 60},
     )
     DBOS.register_queue(
         QUEUE_NAMES["advisor"],

@@ -35,13 +35,16 @@ from warden.integrations.e2b_sandbox import (
     SandboxHandle,
     SandboxProvider,
 )
+from warden.tools import checks, shell
 from warden.tools.base import ToolError, ToolResult
 from warden.tools.edit_checks import check_edit, silencing_message
 from warden.tools.file_view import file_part
 from warden.tools.kept import refusal, undone
+from warden.tools.shell import Bounded
 from warden.tools.specs import (
     ReadFileArgs,
     ReplaceInFileArgs,
+    RunCommandArgs,
     SearchCodeArgs,
     WriteFileArgs,
 )
@@ -311,8 +314,14 @@ class SandboxBackend:
         hint_packages: tuple[str, ...] = (),
         format_changes: bool = False,
         keep: dict[str, str] | None = None,
+        commands: bool = False,
+        done_check: Callable[[], checks.Baseline | None] | None = None,
     ) -> None:
         self.job_id = job_id
+        # D-66: run_command, and what the old version's own checks said (Warden-arm upgrade jobs)
+        self.commands = commands
+        self.done_check = done_check
+        self._final: tuple[str, checks.Final] | None = None  # the last check, by files
         # D-56: format the agent's changes with the project's own tools before each run_tests
         # (Warden-arm upgrade jobs only; the plain arm of the eval stays as it was, D-46)
         self.format_changes = format_changes
@@ -345,6 +354,10 @@ class SandboxBackend:
             ),
             "run_tests": self._run_tests,
         }
+        if self.commands:
+            handlers["run_command"] = lambda: self._run_command(
+                RunCommandArgs.model_validate(args.model_dump())
+            )
         handler = handlers.get(name)
         if handler is None:
             return ToolResult(
@@ -477,6 +490,15 @@ class SandboxBackend:
                 self._handle, self._session_id = None, None
                 if attempt == 2:
                     raise
+                continue
+            except shell.RestoreFailed as e:  # D-66: a new sandbox gets the saved files again
+                log.warning("sandbox could not be put back", extra={"error": str(e)[:300]})
+                self._abandon(handle)
+                if attempt == 2:
+                    raise ToolError(
+                        "this damaged the repository in the sandbox beyond repair, twice; it was "
+                        "set up again from your saved files. Do it another way."
+                    ) from e
                 continue
             self._after_call(handle)
             return result
@@ -673,12 +695,156 @@ class SandboxBackend:
             except CommandTimeout as e:
                 return f"FAILED: {e}"
             if test.exit_code == 0:
+                failed, ran = self._later_checks(h)
+                if failed:
+                    return checks.failures(failed) + esm.lint_note(failed) + note
+                if ran:
+                    note += f"\n(Also passing, as before the upgrade: {', '.join(ran)}.)"
                 return "PASSED\n" + output_tail(test.stdout + "\n" + test.stderr) + note
             # long instructions (D-65) must survive the cut of a tool result
             room = 1_000 if len(note) > 1_500 else 3_000
             return f"FAILED (exit code {test.exit_code})\n{failure_report(_both(test), room)}{note}"
 
         return self._call(run)
+
+    # --- D-66: commands and the done check ------------------------------------------------------
+
+    def _run_command(self, a: RunCommandArgs) -> str:
+        command = a.command.strip()
+        if not command:
+            raise ToolError("command must not be empty")
+
+        def run(h: SandboxHandle) -> str:
+            dep = self._ready(h)
+            done, undone = shell.leaving_no_trace(
+                h,
+                REPO_DIR,
+                lambda: shell.run_bounded(
+                    h,
+                    NODE_HEAP + command,
+                    cwd=REPO_DIR,
+                    timeout_s=shell.COMMAND_TIMEOUT_S,
+                    head=shell.HEAD_CHARS,
+                    tail=shell.TAIL_CHARS,
+                ),
+            )
+            text = shell.report(command, done, undone, shell.COMMAND_TIMEOUT_S)
+            if dep.exit_code != 0:
+                text += "\n(The dependencies are not installed: run_tests shows why.)"
+            return text
+
+        try:
+            return self._call(run)
+        except CommandTimeout as e:
+            raise ToolError(str(e)) from e
+
+    def _later_checks(self, h: SandboxHandle) -> tuple[list[tuple[str, Bounded]], list[str]]:
+        """The old version's passing checks that run_tests has not run yet: (failed, all run)."""
+        base = self.done_check() if self.done_check else None
+        if base is None:
+            return [], []
+        manifest = checks.read_text(h, f"{REPO_DIR}/package.json")
+        already = checks.compiled_by(checks.scripts_of(manifest))
+        names = [n for n in base.passed if n != already]
+        if not names:
+            return [], []
+
+        def work() -> list[tuple[str, Bounded]]:
+            runs: list[tuple[str, Bounded]] = []
+            for name in names:
+                h.keep_alive(self._settings.sandbox_idle_timeout_s)
+                runs.append((name, checks.run_script(h, name, REPO_DIR, NODE_HEAP)))
+            return runs
+
+        runs, _ = shell.leaving_no_trace(h, REPO_DIR, work)
+        return [(n, r) for n, r in runs if r.exit_code != 0], names
+
+    def baseline(self) -> checks.Baseline:
+        """What the old version's own checks say, in its checkout (made here if it is not there)."""
+        there = self._call(
+            lambda h: h.run(f"test -d {OLD_DIR}/node_modules", timeout_s=30).exit_code == 0
+        )
+        if not there:
+            self.prepare_old()
+        idle = self._settings.sandbox_idle_timeout_s
+        return self._call(
+            lambda h: checks.baseline(h, OLD_DIR, NODE_HEAP, lambda: h.keep_alive(idle))
+        )
+
+    def final_check(self, base: checks.Baseline) -> checks.Final:
+        """Before a push: the required checks and the tests, in a clean checkout of exactly the
+        files to be pushed, installed from the lockfile."""
+        files = db.workspace_files(self.job_id)
+        key = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+        if self._final is None or self._final[0] != key:
+            self._final = (key, self._call(lambda h: self._check_clean(h, files, base)))
+        return self._final[1]
+
+    def _check_clean(
+        self, h: SandboxHandle, files: dict[str, str], base: checks.Baseline
+    ) -> checks.Final:
+        s, where = self._settings, checks.CHECK_DIR
+        remove = f"rm -rf {where} && git worktree prune"
+        out = h.run(
+            f"{remove} && git worktree add --quiet --detach {where} HEAD",
+            cwd=REPO_DIR,
+            timeout_s=s.sandbox_clone_timeout_s,
+        )
+        if out.exit_code != 0:
+            raise ToolError("clean checkout failed: " + output_tail(out.stderr)[-300:])
+        try:
+            for path, content in files.items():
+                h.write(f"{where}/{path}", content)
+            return self._run_clean(h, files, base)
+        finally:
+            with contextlib.suppress(CommandTimeout, SandboxGone):
+                h.run(remove, cwd=REPO_DIR, timeout_s=60)
+
+    def _run_clean(
+        self, h: SandboxHandle, files: dict[str, str], base: checks.Baseline
+    ) -> checks.Final:
+        s, where = self._settings, checks.CHECK_DIR
+        now = checks.scripts_of(checks.read_text(h, f"{where}/package.json"))
+        if why := checks.weakened(base.scripts, now):
+            return checks.Final(f"{why}. Put the check back and make it pass.")
+        for last in (False, True):
+            install = shell.run_bounded(
+                h,
+                "npm ci --no-audit --no-fund",
+                cwd=where,
+                timeout_s=s.sandbox_install_timeout_s,
+                head=checks.HEAD_CHARS,
+                tail=checks.TAIL_CHARS,
+            )
+            if install.exit_code == 0:
+                break
+            if "in sync" in install.output:
+                return checks.Final(
+                    "package.json and package-lock.json do not match. Call run_tests: it updates "
+                    "the lockfile."
+                )
+            if last or not checks.looks_like_network(install.output):
+                return checks.Final("npm ci fails:\n" + failure_report(install.output))
+        required = [n for n in checks.SCRIPTS if n in base.passed]
+        order = [n for n in required if n != "build"] + ["test"]
+        rebuilt: list[str] = []
+        for name in [*order, *(n for n in required if n == "build")]:
+            h.keep_alive(s.sandbox_idle_timeout_s)
+            tracked = "git status --porcelain --untracked-files=no"
+            before = _porcelain_paths(h.run(tracked, cwd=where, timeout_s=30).stdout)
+            run = checks.run_script(h, name, where, NODE_HEAP)
+            if run.exit_code != 0 and name == "test":  # a flaky test does not stop a push
+                run = checks.run_script(h, name, where, NODE_HEAP)
+            if run.exit_code != 0:
+                what = "npm test" if name == "test" else f"npm run {name}"
+                ended = "did not finish" if run.timed_out else f"exit code {run.exit_code}"
+                text = failure_report(checks.readable(run.output), 2_500)
+                return checks.Final(f"`{what}` fails ({ended}):\n{text[-3_000:]}")
+            if name == "build":
+                after = _porcelain_paths(h.run(tracked, cwd=where, timeout_s=30).stdout)
+                rebuilt = sorted(p for p in after if p not in before and p not in files)
+        new = checks.start(h, where, base.start.entry) if base.start else None
+        return checks.Final("", checks.difference(base.start, new), tuple(rebuilt))
 
     def _format(self, h: SandboxHandle) -> str:
         """D-56: run the project's own formatters over the code files this job changed and record

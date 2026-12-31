@@ -13,7 +13,7 @@ import httpx
 import pytest
 from dbos import DBOS, SetWorkflowID
 
-from tests.fake_sandbox import FakeProvider
+from tests.fake_sandbox import FakeProvider, FakeSandbox
 from warden.agent.loop import AgentResult, AgentTask, agent_workflow
 from warden.config import get_settings
 from warden.db import sandbox as db
@@ -25,6 +25,7 @@ from warden.llm.runtime import set_router
 from warden.llm.types import LLMResponse
 from warden.observability.audit import list_audit
 from warden.tools.base import ToolError, ToolResult, clear_backend, set_backend
+from warden.tools.checks import CHECK_DIR, Baseline
 from warden.tools.sandbox import REPO_DIR, RepoSpec, SandboxBackend, backend_from_last_session
 from warden.tools.specs import parse_args
 
@@ -735,3 +736,79 @@ def test_other_missing_modules_and_the_plain_arm_are_left_alone(make: Make) -> N
     backend, provider = _jest(make, (), esm_setup={"packages": ["acme"], "files": ESM_FILES})
     assert call(backend, "run_tests").output.startswith("FAILED")
     assert provider.esm_requests == []
+
+
+# --- D-66: commands and the done check ----------------------------------------------------------
+
+
+def _job(**provider: object) -> tuple[SandboxBackend, FakeProvider, Baseline]:
+    files = FILES | {"package.json": '{"scripts": {"lint": "eslint ."}}'}
+    fake = FakeProvider(files, dict(EXPECT), **provider)  # type: ignore[arg-type]
+    base = Baseline(passed=["lint", "build"], scripts={"lint": "eslint ."})
+    backend = SandboxBackend(
+        f"sbx-test-{time.time_ns()}",
+        REPO,
+        fake,
+        http=_no_policy(),
+        commands=True,
+        done_check=lambda: base,
+    )
+    return backend, fake, base
+
+
+def test_a_command_is_for_looking_only() -> None:
+    backend, fake, _ = _job()
+    call(backend, "write_file", path="src/errors.ts", content="mine\n")
+
+    def meddle(sbx: FakeSandbox, _command: str) -> None:
+        sbx.files[f"{REPO_DIR}/src/errors.ts"] = "sed was here\n"
+        sbx.files[f"{REPO_DIR}/test/a.test.ts"] = "it.skip()\n"
+
+    fake.on_command, fake.command_result = meddle, (3, "some output")
+    out = call(backend, "run_command", command="sed -i s/a/b/ src/errors.ts")
+    assert out.ok and out.output.splitlines()[1:3] == ["exit code 3", "some output"]
+    assert "Put back after the command: src/errors.ts, test/a.test.ts" in out.output
+    assert call(backend, "read_file", path="src/errors.ts").output == "mine\n"
+    assert not call(backend, "read_file", path="test/a.test.ts").ok
+    assert backend.changed_files() == ["src/errors.ts"]
+    assert not call(backend, "run_command", command="  ").ok
+
+
+def test_a_command_that_breaks_the_sandbox_gets_a_new_one_with_the_saved_files() -> None:
+    backend, fake, _ = _job()
+    call(backend, "write_file", path="src/errors.ts", content="mine\n")
+    fake.restore_fails = True
+    out = call(backend, "run_command", command="rm -rf .git")
+    assert not out.ok and "Do it another way" in out.output
+    fake.restore_fails = False
+    assert call(backend, "read_file", path="src/errors.ts").output == "mine\n"
+    assert fake.created == 3 and sum(s.alive for s in fake.sandboxes.values()) == 1
+
+
+def test_commands_are_for_wardens_upgrade_jobs_only(make: Make) -> None:
+    backend, _ = make()
+    out = call(backend, "run_command", command="ls")
+    assert not out.ok and "not available" in out.output
+
+
+def test_the_done_check_uses_only_the_files_to_be_pushed() -> None:
+    backend, fake, base = _job()
+    call(backend, "write_file", path="src/errors.ts", content="err.issues\n")
+    # a leftover in the working folder must not help
+    fake.only().files[f"{REPO_DIR}/src/import.ts"] = "error.issues\n"
+    failed = backend.final_check(base).failed
+    assert "`npm test` fails" in failed and "src/import.ts" in failed
+    call(backend, "write_file", path="src/import.ts", content="error.issues\n")
+    done = backend.final_check(base)
+    assert done.failed == "" and fake.clean_installs == 2
+    assert [n for n, where in fake.script_runs if where == CHECK_DIR][-2:] == ["lint", "build"]
+    assert not any(p.startswith(CHECK_DIR) for p in fake.only().files)  # cleaned up
+    assert backend.final_check(base) is done  # the same files are not checked twice
+
+
+def test_a_lockfile_that_does_not_match_or_a_removed_check_stops_the_push() -> None:
+    backend, _, base = _job(clean_install_error="npm ci can only install when in sync")
+    call(backend, "write_file", path="src/errors.ts", content="err.issues\n")
+    assert "Call run_tests: it updates the lockfile" in backend.final_check(base).failed
+    call(backend, "write_file", path="package.json", content='{"scripts": {"lint": "exit 0"}}')
+    assert "no longer runs what it did" in backend.final_check(base).failed

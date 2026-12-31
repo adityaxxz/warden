@@ -29,9 +29,10 @@ from warden.integrations.docs_source import DocsFetcher, HttpDocsFetcher
 from warden.integrations.e2b_sandbox import E2BProvider, SandboxProvider
 from warden.integrations.github_app import GitHubApp
 from warden.llm.queue import call_llm
-from warden.llm.types import Purpose
+from warden.llm.types import ProviderName, Purpose
 from warden.observability.audit import write_audit
 from warden.observability.logging import bind_job_id
+from warden.tools import checks
 from warden.tools.base import ToolBackend
 from warden.tools.github import BRANCH_PREFIX, UpgradeBackend, UpgradeTarget
 from warden.tools.sandbox import CodemodRun, RepoSpec, SandboxBackend
@@ -146,6 +147,8 @@ def upgrade_backend(job_id: str) -> ToolBackend:
         hint_packages=tuple(c.name for c in changes) if row.arm != "plain" else (),  # D-53
         format_changes=row.arm != "plain",  # D-56
         keep={c.name: c.to_version for c in changes} if row.arm != "plain" else {},  # D-64
+        commands=row.arm != "plain",  # D-66
+        done_check=(lambda: backend.baseline()) if row.arm != "plain" else None,
     )
     backend = UpgradeBackend(
         job_id,
@@ -208,8 +211,12 @@ long file, read only the lines you need (start_line, end_line). Use write_file o
 Follow the guide example shown with the item. If an item has no guide section, use read_guide (the
 official migration guide) or api_lookup (the new version's type definitions); search_code is for
 your own code only.
-3. run_tests again; repeat step 2 until it passes. Passing tests do not cover every item: also go
-through the lines the work order asks you to check (the codemod's rewrites included).
+When you do not know why something fails or what the new version does, find out with run_command
+(run the build, or try the package in a few lines of node) instead of guessing.
+3. run_tests again; repeat step 2 until it passes. It also runs the project's own lint, type check
+and build where they passed on the old version: all of them have to pass. Passing tests do not
+cover every item: also go through the lines the work order asks you to check (the codemod's
+rewrites included).
 4. git_push to branch {branch}, then wait_for_ci with that branch. If CI fails, fix and push again.
 5. When CI passes, open_pr from {branch} into {row.base_branch}. Title: "Fix breaking changes from \
 {row.title}". Body: one short bullet per breaking change you handled and how.
@@ -224,9 +231,10 @@ Call several tools in one reply when they do not depend on each other."""
         # Revisit in 3.8, when user jobs get their own pool and per-account caps.
         purpose=UPGRADE_PURPOSE,
         llm_policy="pinned_model",
-        pinned="gemini",
+        pinned=provider_for(row),
         bump="major",
         progress_guard=True,
+        commands=True,  # D-66
         # D-28: the advisor is on only when configured; decided here, in the triage step, so a
         # config change cannot change a running job.
         advisor="advisor" if settings.advisor_model and settings.advisor_plan_review else None,
@@ -271,6 +279,7 @@ pass on the new version.
         update={
             "goal": goal,
             "progress_guard": False,
+            "commands": False,
             "advisor": None,
             "deliver": False,
             "deliver_title": "",
@@ -329,12 +338,23 @@ def triage_step(trigger_json: dict[str, Any]) -> dict[str, Any]:
 def arm_for(repo: str, repo_id: int | None, installation_id: int) -> str:
     """D-46: "plain" only while the flag is on and the repo's jobs are an admin's (or the repo is
     on the developer's allowlist); every user job runs Warden."""
-    settings = get_settings()
-    if not settings.upgrade_plain_arm:
+    if not get_settings().upgrade_plain_arm:
         return "warden"
-    if repo.lower() in settings.allowed_repos or capacity.admin_repo(repo_id, installation_id):
-        return "plain"
-    return "warden"
+    return "plain" if _admins_repo(repo, repo_id, installation_id) else "warden"
+
+
+def provider_for(row: UpgradeJob) -> ProviderName:
+    """D-66: the model a job runs on, decided once. Only an admin's jobs may try the other one:
+    its free quota is small, and a user's job must not wait for it."""
+    chosen = get_settings().upgrade_provider
+    if chosen != "gemini" and _admins_repo(row.repo, row.repo_id, row.installation_id):
+        return chosen
+    return "gemini"
+
+
+def _admins_repo(repo: str, repo_id: int | None, installation_id: int) -> bool:
+    settings = get_settings()
+    return repo.lower() in settings.allowed_repos or capacity.admin_repo(repo_id, installation_id)
 
 
 @DBOS.step()
@@ -604,6 +624,7 @@ def knowledge_step() -> dict[str, Any]:
             "migration guide fetch failed", extra={"error": f"{type(e).__name__}: {e}"[:200]}
         )
         guides = []
+    note_old_checks(job_id, backend)
     try:
         report = backend.execute("run_tests", parse_args("run_tests", {}), None).output
         try:
@@ -674,6 +695,31 @@ def knowledge_step() -> dict[str, Any]:
         "groups": order.groups if item_phase else [],
         "usage": usage_map(job_id, backend),
     }
+
+
+def note_old_checks(job_id: str, backend: UpgradeBackend) -> None:
+    """D-66: run the old version's own lint, type check and build once. The ones that pass are
+    required of the upgrade. Part of knowledge_step, so it is recorded once. When the old version
+    cannot be set up, only the tests are required."""
+    try:
+        found = backend.workspace.baseline()
+        result = checks.summary(found)
+    except Exception as e:
+        log.warning("old checks failed", extra={"error": f"{type(e).__name__}: {e}"[:200]})
+        found = checks.Baseline(
+            left_out={"lint, type check and build": "the old version could not be set up"}
+        )
+        result = f"skipped: {type(e).__name__}: {e}"
+    upgrade_db.save_done_checks(job_id, checks.dump(found))
+    write_audit(
+        job_id=job_id,
+        step=0,
+        actor="system",
+        action="old_checks",
+        args={"passed": found.passed},
+        result=result[:500],
+        call_key=f"{job_id}:0:old_checks",
+    )
 
 
 def usage_map(job_id: str, backend: UpgradeBackend) -> str:

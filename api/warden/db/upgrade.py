@@ -63,6 +63,13 @@ def save_green(job_id: str, files: str) -> None:
         s.execute(stmt)
 
 
+def save_done_checks(job_id: str, checks: str) -> None:
+    """D-66: which of the project's checks passed on the old version (JSON, checks.Baseline)."""
+    stmt = update(UpgradeJob).where(UpgradeJob.job_id == job_id).values(done_checks=checks)
+    with new_session() as s, s.begin():
+        s.execute(stmt)
+
+
 def record_push(*, sha: str, job_id: str, repo: str, branch: str) -> None:
     stmt = insert(PushedCommit).values(sha=sha, job_id=job_id, repo=repo, branch=branch)
     with new_session() as s, s.begin():
