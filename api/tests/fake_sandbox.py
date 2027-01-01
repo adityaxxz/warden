@@ -1,6 +1,7 @@
 """In-memory stand-in for E2B (D-07) that understands the backend's real commands.
 
-`git clone ...` seeds the repo files, the install command counts `npm ci` runs per lockfile
+`git init ...` (the clone) seeds the repo files, the install command counts `npm ci` runs per
+lockfile
 version, `npm test` passes when every expectation (path -> required text) holds, and `git grep`
 searches the in-memory files. A killed sandbox raises `SandboxGone` like the real wrapper does.
 """
@@ -100,7 +101,7 @@ class FakeSandbox:
                 if path in self.provider.formatted:
                     self.files[f"{REPO_DIR}/{path}"] = self.provider.formatted[path]
             return CommandOutput(0, self.provider.format_tools, "")
-        if "git clone" in cmd:
+        if cmd.startswith("git init"):  # the job's ref and the default branch
             if self.provider.clone_fails:
                 return CommandOutput(128, "", "fatal: repository not found")
             self.files = {f"{REPO_DIR}/{p}": c for p, c in self.provider.repo_files.items()}

@@ -293,6 +293,19 @@ def safe_path(path: str) -> str:
     return p
 
 
+def clone_command(repo: RepoSpec) -> str:
+    """Fetch the job's ref and the default branch, nothing else. The agent can read the history
+    (D-66), and other branches are not its business: on the practice forks they hold the
+    maintainer's own fix of the same upgrade, which a live run found (2027-01-01)."""
+    url, ref, base = (shlex.quote(x) for x in (repo.clone_url, repo.ref, repo.default_branch))
+    return (
+        f"git init --quiet {REPO_DIR} && cd {REPO_DIR} && git remote add -t {base} origin {url}"
+        f" && git fetch --quiet --no-tags --filter=blob:none origin {ref}"
+        f" +refs/heads/{base}:refs/remotes/origin/{base}"
+        " && git checkout --quiet --detach FETCH_HEAD"
+    )
+
+
 @dataclass(frozen=True)
 class CodemodRun:
     exit_code: int
@@ -445,10 +458,8 @@ class SandboxBackend:
             vcpu=s.sandbox_vcpu,
             ram_mib=s.sandbox_ram_mib,
         )
-        url, ref = shlex.quote(self.repo.clone_url), shlex.quote(self.repo.ref)
         out = handle.run(
-            f"git clone --quiet --filter=blob:none --no-checkout {url} {REPO_DIR}"
-            f" && git -C {REPO_DIR} checkout --quiet {ref}",
+            clone_command(self.repo),
             timeout_s=s.sandbox_clone_timeout_s,
         )
         if out.exit_code != 0:

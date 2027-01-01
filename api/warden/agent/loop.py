@@ -549,6 +549,15 @@ class _StepOut(BaseModel):
     decision: Decision | None = None  # None when the call was malformed and never reached the gate
 
 
+def _for_audit(call: ToolCall, output: str) -> str:
+    """D-66: a command is recorded whole (the agent's copy shortens it), so a person can see
+    everything a job ran; of its output, the start."""
+    if call.name != RUN_COMMAND or not output.startswith("$ "):
+        return output[:200]
+    command = " ".join(str(call.arguments.get("command", "")).split())
+    return f"$ {command[:3_000]}\n{output.partition(chr(10))[2][:400]}"
+
+
 @DBOS.step()
 def run_tool_step(
     step: int,
@@ -636,9 +645,7 @@ def run_tool_step(
             args=tc.arguments,
             decision=decision.outcome if decision else None,
             rule_id=decision.rule_id if decision else None,
-            # D-66: a command is worth reading on the job page, so more of it is kept
-            result=("ok: " if result.ok else "error: ")
-            + result.output[: 600 if tc.name == RUN_COMMAND else 200],
+            result=("ok: " if result.ok else "error: ") + _for_audit(tc, result.output),
             call_key=key,
         )
         log.info(

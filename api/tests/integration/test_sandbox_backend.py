@@ -112,7 +112,7 @@ def test_expired_sandbox_is_recreated_with_edits_replayed(make: Make) -> None:
     assert provider.created == 2 and provider.node_setups == 2  # Node set up per sandbox
     second = provider.only()
     assert second.files[f"{REPO_DIR}/src/errors.ts"] == edited  # replayed from workspace_files
-    assert any("git clone" in c for c in second.commands)
+    assert any(c.startswith("git init") for c in second.commands)
 
     usage = db.sandbox_usage(get_settings(), backend.job_id)
     assert usage.sessions == 2

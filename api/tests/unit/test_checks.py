@@ -7,11 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from warden.agent.loop import run_progress
+from warden.agent.loop import _for_audit, run_progress  # pyright: ignore[reportPrivateUsage]
 from warden.agent.revisits import result_text
 from warden.integrations.e2b_sandbox import CommandOutput
+from warden.llm.types import ToolCall
 from warden.tools import checks, shell
 from warden.tools.checks import Baseline, Start
+from warden.tools.sandbox import RepoSpec, clone_command
 from warden.tools.shell import Bounded, Undone
 from warden.tools.specs import tool_specs
 from warden.upgrade import esm
@@ -190,3 +192,43 @@ def test_a_command_leaves_the_repository_as_it_was(tmp_path: Path) -> None:
     assert slow.timed_out and slow.output == "hi"
     with pytest.raises(shell.RestoreFailed):
         go("rm -rf .git")
+
+
+def test_a_command_is_recorded_whole() -> None:
+    long = "node -e '" + "x" * 900 + "' && git log --all"
+    call = ToolCall(id="c", name="run_command", arguments={"command": long})
+    agents_copy = shell.report(long, Bounded(0, "y" * 2_000, False), Undone([], False), 9)
+    assert "git log" not in agents_copy
+    kept = _for_audit(call, agents_copy)
+    assert "git log --all" in kept and "exit code 0" in kept and len(kept) < 1_500
+    assert len(_for_audit(ToolCall(id="c", name="run_tests"), "z" * 900)) == 200
+
+
+def test_only_the_jobs_own_branches_are_fetched() -> None:
+    command = clone_command(RepoSpec("https://github.com/o/r.git", "a" * 40, "main"))
+    assert "git clone" not in command and "remote add -t main origin" in command
+    assert f"origin {'a' * 40} +refs/heads/main:refs/remotes/origin/main" in command
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs a POSIX shell")
+def test_other_branches_cannot_be_read_in_the_sandbox(tmp_path: Path) -> None:
+    h, upstream = _Local(), tmp_path / "up"
+    upstream.mkdir()
+    git = "git -c user.email=a@b.c -c user.name=x"
+    made = h.run(
+        "git init -q -b base && git config uploadpack.allowAnySHA1InWant true && "
+        f"{git} commit -q --allow-empty -m start && git checkout -q -b upgrade && "
+        f"{git} commit -q --allow-empty -m bump && git checkout -q -b main base && "
+        f"{git} commit -q --allow-empty -m 'the real fix'",
+        cwd=str(upstream),
+    )
+    assert made.exit_code == 0, made.stderr
+    sha = h.run("git rev-parse upgrade", cwd=str(upstream)).stdout.strip()
+    command = clone_command(RepoSpec("https://github.com/o/r.git", sha, "base"))
+    where = tmp_path / "repo"
+    command = command.replace("https://github.com/o/r.git", f"file://{upstream}")
+    out = h.run(command.replace("/home/user/repo", str(where)))
+    assert out.exit_code == 0, out.stderr
+    log = h.run("git log --all --format=%s", cwd=str(where)).stdout.split("\n")
+    assert sorted(filter(None, log)) == ["bump", "start"]  # and not "the real fix"
+    assert h.run("git merge-base HEAD origin/base", cwd=str(where)).exit_code == 0
