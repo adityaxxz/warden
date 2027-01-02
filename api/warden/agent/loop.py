@@ -1264,6 +1264,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
     )
 
     review = ""  # D-65: the change a person asked for, until the agent has edited something
+    refused_by = ""  # who said a plain no to the pull request: that ends the job
 
     def perform(
         step: int,
@@ -1276,7 +1277,7 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
     ) -> ToolResult:
         """One tool call through the gate, a person's approval and the CI wait (the agent's
         calls and Warden's own wrap-up, D-42, take the same path)."""
-        nonlocal review
+        nonlocal review, refused_by
         step_out = _StepOut.model_validate(
             run_tool_step(
                 step,
@@ -1334,6 +1335,8 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
                     output=f"{call_json['name']} was {verdict.status} by {who}{why}. "
                     "It was not executed.",
                 )
+                if call_json["name"] == "open_pr" and verdict.status == "rejected" and not why:
+                    refused_by = who
         if out.ok and out.wait_for:
             # Durable wait for the check_suite webhook (3.3). Survives restarts; a result
             # that arrived before this point is already buffered for the workflow.
@@ -1629,6 +1632,10 @@ def _run(task: AgentTask, limits: _Limits, policy: dict[str, Any]) -> AgentResul
             if call.name == "git_push" and not held and (flagged or task.behaviour):
                 held, hold, check = True, flagged or None, task.behaviour
             out = perform(step, index, call_json, stats, hold, check)
+            if refused_by and task.deliver:
+                # A no without a note leaves nothing to work on. Told so, the agent asked the same
+                # person for the same pull request again (live run, 2027-01-02).
+                return end("failed", step, f"{refused_by} rejected the pull request")
             revisit: str | None = None
             note = ""
             if out.ok:

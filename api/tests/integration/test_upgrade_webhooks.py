@@ -1568,19 +1568,19 @@ def test_no_working_state_means_no_pr(world: World) -> None:
 def test_a_rejected_pr_is_final_and_the_wrap_up_does_not_ask_again(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # D-42 fix (live run 29): after a person rejects the PR, the agent gives up; the wrap-up must
-    # not restore the working state and ask for the same PR again.
+    # D-42 fix (live run 29): after a person rejects the PR, the wrap-up must not restore the
+    # working state and ask for the same PR again. Nor may the agent (live run of 2027-01-02).
     monkeypatch.setenv("WARDEN_API_KEY", "k" * 40)
     get_settings.cache_clear()
     world.github.files["main"] = {".warden/policy.yaml": DEMO_POLICY}
-    _script(
+    fake = _script(
         [
             tool_reply("write_file", "c1", path="src/errors.ts", content="x = err.issues\n"),
             tool_reply("run_tests", "c2"),
             tool_reply("git_push", "c3", branch=BRANCH),
             tool_reply("wait_for_ci", "c4", branch=BRANCH),
             tool_reply("open_pr", "c5", branch=BRANCH, title="Fix zod v4", body="b"),
-            tool_reply("finish", "c6", status="failed", summary="the reviewer said no"),
+            tool_reply("open_pr", "c6", branch=BRANCH, title="Fix zod v4", body="b"),
         ]
     )
     _post(failing_renovate_suite(sha=world.sha), "check_suite")
@@ -1599,7 +1599,9 @@ def test_a_rejected_pr_is_final_and_the_wrap_up_does_not_ask_again(
             )
 
     assert asyncio.run(reject()).json()["status"] == "rejected"
-    assert _result(world.job_id)["status"] == "failed"
+    result = _result(world.job_id)
+    assert result["status"] == "failed" and result["reason"] == "dev rejected the pull request"
+    assert len(fake.requests) == 5  # the agent is not asked what to do with a no
     assert world.github.count("pulls") == 0
     assert len(approvals_db.for_job(world.job_id)) == 1  # asked once, never again
 

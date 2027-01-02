@@ -153,7 +153,12 @@ http
       tokens = tokens.filter((t) => t.id !== id);
       return send(res, 200, { revoked: id });
     }
-    if (path === "/me" && req.method === "DELETE") return send(res, 204, undefined);
+    const ends = (path === "/me" && req.method === "DELETE")
+      || (["/auth/logout", "/auth/logout-everywhere"].includes(path) && req.method === "POST");
+    if (ends) { // like the real API: the session cookie goes too
+      res.setHeader("Set-Cookie", `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+      return send(res, 204, undefined);
+    }
     if (path === "/me") return send(res, 200, me);
     if (path === "/quota") return send(res, 200, quota);
     if (path.startsWith("/admin/")) {

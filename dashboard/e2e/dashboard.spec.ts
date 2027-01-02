@@ -19,6 +19,30 @@ test("signed out goes to the landing page, and signing in lands on repositories"
   await expect(page.getByText("Private repos can't be enabled during the beta")).toBeVisible();
 });
 
+test("coming back while signed in opens the jobs, and an ended session shows the landing page", async ({ page, context }) => {
+  await signIn(page);
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/jobs$/);
+  await expect(page.getByRole("heading", { name: "Jobs", exact: true })).toBeVisible();
+  // the cookie is still there, but the API no longer knows it: no redirect loop
+  await context.addCookies([{ name: "warden_session", value: "ended", url: "http://localhost:3100" }]);
+  await page.goto("/");
+  await expect(page).toHaveURL(/3100\/$/);
+  await expect(page.getByRole("link", { name: "Sign in with GitHub" }).first()).toBeVisible();
+  await page.goto("/jobs");
+  await expect(page).toHaveURL(/3100\/$/);
+});
+
+test("signing out goes to the landing page and stays there", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/settings");
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(page).toHaveURL(/3100\/$/);
+  await page.goto("/");
+  await expect(page).toHaveURL(/3100\/$/);
+  await expect(page.getByRole("link", { name: "Sign in with GitHub" }).first()).toBeVisible();
+});
+
 test("the sidebar shows today's jobs and the high-demand notice", async ({ page, request }) => {
   await signIn(page);
   await expect(page.getByRole("status").filter({ hasText: "High demand" })).toHaveCount(0);
